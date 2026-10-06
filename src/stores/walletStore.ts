@@ -5,6 +5,7 @@ import { StorePersister } from '@/utils/storePersistence';
 import storeMessaging from '@/services/storeMessaging.service';
 import backgroundStoreMessaging from '@/chrome/storeMessagingBg';
 import { addConnectedDapp, removeDapp, setWalletConfiguration } from '@/db/wallet-db';
+import { revokeGrantsForOrigin } from '@/stores/confidentialViewingGrants';
 import LoadingState from '@/stores/loading';
 import priceService from '@/stores/priceStore';
 import { Contact, Keys } from '@/models/types';
@@ -544,6 +545,13 @@ export default {
   },
 
   disconnectDapp(walletId: number, id: string) {
+    // Disconnecting also revokes the site's confidential-viewing grants, so a later
+    // reconnect asks for that consent again instead of silently reviving it.
+    const removed = walletStore.connectedDapps.find(dapp => dapp.id === id);
+    if (removed?.domain && typeof chrome !== 'undefined' && chrome.storage?.local) {
+      const domain = String(removed.domain);
+      void revokeGrantsForOrigin(String(walletId), origin => matchesDappWhitelistEntry(origin, domain)).catch(() => undefined);
+    }
     // Update UI immediately for instant feedback
     const updatedDapps = walletStore.connectedDapps.filter(dapp => dapp.id !== id);
     walletStore.connectedDapps = updatedDapps;

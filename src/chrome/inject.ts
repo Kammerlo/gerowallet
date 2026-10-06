@@ -16,7 +16,9 @@ import {
   signData,
   signTx,
   submitTx,
-  getNetworkMagic
+  getNetworkMagic,
+  confidentialViewingGetViewingKey,
+  confidentialViewingEcdhBatch,
 } from './webpage';
 import {
   btcRequestAccounts,
@@ -83,6 +85,19 @@ const geroCardanoProvider = {
         signData: (address: CardanoCore.PaymentAddress | CardanoCore.RewardAccount | string, payload: string) => signData(address, payload),
         signTx: (tx: string, partialSign: boolean) => signTx(tx, partialSign),
         submitTx: (tx: string) => submitTx(tx),
+        // Experimental, unnumbered: present on every enabled api, deliberately NOT
+        // reported by getExtensions() (that list is for numbered CIPs). Each call asks
+        // for its own consent in the wallet; see src/chrome/confidentialViewing.ts.
+        experimental: {
+          confidentialViewing: {
+            getViewingKey: (accountIndex?: number, generation?: number) =>
+              confidentialViewingGetViewingKey(accountIndex, generation),
+            viewingKeyEcdh: async (ephemeralPublicKeyHex: string, accountIndex?: number, generation?: number) =>
+              (await confidentialViewingEcdhBatch([ephemeralPublicKeyHex], accountIndex, generation))[0],
+            viewingKeyEcdhBatch: (ephemeralPublicKeysHex: string[], accountIndex?: number, generation?: number) =>
+              confidentialViewingEcdhBatch(ephemeralPublicKeysHex, accountIndex, generation),
+          },
+        },
       }
       // The only path by which an extension namespace reaches the api. Attaching
       // and reporting are the same statement, so the drift that caused this bug

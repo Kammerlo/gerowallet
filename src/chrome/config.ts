@@ -4,6 +4,11 @@
  * friendlyTxError matches on this exact string to localise it before it reaches a snackbar.
  */
 export const CIP113_SIGN_REFUSAL_MESSAGE = 'Gero cannot sign transfers of CIP-113 programmable tokens';
+/**
+ * With CIP-113 on, every input of a dApp transaction is resolved from chain before Gero
+ * decides whether it spends programmable tokens; one that cannot be found is refused.
+ */
+export const CIP113_UNVERIFIED_INPUTS_MESSAGE = 'Gero could not verify every input of this transaction';
 
 /**
  * Fixed marker for "we never learned what happened to this transaction" (5xx, or no
@@ -69,7 +74,11 @@ export const METHOD = {
   // cip 104
   getAccountPub: 'getAccountPub',
   // cip 142
-  getNetworkMagic: 'getNetworkMagic'
+  getNetworkMagic: 'getNetworkMagic',
+  // Experimental confidential-viewing extension (api.experimental.confidentialViewing;
+  // no CIP number yet). The single-key ECDH is a batch of one at the page shim.
+  confidentialViewingGetViewingKey: 'confidentialViewing_getViewingKey',
+  confidentialViewingEcdhBatch: 'confidentialViewing_ecdhBatch',
 };
 
 export const APIError = {

@@ -53,6 +53,36 @@ export const signTx = async (tx: string, partialSign: boolean = false): Promise<
   return result['data'];
 };
 
+// Experimental confidential-viewing extension. The page only ever receives the viewing
+// PUBLIC key and per-note shared secrets; the viewing private key stays in the background.
+export interface ViewingKeyInfo {
+  publicKeyHex: string;
+  algorithm: string;
+  accountIndex: number;
+  generation: number;
+  path: string;
+}
+
+export const confidentialViewingGetViewingKey = async (accountIndex?: number, generation?: number): Promise<ViewingKeyInfo> => {
+  const result = (await Messaging.sendToContent({
+    method: METHOD.confidentialViewingGetViewingKey,
+    data: { accountIndex, generation },
+  })) as ContentReply<ViewingKeyInfo>;
+  return result.data;
+};
+
+export const confidentialViewingEcdhBatch = async (
+  ephemeralPublicKeysHex: string[],
+  accountIndex?: number,
+  generation?: number,
+): Promise<string[]> => {
+  const result = (await Messaging.sendToContent({
+    method: METHOD.confidentialViewingEcdhBatch,
+    data: { ephemeralPublicKeysHex, accountIndex, generation },
+  })) as ContentReply<string[]>;
+  return result.data;
+};
+
 export const getAddress = async (): Promise<string[]> => {
   const result = await Messaging.sendToContent({
     method: METHOD.getAddress,

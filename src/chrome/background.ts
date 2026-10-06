@@ -12,13 +12,17 @@ import { describeUnexpectedSubmitResponse } from '@/chrome/submitErrors';
 import { dappRoutedError, describeRoutedFailure, fromFetchSubmit, submitCardanoTx } from '@/chrome/submitRouter';
 import { resetSubmitApi, saveSubmitApi, testSubmitApi } from '@/chrome/submitApiSettings';
 import type { SubmitApiSettingsError } from '@/shared/utils/submitApiConfig';
-import { APIError, BITCOIN_METHOD, CIP113_SIGN_REFUSAL_MESSAGE, DataSignError, MIDNIGHT_METHOD, MidnightErrorCode, METHOD, POPUP, SENDER, TARGET, TxSendError, TxSignError } from '@/chrome/config';
+import { APIError, BITCOIN_METHOD, CIP113_SIGN_REFUSAL_MESSAGE, CIP113_UNVERIFIED_INPUTS_MESSAGE, DataSignError, MIDNIGHT_METHOD, MidnightErrorCode, METHOD, POPUP, SENDER, TARGET, TxSendError, TxSignError } from '@/chrome/config';
 import { toDappError } from '@/chrome/dappError';
 import { applyDappRequestBadge } from '@/chrome/dappRequestBadge';
 import { isOwnExtensionPageSender, ownExtension, panelMaySettleRequest } from '@/chrome/senderTrust';
 import { isConnectApproval } from '@/chrome/connectApproval';
 import { decideSignTxPopup } from '@/chrome/signTxPopupPolicy';
+import { chooseDappPanelRoute } from '@/chrome/dappPanelRoute';
+import { Cip113SignAuthorizations, cip113ApprovalConsumer, decideCip113SignEntry, type Cip113SignSummary } from '@/chrome/cip113SignGate';
 import { approvalStillValid } from '@/chrome/approvalRelease';
+import { runConfidentialViewingRequest, type ConfidentialViewingDeps, type ConfidentialViewingOp } from '@/chrome/confidentialViewingRequest';
+import { addGrant as addConfidentialViewingGrant, hasGrant as hasConfidentialViewingGrant } from '@/stores/confidentialViewingGrants';
 import { authorizationStillHolds, sessionAuthorizesWallet } from '@/services/walletConnect/sessionBinding';
 import { embeddingSite } from '@/chrome/originBinding';
 import { installMoonpayFrameRule } from '@/chrome/moonpayFrameRule';
@@ -147,6 +151,8 @@ let resolveBooted: () => void = () => {};
  *  empty state from a worker that is still starting. */
 const workerBooted = new Promise<void>((resolve) => { resolveBooted = resolve; });
 const booted = () => Promise.race([workerBooted, new Promise<void>((resolve) => setTimeout(resolve, 15_000))]);
+/** Set once the boot above has finished, so a hot path can skip awaiting `booted()`. */
+let workerHasBooted = false;
 
 loadWallets().then(async () => {
   // PRIV-01: older releases stored the Midnight viewing key in plaintext on the
@@ -217,7 +223,7 @@ loadWallets().then(async () => {
   } else {
     Loading.setLoading(false)
   }
-}).finally(() => resolveBooted()).catch((e) => console.warn('⚠️ worker boot failed:', e));
+}).finally(() => { workerHasBooted = true; resolveBooted(); }).catch((e) => console.warn('⚠️ worker boot failed:', e));
 
 // MoonPay frame headers: stripped only for frames this extension opens. Session
 // rules don't survive a browser restart, so (re)install on every worker start.
@@ -1486,6 +1492,97 @@ app.add(METHOD.signData, (request, sendResponse) => {
   }
 });
 
+// ── Experimental CIP-30 confidential-viewing extension ──────────────────────
+// api.experimental.confidentialViewing (confidentialViewing.ts). Every call shows a
+// side-panel prompt: the consent screen while no grant exists for this wallet, origin,
+// account and generation, a password prompt otherwise. The viewing key is derived from
+// the root key, used and wiped within the call; the page gets public data only.
+function confidentialViewingDeps(tabId: number | undefined, panelOpenAttempted: boolean): ConfidentialViewingDeps {
+  return {
+    isWhitelisted: (origin) => WalletStore.isWhitelisted(origin),
+    isLocked: () => walletStore.isLocked,
+    activeWallet: () => {
+      const wallet = WalletStore.state.loggedWallet as
+        { id?: string | number; chain?: string; type?: string; encryptionMethod?: string } | null;
+      if (!wallet || wallet.id === undefined || wallet.id === null) return null;
+      return { id: String(wallet.id), chain: wallet.chain, type: wallet.type, encryptionMethod: wallet.encryptionMethod };
+    },
+    hasGrant: (scope) => hasConfidentialViewingGrant(scope),
+    addGrant: (scope) => addConfidentialViewingGrant(scope),
+    prompt: (payload) => {
+      // Same routing as signTx: this tab's panel, else any open panel, else park behind
+      // the toolbar badge until the user opens one (redeliverParkedRequests).
+      const route = chooseDappPanelRoute({
+        tabId,
+        hasTabPort: typeof tabId === 'number' && miniGeroPorts.has(tabId),
+        anyPort: miniGeroPorts.size > 0,
+        parkWhenClosed: true,
+      });
+      if (route.kind === 'deliver') {
+        return sendToMiniGero('confidentialViewing', payload, route.tabId).then((response) => response.data);
+      }
+      if (route.kind !== 'park') return Promise.reject(new Error('No tab context for this request'));
+      const pending = sendToMiniGero('confidentialViewing', payload, route.tabId);
+      // The handler already tried to open the panel while the gesture was live; a second
+      // try here can only help when that one was skipped.
+      if (!panelOpenAttempted) void openSidebar(route.tabId, 'sidepanel/index.html').catch(() => undefined);
+      return pending.then((response) => response.data);
+    },
+    withRootKey: async (password, use) => {
+      const wallet = walletManager.getWallet();
+      if (!wallet) throw new Error('Wallet instance not available');
+      return wallet.withConfidentialViewingRoot(password, use);
+    },
+  };
+}
+
+/**
+ * chrome.sidePanel.open() needs the request's user gesture, which does not survive the
+ * awaits ahead of the prompt (boot, grant lookup). So the handlers try to open the panel
+ * first, synchronously, for a connected site whose request comes from a tab; if that fails
+ * the prompt parks behind the badge. Returns whether an attempt was made.
+ */
+function openPanelWhileGestureLive(request: { origin?: string; send?: chrome.runtime.MessageSender }): boolean {
+  const tabId = request.send?.tab?.id;
+  if (typeof tabId !== 'number' || miniGeroPorts.size > 0) return false;
+  if (!request.origin || !WalletStore.isWhitelisted(request.origin)) return false;
+  void openSidebar(tabId, 'sidepanel/index.html').catch(() => undefined);
+  return true;
+}
+
+function answerConfidentialViewing(
+  op: ConfidentialViewingOp,
+  request: { id?: unknown; origin?: string; data?: unknown; send?: chrome.runtime.MessageSender },
+  sendResponse: (r: unknown) => void,
+  panelOpenAttempted: boolean,
+): void {
+  const tab = request.send?.tab;
+  runConfidentialViewingRequest(op, request.origin, request.data, tab?.favIconUrl, confidentialViewingDeps(tab?.id, panelOpenAttempted))
+    .catch(() => ({ error: APIError.InternalError }))
+    .then((reply) => sendResponse({ id: request.id, ...reply, target: TARGET, sender: SENDER.extension }));
+}
+
+app.add(METHOD.confidentialViewingGetViewingKey, async (request, sendResponse) => {
+  const panelOpenAttempted = openPanelWhileGestureLive(request);
+  await booted();
+  // Fast-pathed past the relay's whitelist pre-check (messaging.ts), so gate here.
+  if (!WalletStore.isWhitelisted(request.origin)) {
+    sendResponse({ id: request.id, error: APIError.Refused, target: TARGET, sender: SENDER.extension });
+    return;
+  }
+  answerConfidentialViewing('getViewingKey', request, sendResponse, panelOpenAttempted);
+});
+
+app.add(METHOD.confidentialViewingEcdhBatch, async (request, sendResponse) => {
+  const panelOpenAttempted = openPanelWhileGestureLive(request);
+  await booted();
+  if (!WalletStore.isWhitelisted(request.origin)) {
+    sendResponse({ id: request.id, error: APIError.Refused, target: TARGET, sender: SENDER.extension });
+    return;
+  }
+  answerConfidentialViewing('ecdhBatch', request, sendResponse, panelOpenAttempted);
+});
+
 /**
  * CIP-113 preflight: refuse to sign a transaction spending one of this wallet's
  * programmable UTxOs. Keeping them out of walletStore.utxos already stops Gero
@@ -1520,6 +1617,9 @@ function refusalForProgrammableInputs(txCbor: unknown): string | null {
   }
 }
 
+/** Single-use CIP-113 approvals, granted at the CIP-30 signTx entry and consumed by SIGN_TX. */
+const cip113SignAuthorizations = new Cip113SignAuthorizations();
+
 // The same refusal for a signer outside the worker: Trezor over WebUSB signs in a document
 // (trezorDispatch.ts), which cannot read the refusal index, so it asks here first.
 app.addToOptions(MessageTypes.CIP113_SIGN_PREFLIGHT, async (request, sendResponse) => {
@@ -1544,13 +1644,63 @@ app.add(METHOD.signTx, async (request, sendResponse) => {
     return signTxReply({ error: APIError.Refused });
   }
 
-  const programmableRefusal = refusalForProgrammableInputs(request.data?.tx);
-  if (programmableRefusal) {
-    debugLog(programmableRefusal);
-    // Refused, like the whitelist check above: this returns before the approval UI opens
-    // and Gero does hold the key, so the wallet is declining by policy.
-    return signTxReply({ error: { code: APIError.Refused.code, info: CIP113_SIGN_REFUSAL_MESSAGE } });
+  // A worker that has hydrated the store (so the whitelist check above can pass) may still
+  // be logging the wallet in, and without the wallet the CIP-113 checks below would see no
+  // context and no refusal index. Wait for the boot, but open the side panel first, while
+  // the request's user gesture is live; openSidePanelForSignTx reuses that attempt.
+  let earlyPanelOpen: Promise<boolean> | null = null;
+  if (!workerHasBooted) {
+    const gestureTabId = request.send?.tab?.id;
+    if (miniGeroPorts.size === 0 && typeof gestureTabId === 'number') {
+      earlyPanelOpen = openSidebar(gestureTabId, 'sidepanel/index.html');
+    }
+    await booted();
   }
+
+  // CIP-113. With the feature off for this wallet (the common case, mainnet included) this
+  // is exactly the snapshot-index preflight it has always been. With it on, every input is
+  // resolved from chain first (cip113SignGate.ts): an unverifiable input is refused, a
+  // transaction spending a programmable UTxO is refused unless the narrow rule holds, and
+  // when it holds the user approves a summary Gero computed, bound to this tx and origin.
+  const cip113Wallet = walletManager.getWallet();
+  const cip113Context = cip113Wallet?.cip113SignContext?.() ?? null;
+  let cip113Relaxed: { txId: string; walletId: number; approvalId: string; summary: Cip113SignSummary } | null = null;
+  if (!cip113Context || !cip113Wallet) {
+    const programmableRefusal = refusalForProgrammableInputs(request.data?.tx);
+    if (programmableRefusal) {
+      debugLog(programmableRefusal);
+      // Refused, like the whitelist check above: this returns before the approval UI opens
+      // and Gero does hold the key, so the wallet is declining by policy.
+      return signTxReply({ error: { code: APIError.Refused.code, info: CIP113_SIGN_REFUSAL_MESSAGE } });
+    }
+  } else {
+    // Resolving inputs takes a network round trip, and chrome.sidePanel.open() only works
+    // while the request's user gesture is still live. So the panel is opened now, before
+    // the await, and openSidePanelForSignTx below waits on this instead of opening again.
+    const gestureTabId = request.send?.tab?.id;
+    if (!earlyPanelOpen && miniGeroPorts.size === 0 && typeof gestureTabId === 'number') {
+      earlyPanelOpen = openSidebar(gestureTabId, 'sidepanel/index.html');
+    }
+    const decision = await decideCip113SignEntry(request.data?.tx, cip113Context, {
+      indexedHits: (tx) => cip113Wallet.findProgrammableInputs(tx),
+      fetchTransactionsCbor: async (hashes) => {
+        const res = await cip113Wallet.api.getTransactionsCbor(hashes);
+        return res?.status === 200 ? res.data : null;
+      },
+    });
+    if (decision.kind === 'refuse') {
+      debugLog(`CIP-113: refusing to sign (${decision.reason})`);
+      const info = decision.reason === 'unresolved-input' ? CIP113_UNVERIFIED_INPUTS_MESSAGE : CIP113_SIGN_REFUSAL_MESSAGE;
+      return signTxReply({ error: { code: APIError.Refused.code, info } });
+    }
+    if (decision.kind === 'relaxed') {
+      const approvalId = cip113SignAuthorizations.grant(decision.txId, cip113Context.walletId, request.origin);
+      cip113Relaxed = { txId: decision.txId, walletId: cip113Context.walletId, approvalId, summary: decision.summary };
+    }
+  }
+  const revokeCip113Authorization = () => {
+    if (cip113Relaxed) cip113SignAuthorizations.revoke(cip113Relaxed.txId, cip113Relaxed.walletId, request.origin, cip113Relaxed.approvalId);
+  };
 
   // Explicit fields only (see signData): the prompt must be built from the tx
   // the page asked to sign, not from extra page-supplied fields.
@@ -1561,6 +1711,8 @@ app.add(METHOD.signTx, async (request, sendResponse) => {
     website: request.origin,
     favIconUrl: request.send?.tab?.favIconUrl,
     embeddedIn: embeddingSite(request.origin, request.send),
+    // Gero-computed, present only when the CIP-113 rule holds (see above).
+    ...(cip113Relaxed ? { cip113: cip113Relaxed.summary, cip113ApprovalId: cip113Relaxed.approvalId } : {}),
   };
   const tabId = request.send?.tab?.id;
 
@@ -1571,13 +1723,21 @@ app.add(METHOD.signTx, async (request, sendResponse) => {
     // single side panel open, routing to it is correct and beats hanging.
     const deliverTabId = typeof tabId === 'number' && miniGeroPorts.has(tabId) ? tabId : undefined;
     return sendToMiniGero('signTx', signTxPayload, deliverTabId)
-      .then((response) => signTxReply({ data: response.data }));
+      .then((response) => signTxReply({ data: response.data }))
+      // Signing consumed the approval already; this drops it after a rejection.
+      .finally(revokeCip113Authorization);
   };
 
   // Pop a popup window with the SignTx route, send the request, and wire the
   // response back to the dApp. Used both as the primary path when the user has
   // disabled the side panel and as a fallback when opening the side panel fails.
   const openPopupForSignTx = async () => {
+    // The popup's SignTx screen has no CIP-113 summary, so a relaxed request cannot be
+    // approved there: it is refused exactly as it would have been without the relaxation.
+    if (cip113Relaxed) {
+      revokeCip113Authorization();
+      return signTxReply({ error: { code: APIError.Refused.code, info: CIP113_SIGN_REFUSAL_MESSAGE } });
+    }
     // embeddedIn: the browser-derived embedding site, so the popup warns like the side panel.
     const requestCopy = { ...JSON.parse(JSON.stringify(request)), embeddedIn: signTxPayload.embeddedIn };
     // A pending signTx prompt belongs to its origin: another origin's request
@@ -1618,7 +1778,7 @@ app.add(METHOD.signTx, async (request, sendResponse) => {
     // gesture, so the side panel can't open (Chrome requires one) — the popup
     // window is then the only way to show the prompt. Fall back to it instead of
     // waiting on a panel that never appears.
-    const opened = await openSidebar(tabId, 'sidepanel/index.html');
+    const opened = await (earlyPanelOpen ?? openSidebar(tabId, 'sidepanel/index.html'));
     if (!opened) {
       return openPopupForSignTx();
     }
@@ -1648,15 +1808,41 @@ app.add(METHOD.signTx, async (request, sendResponse) => {
     });
   };
 
+  // A relaxed CIP-113 request can only be approved in the side panel, and it usually
+  // arrives without a live gesture (the dApp proves for seconds before calling signTx),
+  // so the panel often cannot be opened for it. Park it behind the toolbar badge instead
+  // of falling back to the popup (which refuses it): the user opens the panel and finds it
+  // there with its summary. The approval stays single-use and bound to this tx.
+  const parkRelaxedSignTx = (parkTabId: number) => {
+    const pending = sendToMiniGero('signTx', signTxPayload, parkTabId);
+    if (!earlyPanelOpen && !miniGeroPorts.has(parkTabId)) {
+      void openSidebar(parkTabId, 'sidepanel/index.html').catch(() => undefined);
+    }
+    pending
+      .then((response) => signTxReply({ data: response.data }))
+      .catch((err: unknown) => signTxReply({ error: errorMessage(err) || APIError.InternalError }))
+      .finally(revokeCip113Authorization);
+  };
+
   // Primary: route through the mini-gero side panel drawer if ANY panel is open
   // (handleMiniGeroSignTx prefers this tab's port, falls back to any). Only open
   // a fresh panel when none is connected at all.
-  if (miniGeroPorts.size > 0) {
+  const route = chooseDappPanelRoute({
+    tabId,
+    hasTabPort: typeof tabId === 'number' && miniGeroPorts.has(tabId),
+    anyPort: miniGeroPorts.size > 0,
+    parkWhenClosed: cip113Relaxed !== null,
+  });
+  if (route.kind === 'deliver') {
     handleMiniGeroSignTx()
       .catch((err: unknown) => {
         signTxReply({ error: errorMessage(err) || APIError.InternalError });
       });
+  } else if (route.kind === 'park') {
+    parkRelaxedSignTx(route.tabId);
   } else {
+    // 'open', or 'none' for a relaxed request with no tab: openSidePanelForSignTx answers
+    // InternalError without a tab, and its popup fallback refuses a relaxed request.
     openSidePanelForSignTx();
   }
 });
@@ -2744,6 +2930,12 @@ app.addToOptions(MessageTypes.SIGN_TX, async (request, sendResponse) => {
         request.data.privateKeyBytes ? new Uint8Array(request.data.privateKeyBytes) : undefined
       );
 
+      // A CIP-113 approval is offered only for a CIP-30 request (never CIP-45), only for a
+      // transaction decoded from CBOR here (so its id is the hash of what gets signed), and
+      // only with the origin and approval id it was granted to. walletBg.signTx re-checks
+      // the rule and spends the approval once the password has decrypted the root key.
+      const consumeCip113Approval = cip113ApprovalConsumer(cip113SignAuthorizations, request.data, String(transaction.id), walletBg.id);
+
       let witnessResult = await walletBg.signTx(
         transaction,
         request.data.password,
@@ -2752,6 +2944,7 @@ app.addToOptions(MessageTypes.SIGN_TX, async (request, sendResponse) => {
         request.data.addresses,
         privateKeyBytes, // Pass pre-decrypted private key for PRF wallets
         () => assertCip45SigningRequest(request.data),
+        { consumeCip113Approval },
       );
 
       assertCip45SigningRequest(request.data);

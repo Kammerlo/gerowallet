@@ -49,6 +49,7 @@ import {
   submitTx as submitTxFn,
   toStakeAddress,
 } from '@/chrome/serialization';
+import { cip113RelaxationRefusal, type Cip113SignContext } from '@/chrome/cip113SignGate';
 import { readCachedUtxoRows, serializeUtxoRows, type CachedUtxoRow } from '@/chrome/utxoCache';
 import { SecretPurpose, decryptPrivateKey, encryptWithPassword, isLegacyNestedKey } from '@/shared/utils/crypto';
 import { refreshEnvelopeV2Flag } from '@/shared/utils/envelopeV2Flag';
@@ -639,6 +640,32 @@ export class WalletBg {
       }
     }
     return hits;
+  }
+
+  /**
+   * What the CIP-113 sign gate (cip113SignGate.ts) needs to know about this wallet, or
+   * null when CIP-113 is off for it (no deployment on this network, or the flag is off).
+   * Every credential is derived here from the wallet's own public key, never taken from
+   * the key set a caller passes to signTx.
+   */
+  cip113SignContext(): Cip113SignContext | null {
+    const plbHashes = this.programmableBaseScriptHashes();
+    if (plbHashes.size === 0) return null;
+    let ownStakeKeyHash: string | null = null;
+    try {
+      ownStakeKeyHash = getStakeKey(this.publicKey, 0).hash().hex();
+    } catch (e) {
+      debugLog('CIP-113: could not derive stake credential', e);
+    }
+    return {
+      walletId: this.id,
+      network: this.network,
+      walletType: this.type,
+      encryptionMethod: this.encryptionMethod,
+      plbHashes,
+      ownStakeKeyHash,
+      ownPaymentKeyHashes: new Set(this.derivePaymentCredentials()),
+    };
   }
 
   /**
@@ -1432,6 +1459,20 @@ export class WalletBg {
     }
   }
 
+  /**
+   * Root key for one confidential-viewing call (`confidentialViewingRequest.ts`), password
+   * wallets only. The derived viewing scalar is wiped inside `use`; the root key object is
+   * dropped when this returns and is never cached on the instance.
+   */
+  async withConfidentialViewingRoot<T>(password: string, use: (rootKey: Bip32PrivateKey) => T): Promise<T> {
+    if (this.encryptionMethod === 'prf' || this.encryptionMethod === 'mpc') {
+      throw new Error('This wallet cannot derive a confidential viewing key');
+    }
+    const rootKey = await this.decryptRootPrivateKey(password);
+    password = null;
+    return use(rootKey);
+  }
+
   /** Set once this session's stored secrets are known to be fully `gpw2`, so later signs skip the check. */
   private storedSecretsCurrent = false;
 
@@ -2124,6 +2165,11 @@ export class WalletBg {
     addresses: Keys,
     privateKeyBytes?: Uint8Array, // Optional pre-decrypted private key for PRF wallets
     assertAuthorized?: () => void,
+    // Set only by the SIGN_TX handler when a single-use CIP-113 approval exists for exactly
+    // this transaction (cip113SignGate.ts). Called once the root key has decrypted, so a
+    // mistyped password leaves the approval in place; true means it was consumed now.
+    // Every other caller leaves it unset.
+    options: { consumeCip113Approval?: () => boolean } = {},
   ): Promise<{ witnesses: string }> {
     let transaction: Cardano.Tx;
 
@@ -2138,9 +2184,20 @@ export class WalletBg {
 
     // CIP-113 defence in depth. The dApp-facing handlers refuse these before the
     // approval UI opens; this catches any caller that reaches the signer directly.
-    // Checked before the root key is decrypted.
+    // Checked before the root key is decrypted. The one exception is a CIP-30 request the
+    // user approved on Gero's CIP-113 summary: whenever such an approval is offered, the
+    // rule is re-checked here against this wallet's own context (whether or not the
+    // snapshot index names an input), and a password wallet never arrives with key bytes.
+    const consumeCip113Approval = options.consumeCip113Approval;
     const programmableInputs = this.findProgrammableInputs(transaction);
-    if (programmableInputs.length > 0) {
+    if (consumeCip113Approval) {
+      const ruleHolds = privateKeyBytes === undefined
+        && cip113RelaxationRefusal(transaction, this.cip113SignContext()) === null;
+      if (!ruleHolds) {
+        debugLog('CIP-113: refusing to sign, the approved rule no longer holds');
+        throw new Error(CIP113_SIGN_REFUSAL_MESSAGE);
+      }
+    } else if (programmableInputs.length > 0) {
       debugLog('CIP-113: refusing to sign, programmable inputs:', programmableInputs);
       throw new Error(CIP113_SIGN_REFUSAL_MESSAGE);
     }
@@ -2158,6 +2215,15 @@ export class WalletBg {
     password = null; // Clear password from memory
 
     assertAuthorized?.();
+    // The approval is spent only now, after the password proved right: single use, and a
+    // typo does not cost the user the request.
+    if (consumeCip113Approval) {
+      if (!consumeCip113Approval()) {
+        debugLog('CIP-113: refusing to sign, the approval was already used or expired');
+        throw new Error(CIP113_SIGN_REFUSAL_MESSAGE);
+      }
+      debugLog('CIP-113: signing approved transaction, programmable inputs:', programmableInputs);
+    }
     // Derive an account private key
     const accountPrivateKey: Bip32PrivateKey = rootPrivateKey.derive([
       WalletTypePurpose.CIP1852,

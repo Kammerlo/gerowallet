@@ -139,6 +139,29 @@
           :primary-color="primaryColor"
         />
 
+        <!-- CIP-113: present only when the background's sign gate let a transaction spending
+             this wallet's programmable tokens through (src/chrome/cip113SignGate.ts). -->
+        <Cip113SignSummary v-if="cip113Summary" :summary="cip113Summary" />
+        <div v-if="cip113NeedsAcknowledgement(cip113Summary)" class="tx-decode-failed-banner mb-3">
+          <v-icon color="error" size="20" class="mr-2">mdi-alert-octagon-outline</v-icon>
+          <div class="tx-expired-text">
+            <div class="tx-expired-title">{{ $t('cip113Sign.outgoingTitle') }}</div>
+            <div class="tx-expired-body">{{ $t('cip113Sign.outgoingBody') }}</div>
+            <div v-for="(note, i) in cip113Summary.outgoing" :key="'o' + i" class="tx-expired-body">
+              {{ $t(cip113DestinationKey(note.destination)) }}: {{ filters.truncate(note.unit) }} × {{ note.quantity }}
+            </div>
+            <v-checkbox
+              v-model="cip113OutgoingAck"
+              color="error"
+              hide-details
+              dark
+              dense
+              class="mt-2"
+              :label="$t('cip113Sign.outgoingAck')"
+            />
+          </div>
+        </div>
+
         <!-- Decode-failure guard: CBOR parse failed (signTxSummary is null while
              the payload itself decoded to a tx). Blocking — the user must
              explicitly acknowledge before the Sign button below unlocks. -->
@@ -872,6 +895,14 @@
         </template>
       </div>
 
+      <!-- Cardano: experimental confidential-viewing extension (consent, or unlock) -->
+      <ConfidentialViewingConsent
+        v-else-if="currentRequest.method === 'confidentialViewing'"
+        :payload="currentRequest.payload"
+        @approve="approve"
+        @reject="reject()"
+      />
+
       <!-- Midnight: a dapp proof found no proof server -->
       <div v-else-if="currentRequest.method === 'midnight_provingServer'" class="dapp-sign-data">
         <div class="dapp-identity mb-4">
@@ -1060,6 +1091,9 @@ import { HexBlob } from '@cardano-sdk/util';
 import { useDAppOverlay, type DAppRequest } from '../composables/useDAppOverlay';
 import { useChainContext } from '../composables/useChainContext';
 import BottomSheet from './BottomSheet.vue';
+import ConfidentialViewingConsent from './ConfidentialViewingConsent.vue';
+import Cip113SignSummary from './Cip113SignSummary.vue';
+import { cip113NeedsAcknowledgement, type Cip113OutgoingDestination, type Cip113SignSummary as Cip113SignSummaryData } from '@/chrome/cip113SignGate';
 import TransactionDetailsCard, {
   type TxDetailsOutput,
   type TxDetailsWithdrawal,
@@ -1135,6 +1169,7 @@ function queuedItemMethod(item: DAppRequest): string {
     midnight_makeTransfer: 'miniGero.transferRequest',
     midnight_balanceUnsealedTransaction: 'miniGero.balanceRequest',
     wcSessionProposal: 'miniGero.connectRequest',
+    confidentialViewing: 'confidentialViewing.unlockTitle',
   };
   return methodKeys[item.method] ? t(methodKeys[item.method]) : item.method;
 }
@@ -1899,8 +1934,25 @@ const networkMismatchAck = ref(false);
 // badge, no extra friction — blocking only when Shield says "high".
 const highRiskAck = ref(false);
 
+// The background's CIP-113 summary for this request (cip113SignGate.ts), or null.
+const cip113Summary = computed<Cip113SignSummaryData | null>(() => {
+  if (currentRequest.value?.method !== 'signTx') return null;
+  const summary = (currentRequest.value.payload as { cip113?: Cip113SignSummaryData } | undefined)?.cip113;
+  return summary && Array.isArray(summary.outgoing) ? summary : null;
+});
+const cip113OutgoingAck = ref(false);
+const CIP113_DESTINATION_KEYS: Record<Cip113OutgoingDestination, string> = {
+  'foreign-owner': 'cip113Sign.destForeignOwner',
+  'other-plb': 'cip113Sign.destOtherPlb',
+  'non-plb': 'cip113Sign.destNonPlb',
+};
+function cip113DestinationKey(destination: Cip113OutgoingDestination): string {
+  return CIP113_DESTINATION_KEYS[destination] ?? 'cip113Sign.destNonPlb';
+}
+
 // Single gate for every signTx Sign button: expired TTL, an unacknowledged
-// decode failure, network mismatch, or high Cardano Shield risk. Kept as one
+// decode failure, network mismatch, high Cardano Shield risk, or CIP-113 tokens
+// leaving this wallet without an acknowledgement. Kept as one
 // computed so all five wallet-type branches (password/PRF/Ledger/Trezor/
 // Keystone) can't drift out of sync.
 const signTxBlocked = computed(() =>
@@ -1908,6 +1960,7 @@ const signTxBlocked = computed(() =>
   || (signTxDecodeFailed.value && !decodeFailedAck.value)
   || (signTxNetworkMismatch.value && !networkMismatchAck.value)
   || (txRiskBadge.value?.label === 'high' && !highRiskAck.value)
+  || (cip113NeedsAcknowledgement(cip113Summary.value) && !cip113OutgoingAck.value)
 );
 
 // Wallet-switch mid-request: background.ts already refuses to honor a
@@ -2050,6 +2103,7 @@ watch(currentRequest, () => {
   decodeFailedAck.value = false;
   networkMismatchAck.value = false;
   highRiskAck.value = false;
+  cip113OutgoingAck.value = false;
 });
 
 function rejectSign() {
@@ -2082,6 +2136,10 @@ async function signNormal() {
         utxos: utxos.value,
         addresses: keys.value,
         mergeWitnesses: payload.mergeWitnesses || false,
+        // The origin and approval id a CIP-113 approval was granted to (background
+        // METHOD.signTx); SIGN_TX offers that approval only when both match.
+        requestOrigin: payload.website,
+        cip113ApprovalId: payload.cip113ApprovalId,
       }
     }) as { data: { witnesses?: string; error?: string } };
 

@@ -27,6 +27,31 @@
       </v-card-text>
     </v-card>
 
+    <!-- Confidential-viewing grants (experimental CIP-30 extension) -->
+    <v-card v-if="viewingGrants.length > 0" flat class="transparent mt-4">
+      <v-card-title class="px-0 py-2 d-flex align-center">
+        <v-icon size="18" class="mr-2">mdi-eye-lock-outline</v-icon>
+        <span class="text-body-2">{{ $t('confidentialViewing.grantsTitle') }}</span>
+      </v-card-title>
+      <v-card-text class="px-0">
+        <v-list dense class="transparent">
+          <v-list-item v-for="grant in viewingGrants" :key="`${grant.origin}|${grant.accountIndex}|${grant.generation}`" class="px-0">
+            <v-list-item-content>
+              <v-list-item-title>{{ grant.origin }}</v-list-item-title>
+              <v-list-item-subtitle>
+                {{ $t('confidentialViewing.scope', { account: grant.accountIndex, generation: grant.generation }) }}
+              </v-list-item-subtitle>
+            </v-list-item-content>
+            <v-list-item-action>
+              <v-btn small icon :aria-label="$t('confidentialViewing.revoke')" @click="revokeViewingGrant(grant)">
+                <v-icon small color="red">mdi-eye-off-outline</v-icon>
+              </v-btn>
+            </v-list-item-action>
+          </v-list-item>
+        </v-list>
+      </v-card-text>
+    </v-card>
+
     <!-- WalletConnect Sessions -->
     <v-card v-if="wcEnabled" flat class="transparent mt-4">
       <v-card-title class="px-0 py-2 d-flex align-center">
@@ -174,7 +199,7 @@
 </template>
 <script setup lang="ts">
 import { useTranslation } from '@/shared/composables/useTranslation';
-import { computed, ref, toRefs } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, toRefs, watch } from 'vue';
 import WalletStore, { walletStore } from '@/stores/walletStore';
 import { walletConnectState } from '@/stores/walletConnectStore';
 import { featureFlagsStore } from '@/stores/featureFlagsStore';
@@ -187,6 +212,12 @@ import { cip45Service } from '@/services/cip45/cip45.service';
 import type { WCSession } from '@/services/walletConnect/types';
 import type { Cip45Session } from '@/services/cip45/types';
 import assets from '@/utils/assets';
+import {
+  CONFIDENTIAL_VIEWING_GRANTS_KEY,
+  listGrants,
+  revokeGrant,
+  type ConfidentialViewingGrant,
+} from '@/stores/confidentialViewingGrants';
 
 const { t } = useTranslation();
 
@@ -239,6 +270,37 @@ const remove = () => {
   itemToDelete.value = undefined;
   confirmRemoveDialog.value = false;
 };
+
+// Confidential-viewing grants: read from chrome.storage.local, which the background
+// also reads on every request, so a revoke here applies to the next call.
+const viewingGrants = ref<ConfidentialViewingGrant[]>([]);
+
+async function loadViewingGrants() {
+  const walletId = loggedWallet.value?.id;
+  if (walletId === undefined || walletId === null || typeof chrome === 'undefined' || !chrome.storage?.local) {
+    viewingGrants.value = [];
+    return;
+  }
+  viewingGrants.value = (await listGrants()).filter((g) => g.walletId === String(walletId));
+}
+
+async function revokeViewingGrant(grant: ConfidentialViewingGrant) {
+  await revokeGrant(grant);
+  await loadViewingGrants();
+}
+
+function onStorageChanged(changes: Record<string, unknown>, areaName: string) {
+  if (areaName === 'local' && changes[CONFIDENTIAL_VIEWING_GRANTS_KEY]) void loadViewingGrants();
+}
+
+onMounted(() => {
+  void loadViewingGrants();
+  if (typeof chrome !== 'undefined') chrome.storage?.onChanged?.addListener(onStorageChanged);
+});
+onBeforeUnmount(() => {
+  if (typeof chrome !== 'undefined') chrome.storage?.onChanged?.removeListener(onStorageChanged);
+});
+watch(() => loggedWallet.value?.id, () => { void loadViewingGrants(); });
 
 // WC methods
 const confirmWcDisconnect = (session: WCSession) => {
