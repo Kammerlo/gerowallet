@@ -56,6 +56,7 @@ import {
   decideCip113SignEntry,
   type Cip113SignContext,
 } from './cip113SignGate';
+import { lookupOwnSignedOutputs, ownSignedOutputsScope, recordOwnSignedTx } from './ownSignedOutputs';
 import { CIP113_BASE_MAINNET } from '@/utils/cip113Deployments';
 import { Blockchain, ChainDerivations, Network, type Keys } from '@/models/types';
 import vectorsFile from './confidentialViewing.vectors.json';
@@ -698,5 +699,124 @@ describe('background.ts CIP-113 refusal paths', () => {
     expect(entry).toContain("await (earlyPanelOpen ?? openSidebar(tabId, 'sidepanel/index.html'))");
     // The pool cold-key signer never passes a CIP-113 approval.
     expect(source).toMatch(/walletWitnesses = await walletBg\.signTx\(transaction, password, accountIndex \|\| 0, utxos, addresses, prfSecret\);/);
+  });
+});
+
+// ── Chained transactions: inputs from transactions this wallet signed itself ──
+//
+// ownSignedOutputs.ts holds the bodies of transactions Gero witnessed. The entry decision
+// resolves each input from that cache first, then from chain. Routing is unchanged: a
+// cached output at a PLB address is a programmable input like any other.
+
+describe('decideCip113SignEntry with own signed outputs (chained transactions)', () => {
+  const noIndex = { indexedHits: () => [] as string[] };
+  /** tx1: the dApp's predecessor, signed but not on chain. Its #1 is the change, #2 a note. */
+  let tx1: Cardano.Tx;
+  const cache = (...txs: Cardano.Tx[]) => vi.fn(async (inputs: readonly Cardano.TxIn[]) => {
+    const hits = new Map<string, Cardano.TxOut>();
+    for (const input of inputs) {
+      const output = txs.find((t) => t.id === input.txId)?.body.outputs[input.index];
+      if (output) hits.set(`${input.txId}#${input.index}`, output);
+    }
+    return hits;
+  });
+
+  beforeAll(() => {
+    tx1 = finalize({
+      inputs: [walletIn],
+      outputs: [out(plbAddress(FOREIGN_STAKE), 1_000_000n), out(ownAddress, 7_000_000n), out(plbAddress(stakeCred), 1_500_000n, [[OLD_NOTE, 1n]])],
+      collateralReturn: out(ownAddress, 4_000_000n),
+    });
+  });
+
+  it('resolves per input, cache first, then chain for the rest only', async () => {
+    const tx2 = finalize({ inputs: [{ txId: tx1.id, index: 1 }, walletIn], outputs: [out(ownAddress, 15_000_000n)] });
+    const fetch = chain(producingWallet);
+    const decision = await decideCip113SignEntry(cborOf(tx2), ctx(), { ...noIndex, fetchTransactionsCbor: fetch, ownSignedOutputs: cache(tx1) });
+    expect(decision).toEqual({ kind: 'generic' });
+    expect(fetch.mock.calls.flat(2)).toEqual([String(producingWallet.id)]);
+  });
+
+  it('a failing chain fetch does not block cache hits; an input left unresolved still refuses', async () => {
+    const down = vi.fn(async () => { throw new Error('502'); });
+    const allCached = finalize({ inputs: [{ txId: tx1.id, index: 1 }], outputs: [out(ownAddress, 6_800_000n)] });
+    expect(await decideCip113SignEntry(cborOf(allCached), ctx(), { ...noIndex, fetchTransactionsCbor: down, ownSignedOutputs: cache(tx1) }))
+      .toEqual({ kind: 'generic' });
+
+    const mixed = finalize({ inputs: [{ txId: tx1.id, index: 1 }, walletIn], outputs: [out(ownAddress, 15_000_000n)] });
+    expect(await decideCip113SignEntry(cborOf(mixed), ctx(), { ...noIndex, fetchTransactionsCbor: down, ownSignedOutputs: cache(tx1) }))
+      .toEqual({ kind: 'refuse', reason: 'unresolved-input' });
+    // A cache that fails falls back to chain alone.
+    const brokenCache = vi.fn(async () => { throw new Error('storage'); });
+    expect(await decideCip113SignEntry(cborOf(mixed), ctx(), { ...noIndex, fetchTransactionsCbor: chain(producingWallet), ownSignedOutputs: brokenCache }))
+      .toEqual({ kind: 'refuse', reason: 'unresolved-input' });
+  });
+
+  it('through the real cache: tx2 resolves from the recorded tx1, its collateral return never does', async () => {
+    const data = new Map<string, unknown>();
+    const store = {
+      get: async (keys: string | string[] | null) => (keys === null
+        ? Object.fromEntries(data)
+        : Object.fromEntries([keys].flat().filter((k) => data.has(k)).map((k) => [k, data.get(k)]))),
+      set: async (items: Record<string, unknown>) => { for (const [k, v] of Object.entries(items)) data.set(k, v); },
+      remove: async (keys: string | string[]) => { for (const k of [keys].flat()) data.delete(k); },
+    };
+    const scope = ownSignedOutputsScope(ctx())!;
+    expect(await recordOwnSignedTx(scope, cborOf(tx1), String(tx1.id), { store })).toBe(true);
+    const real = { ...noIndex, fetchTransactionsCbor: chain(), ownSignedOutputs: (inputs: readonly Cardano.TxIn[]) => lookupOwnSignedOutputs(scope, inputs, { store }) };
+
+    const tx2 = finalize({ inputs: [{ txId: tx1.id, index: 1 }], outputs: [out(ownAddress, 6_800_000n)] });
+    expect(await decideCip113SignEntry(cborOf(tx2), ctx(), real)).toEqual({ kind: 'generic' });
+
+    const spendsCollateralReturn = finalize({ inputs: [{ txId: tx1.id, index: tx1.body.outputs.length }], outputs: [out(ownAddress, 3_800_000n)] });
+    expect(await decideCip113SignEntry(cborOf(spendsCollateralReturn), ctx(), real)).toEqual({ kind: 'refuse', reason: 'unresolved-input' });
+    // Another wallet of the same keys sees nothing of it.
+    const otherScope = ownSignedOutputsScope(ctx({ walletId: 8 }))!;
+    expect(await decideCip113SignEntry(cborOf(tx2), ctx({ walletId: 8 }), {
+      ...real, ownSignedOutputs: (inputs: readonly Cardano.TxIn[]) => lookupOwnSignedOutputs(otherScope, inputs, { store }),
+    })).toEqual({ kind: 'refuse', reason: 'unresolved-input' });
+  });
+
+  it('a cached output at a PLB address still goes through the CIP-113 path', async () => {
+    const note = { txId: tx1.id, index: 2 };
+    const spend = transferBody({ inputs: [note, walletIn] });
+    const relaxed = await decideCip113SignEntry(cborOf(finalize(spend)), ctx(), { ...noIndex, fetchTransactionsCbor: chain(producingWallet), ownSignedOutputs: cache(tx1) });
+    expect(relaxed.kind).toBe('relaxed');
+    expect(relaxed.kind === 'relaxed' && relaxed.summary.programmableInputs.map((i) => [i.ref, i.ownerIsOwn])).toEqual([[`${tx1.id}#2`, true]]);
+
+    const ruleFails = finalize(transferBody({ inputs: [note, walletIn], requiredExtraSignatures: [] }));
+    expect(await decideCip113SignEntry(cborOf(ruleFails), ctx(), { ...noIndex, fetchTransactionsCbor: chain(producingWallet), ownSignedOutputs: cache(tx1) }))
+      .toEqual({ kind: 'refuse', reason: 'required-signer' });
+    expect(await decideCip113SignEntry(cborOf(finalize(spend)), ctx({ walletType: 'Ledger' }), { ...noIndex, fetchTransactionsCbor: chain(producingWallet), ownSignedOutputs: cache(tx1) }))
+      .toEqual({ kind: 'refuse', reason: 'wallet-type' });
+  });
+});
+
+describe('background.ts own signed outputs wiring', () => {
+  const source = readFileSync(join(__dirname, 'background.ts'), 'utf8');
+  const between = (start: string, end: string) => {
+    const i = source.indexOf(start);
+    expect(i, start).toBeGreaterThan(-1);
+    const j = source.indexOf(end, i + start.length);
+    return source.slice(i, j < 0 ? undefined : j);
+  };
+
+  it('the CIP-30 entry resolves from this wallet\'s cache, scoped by its own CIP-113 context', () => {
+    const entry = between('app.add(METHOD.signTx,', '\napp.add(');
+    expect(entry).toMatch(/const decision = await decideCip113SignEntry\(request\.data\?\.tx, cip113Context, \{[\s\S]*ownSignedOutputs: \(inputs\) => \{\s*const scope = ownSignedOutputsScope\(cip113Context\);/);
+  });
+
+  it('SIGN_TX merges and records only on the txCbor path, recording after the witness set is complete', () => {
+    const signTxHandler = between('app.addToOptions(MessageTypes.SIGN_TX,', 'app.addToOptions(');
+    expect(signTxHandler).toMatch(/const ownSignedScope = request\.data\.txCbor\s*\? ownSignedOutputsScope\(walletBg\.cip113SignContext\?\.\(\) \?\? null\)\s*: null;/);
+    expect(signTxHandler).toMatch(/withOwnSignedOutputs\(request\.data\.utxos, transaction, await lookupOwnSignedOutputs\(ownSignedScope, transaction\.body\.inputs\), ownSignedScope\.ownPaymentKeyHashes, request\.data\.addresses\)/);
+    const signCall = signTxHandler.indexOf('await walletBg.signTx(');
+    const cosign = signTxHandler.indexOf('nexusCollateralApi.cosign(');
+    const record = signTxHandler.indexOf('await recordOwnSignedTx(ownSignedScope, request.data.txCbor, String(transaction.id))');
+    const reply = signTxHandler.indexOf('data: witnessResult,');
+    expect(signCall).toBeGreaterThan(-1);
+    expect(record).toBeGreaterThan(cosign);
+    expect(record).toBeLessThan(reply);
+    expect(signTxHandler.slice(signCall, cosign)).toContain('signingUtxos,');
   });
 });

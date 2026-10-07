@@ -13,7 +13,7 @@
 // stubbed. The stake credential is cross-checked against the dApp's own vector for the
 // same mnemonic (confidentialViewing.vectors.json).
 import 'fake-indexeddb/auto';
-import { describe, it, expect, beforeAll, vi } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { Cardano, Serialization } from '@cardano-sdk/core';
 import { ready, type Ed25519KeyHashHex } from '@cardano-sdk/crypto';
 import { bech32 } from 'bech32';
@@ -32,6 +32,8 @@ import { encryptWithPassword } from '@/shared/utils/crypto';
 import { CoseLabel } from '@/shared/utils/converter';
 import { Blockchain, Network, type Keys } from '@/models/types';
 import vectorsFile from './confidentialViewing.vectors.json';
+import { lookupOwnSignedOutputs, ownSignedOutputsScope, recordOwnSignedTx, withOwnSignedOutputs, type SessionStore } from './ownSignedOutputs';
+import { setCip113EnabledForTest } from './cip113Flag';
 
 const MNEMONIC = vectorsFile.vectors[0].mnemonic;
 const EXPECTED_STAKE_CRED = vectorsFile.vectors[0].stakeCredHex;
@@ -151,5 +153,82 @@ describe('signTx with the stake key in required_signers (non-programmable tx)', 
     expect([...sigs.keys()]).toEqual([paymentPubHex]);
     const foreign = await witnesses(issueLikeTx(['ab'.repeat(28)]));
     expect([...foreign.keys()]).toEqual([paymentPubHex]);
+  });
+});
+
+describe('signTx of a chained transaction (tx2 spends tx1\'s unconfirmed change)', () => {
+  // The cache exists only where CIP-113 is on for the wallet (task-3 gate T2).
+  beforeAll(() => setCip113EnabledForTest(true));
+  afterAll(() => setCip113EnabledForTest(false));
+
+  const FOREIGN = Cardano.EnterpriseAddress.fromCredentials(Cardano.NetworkId.Testnet, {
+    hash: 'ab'.repeat(28) as Cardano.Credential['hash'],
+    type: Cardano.CredentialType.KeyHash,
+  }).toAddress().toBech32();
+
+  function cbor(inputs: Cardano.TxIn[], outputs: Cardano.TxOut[]): string {
+    return Serialization.Transaction.fromCore({
+      id: Cardano.TransactionId('00'.repeat(32)),
+      body: { inputs, outputs, fee: 180_000n },
+      witness: { signatures: new Map() },
+    } as unknown as Cardano.Tx).toCbor();
+  }
+
+  function memoryStore(): SessionStore {
+    const data = new Map<string, unknown>();
+    return {
+      get: async (k) => (k === null ? Object.fromEntries(data) : Object.fromEntries([k].flat().filter((x) => data.has(x)).map((x) => [x, data.get(x)]))),
+      set: async (items) => { for (const [key, value] of Object.entries(items)) data.set(key, value); },
+      remove: async (k) => { for (const x of [k].flat()) data.delete(x); },
+    };
+  }
+
+  const signatureMap = (witnesses: string) => {
+    const core = Serialization.TransactionWitnessSet.fromCbor(witnesses as never).toCore();
+    return new Map([...(core.signatures ?? new Map())].map(([k, v]) => [String(k), String(v)]));
+  };
+
+  it("tx2's witness set contains the payment vkey for its cached own input", async () => {
+    const store = memoryStore();
+    // The scope SIGN_TX builds: from the wallet's own CIP-113 context, payment keys derived from its xpub.
+    const scope = ownSignedOutputsScope(bg.cip113SignContext())!;
+    expect(scope.ownPaymentKeyHashes.has(keys.payment[0].cred)).toBe(true);
+
+    // tx1: signed by this wallet (as SIGN_TX does), not on chain; #1 is the change.
+    const tx1Cbor = cbor(
+      [{ txId: Cardano.TransactionId('5'.repeat(64)), index: 0 }],
+      [{ address: FOREIGN as Cardano.PaymentAddress, value: { coins: 2_000_000n } }, { address: ownAddress as Cardano.PaymentAddress, value: { coins: 2_800_000n } }],
+    );
+    const tx1 = Serialization.Transaction.fromCbor(Serialization.TxCBOR(tx1Cbor)).toCore();
+    expect(await recordOwnSignedTx(scope, tx1Cbor, String(tx1.id), { store })).toBe(true);
+
+    const tx2Cbor = cbor([{ txId: tx1.id, index: 1 }], [{ address: FOREIGN as Cardano.PaymentAddress, value: { coins: 2_600_000n } }]);
+    const tx2 = Serialization.Transaction.fromCbor(Serialization.TxCBOR(tx2Cbor)).toCore();
+    const synced: Cardano.Utxo[] = []; // the wallet's synced view does not have tx1's change yet
+
+    // Without the cache the signer finds nothing of its own to witness.
+    expect([...signatureMap((await bg.signTx(tx2, PW, 0, synced, keys)).witnesses).keys()]).toEqual([]);
+
+    const cached = await lookupOwnSignedOutputs(scope, tx2.body.inputs, { store });
+    const { witnesses: w } = await bg.signTx(tx2, PW, 0, withOwnSignedOutputs(synced, tx2, cached, scope.ownPaymentKeyHashes, keys), keys);
+    const sigs = signatureMap(w);
+    expect([...sigs.keys()]).toEqual([paymentPubHex]);
+    expect(await ed25519.verifyAsync(Buffer.from(sigs.get(paymentPubHex)!, 'hex'), Buffer.from(String(tx2.id), 'hex'), Buffer.from(paymentPubHex, 'hex'))).toBe(true);
+  });
+
+  it('a cached output of someone else is never witnessed', async () => {
+    const store = memoryStore();
+    // The scope SIGN_TX builds: from the wallet's own CIP-113 context, payment keys derived from its xpub.
+    const scope = ownSignedOutputsScope(bg.cip113SignContext())!;
+    expect(scope.ownPaymentKeyHashes.has(keys.payment[0].cred)).toBe(true);
+    const tx1Cbor = cbor([{ txId: Cardano.TransactionId('6'.repeat(64)), index: 0 }], [{ address: FOREIGN as Cardano.PaymentAddress, value: { coins: 2_000_000n } }]);
+    const tx1 = Serialization.Transaction.fromCbor(Serialization.TxCBOR(tx1Cbor)).toCore();
+    await recordOwnSignedTx(scope, tx1Cbor, String(tx1.id), { store });
+    const tx2 = Serialization.Transaction.fromCbor(Serialization.TxCBOR(cbor([{ txId: tx1.id, index: 0 }], [{ address: ownAddress as Cardano.PaymentAddress, value: { coins: 1_800_000n } }]))).toCore();
+    const cached = await lookupOwnSignedOutputs(scope, tx2.body.inputs, { store });
+    expect(cached.size).toBe(1);
+    // The analyzer would sign external/0 for any listed input it cannot place; the merge never lists it.
+    const { witnesses: w } = await bg.signTx(tx2, PW, 0, withOwnSignedOutputs([], tx2, cached, scope.ownPaymentKeyHashes, keys), keys);
+    expect([...signatureMap(w).keys()]).toEqual([]);
   });
 });

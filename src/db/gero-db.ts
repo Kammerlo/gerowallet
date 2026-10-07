@@ -6,6 +6,7 @@ import { bech32, bech32m } from 'bech32';
 import { clearDbCache } from '@/db/wallet-db';
 import { deleteStoreCacheScope } from '@/utils/storeCache';
 import { revokeGrantsForWallet } from '@/stores/confidentialViewingGrants';
+import { clearOwnSignedOutputs } from '@/chrome/ownSignedOutputs';
 import { withoutViewingKey } from '@/chains/midnight/midnightRecordScrub';
 import { sealKeySecret, sealTextSecret } from '@/shared/utils/secretWriters';
 import { SecretPurpose } from '@/shared/utils/secretEnvelope';
@@ -729,14 +730,18 @@ export async function deleteWallet(walletId: number|string) {
  * the encrypted Strike API key (`strike_keys_{id}` in chrome.storage.local), its
  * confidential-viewing grants (`confidentialViewingGrants`, same store), and
  * the wallet's cached display state (transactions, UTxOs, tokens) in the
- * `gero-store-cache` IndexedDB. Best effort: a failure here never blocks the
- * deletion that has already happened.
+ * `gero-store-cache` IndexedDB, and the bodies of transactions it signed recently
+ * (`ownSignedTx:{id}:…` in chrome.storage.session). Best effort: a failure here
+ * never blocks the deletion that has already happened.
  */
 async function deleteWalletLeftovers(walletId: number): Promise<void> {
   if (!Number.isFinite(walletId)) return;
   if (typeof chrome !== 'undefined' && chrome.storage?.local) {
     await chrome.storage.local.remove(`strike_keys_${walletId}`).catch(() => undefined);
     await revokeGrantsForWallet(String(walletId)).catch(() => undefined);
+  }
+  if (typeof chrome !== 'undefined' && chrome.storage?.session) {
+    await clearOwnSignedOutputs(walletId).catch(() => undefined);
   }
   await deleteStoreCacheScope(String(walletId)).catch(() => undefined);
 }

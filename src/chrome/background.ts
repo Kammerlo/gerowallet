@@ -20,6 +20,7 @@ import { isConnectApproval } from '@/chrome/connectApproval';
 import { decideSignTxPopup } from '@/chrome/signTxPopupPolicy';
 import { chooseDappPanelRoute } from '@/chrome/dappPanelRoute';
 import { Cip113SignAuthorizations, cip113ApprovalConsumer, decideCip113SignEntry, type Cip113SignSummary } from '@/chrome/cip113SignGate';
+import { lookupOwnSignedOutputs, ownSignedOutputsScope, recordOwnSignedTx, withOwnSignedOutputs } from '@/chrome/ownSignedOutputs';
 import { approvalStillValid } from '@/chrome/approvalRelease';
 import { runConfidentialViewingRequest, type ConfidentialViewingDeps, type ConfidentialViewingOp } from '@/chrome/confidentialViewingRequest';
 import { addGrant as addConfidentialViewingGrant, hasGrant as hasConfidentialViewingGrant } from '@/stores/confidentialViewingGrants';
@@ -1687,6 +1688,12 @@ app.add(METHOD.signTx, async (request, sendResponse) => {
         const res = await cip113Wallet.api.getTransactionsCbor(hashes);
         return res?.status === 200 ? res.data : null;
       },
+      // A dApp's chained transactions spend outputs of ones this wallet signed moments ago
+      // and that are not on chain yet. Those resolve from the signed bodies (SIGN_TX below).
+      ownSignedOutputs: (inputs) => {
+        const scope = ownSignedOutputsScope(cip113Context);
+        return scope ? lookupOwnSignedOutputs(scope, inputs) : Promise.resolve(new Map());
+      },
     });
     if (decision.kind === 'refuse') {
       debugLog(`CIP-113: refusing to sign (${decision.reason})`);
@@ -2936,11 +2943,23 @@ app.addToOptions(MessageTypes.SIGN_TX, async (request, sendResponse) => {
       // the rule and spends the approval once the password has decrypted the root key.
       const consumeCip113Approval = cip113ApprovalConsumer(cip113SignAuthorizations, request.data, String(transaction.id), walletBg.id);
 
+      // Chained transactions (ownSignedOutputs.ts): an input created by a transaction this
+      // wallet signed and that is not on chain yet is in no synced UTxO list, so the signer
+      // would not witness it. Add those that pay this wallet's own payment keys at an address
+      // the panel's key set lists (so the signer finds the right path). CBOR path only,
+      // where CIP-113 is on and never on mainnet (the scope is null otherwise).
+      const ownSignedScope = request.data.txCbor
+        ? ownSignedOutputsScope(walletBg.cip113SignContext?.() ?? null)
+        : null;
+      const signingUtxos = ownSignedScope
+        ? withOwnSignedOutputs(request.data.utxos, transaction, await lookupOwnSignedOutputs(ownSignedScope, transaction.body.inputs), ownSignedScope.ownPaymentKeyHashes, request.data.addresses)
+        : request.data.utxos;
+
       let witnessResult = await walletBg.signTx(
         transaction,
         request.data.password,
         request.data.accountIndex || 0,
-        request.data.utxos,
+        signingUtxos,
         request.data.addresses,
         privateKeyBytes, // Pass pre-decrypted private key for PRF wallets
         () => assertCip45SigningRequest(request.data),
@@ -2989,6 +3008,9 @@ app.addToOptions(MessageTypes.SIGN_TX, async (request, sendResponse) => {
       }
 
       assertCip45SigningRequest(request.data);
+      // Signed: remember the body, so the dApp's next transaction may spend its outputs.
+      // Never throws, and is awaited so that next request already finds it.
+      if (ownSignedScope) await recordOwnSignedTx(ownSignedScope, request.data.txCbor, String(transaction.id));
       sendResponse({
         id: request.id,
         data: witnessResult,

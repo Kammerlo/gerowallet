@@ -11,9 +11,11 @@
  * network, approved by the user on a summary Gero computes itself.
  *
  * Detection does not rely on the snapshot index (`WalletBg.programmableInputRefs`) alone:
- * a note received since the last sync is not in it. Every input is resolved from chain at
- * request entry, by fetching the producing transactions and checking their hashes, so the
- * server cannot substitute an output. An input that cannot be resolved is refused.
+ * a note received since the last sync is not in it. Every input is resolved at request
+ * entry, by fetching the producing transactions and checking their hashes, so the server
+ * cannot substitute an output. An input that cannot be resolved is refused. Inputs created
+ * by a transaction this wallet signed itself and that is not on chain yet (a dApp's chained
+ * transactions) resolve from that signed body first (ownSignedOutputs.ts).
  *
  * The rule (task-6b rulings R2-R4). All of these must hold:
  *  1. `required_signers` names this account's stake key hash (derived by the wallet).
@@ -168,6 +170,37 @@ export async function resolveInputsFromChain(
     if (!output) return null;
     resolved.set(inputRef(input), output);
   }
+  return resolved;
+}
+
+/**
+ * Resolve every input, per input: from `cached` (outputs of transactions this wallet
+ * signed itself, ownSignedOutputs.ts) first, then from chain for the rest only. A chain
+ * fetch that fails leaves the cache hits resolved; returns null when any input stays
+ * unresolved.
+ */
+export async function resolveInputs(
+  inputs: readonly Cardano.TxIn[],
+  fetchTransactionsCbor: TransactionsCborFetcher,
+  cached: ReadonlyMap<string, Cardano.TxOut> = new Map(),
+): Promise<Map<string, Cardano.TxOut> | null> {
+  const resolved = new Map<string, Cardano.TxOut>();
+  const missing: Cardano.TxIn[] = [];
+  for (const input of inputs) {
+    const hit = cached.get(inputRef(input));
+    if (hit) resolved.set(inputRef(input), hit);
+    else missing.push(input);
+  }
+  if (missing.length === 0) return resolved;
+
+  let fromChain: Map<string, Cardano.TxOut> | null;
+  try {
+    fromChain = await resolveInputsFromChain(missing, fetchTransactionsCbor);
+  } catch {
+    fromChain = null;
+  }
+  if (!fromChain) return null;
+  for (const [ref, output] of fromChain) resolved.set(ref, output);
   return resolved;
 }
 
@@ -397,6 +430,8 @@ export interface Cip113EntryDeps {
   /** `WalletBg.findProgrammableInputs`: hits in the snapshot index. */
   indexedHits(tx: Cardano.Tx): string[];
   fetchTransactionsCbor: TransactionsCborFetcher;
+  /** `lookupOwnSignedOutputs` for this wallet's scope: outputs of txs it signed itself. */
+  ownSignedOutputs?(inputs: readonly Cardano.TxIn[]): Promise<ReadonlyMap<string, Cardano.TxOut>>;
 }
 
 /**
@@ -420,9 +455,15 @@ export async function decideCip113SignEntry(
     return { kind: 'generic' };
   }
 
+  let cached: ReadonlyMap<string, Cardano.TxOut> = new Map();
+  try {
+    cached = (await deps.ownSignedOutputs?.(tx.body.inputs)) ?? cached;
+  } catch {
+    // The cache only adds resolutions; without it every input goes to chain.
+  }
   let resolved: Map<string, Cardano.TxOut> | null;
   try {
-    resolved = await resolveInputsFromChain(tx.body.inputs, deps.fetchTransactionsCbor);
+    resolved = await resolveInputs(tx.body.inputs, deps.fetchTransactionsCbor, cached);
   } catch {
     resolved = null;
   }
