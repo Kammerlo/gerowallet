@@ -123,19 +123,35 @@ function isLive(entry: StoredEntry | undefined, now: number): boolean {
 export async function lookupOwnSignedOutputs(
   scope: OwnSignedOutputsScope,
   inputs: readonly Cardano.TxIn[],
-  { store = sessionStore(), now = Date.now() }: Options = {},
+  options: Options = {},
 ): Promise<Map<string, Cardano.TxOut>> {
+  return (await lookupOwnSignedEvidence(scope, inputs, options)).outputs;
+}
+
+/**
+ * `lookupOwnSignedOutputs`, plus the raw body bytes each answering entry was checked
+ * against, by (lower-case) transaction id: the hold path's evidence for those inputs
+ * (`kind: 'body'`, cip113SignGate.ts). Only bodies that answered at least one input, from
+ * the same read, hash-checked like the outputs.
+ */
+export async function lookupOwnSignedEvidence(
+  scope: OwnSignedOutputsScope,
+  inputs: readonly Cardano.TxIn[],
+  { store = sessionStore(), now = Date.now() }: Options = {},
+): Promise<{ outputs: Map<string, Cardano.TxOut>; bodies: Map<string, string> }> {
   const resolved = new Map<string, Cardano.TxOut>();
+  const bodies = new Map<string, string>();
   const txIds = [...new Set(inputs.map((i) => String(i.txId).toLowerCase()))];
-  if (txIds.length === 0) return resolved;
+  if (txIds.length === 0) return { outputs: resolved, bodies };
   let rows: Record<string, unknown>;
   try {
     rows = await store.get(txIds.map((txId) => keyFor(scope.walletId, scope.network, txId)));
   } catch {
-    return resolved;
+    return { outputs: resolved, bodies };
   }
 
   const outputsByTx = new Map<string, Cardano.TxOut[]>();
+  const bodyByTx = new Map<string, string>();
   for (const txId of txIds) {
     const entry = rows[keyFor(scope.walletId, scope.network, txId)] as StoredEntry | undefined;
     if (!entry || typeof entry.bodyCbor !== 'string') continue;
@@ -144,18 +160,21 @@ export async function lookupOwnSignedOutputs(
     try {
       if (hashBody(entry.bodyCbor) !== txId) continue;
       outputsByTx.set(txId, Serialization.TransactionBody.fromCbor(HexBlob(entry.bodyCbor)).toCore().outputs);
+      bodyByTx.set(txId, entry.bodyCbor);
     } catch {
       // An undecodable entry answers nothing.
     }
   }
 
   for (const input of inputs) {
-    const outputs = outputsByTx.get(String(input.txId).toLowerCase());
+    const txId = String(input.txId).toLowerCase();
+    const outputs = outputsByTx.get(txId);
     // outputs[i] only: never the collateral return at index = #outputs.
     if (!outputs || !Number.isInteger(input.index) || input.index < 0 || input.index >= outputs.length) continue;
     resolved.set(inputRef(input), outputs[input.index]);
+    bodies.set(txId, bodyByTx.get(txId)!);
   }
-  return resolved;
+  return { outputs: resolved, bodies };
 }
 
 /**

@@ -25,7 +25,8 @@
  *  3. The wallet is a software wallet with a password-encrypted root key. Hardware wallets
  *     sign outside the background and are never re-checked at signature time.
  *  4. The network allows CIP-113 and is not mainnet. The mainnet check is hard-coded here
- *     on purpose, independent of the deployment lists and the remote flag.
+ *     on purpose, independent of the deployment lists: build-time gating puts mainnet in
+ *     CIP113_ALLOWED_NETWORKS with a deployment, so this check is the barrier there.
  *  5. The user approves the summary, and that approval is bound to this exact transaction
  *     id, wallet and origin, once (`Cip113SignAuthorizations`).
  *
@@ -133,6 +134,34 @@ export type TransactionsCborFetcher = (txHashes: string[]) => Promise<unknown>;
 const FETCH_CHUNK = 50;
 
 /**
+ * The bytes an output's transaction was hashed from, kept as evidence for the hold path
+ * (cip113RelaxedSign.ts). `tx`: a full transaction fetched from chain, kept only under the
+ * id its own body hashes to. `body`: a bare body this wallet signed itself
+ * (ownSignedOutputs.ts), whose hash is its id. Same shape as cip113NoteOpening's
+ * `NoteEvidence`, which reads datums from exactly these bytes.
+ */
+export interface ProducingTxBytes {
+  kind: 'tx' | 'body';
+  hex: string;
+}
+
+/**
+ * What a relaxed approval retains (plan R2): the request's own CBOR and, per producing
+ * transaction id, the hash-checked bytes its spent outputs were resolved from. Background
+ * memory only, inside `Cip113SignAuthorizations`.
+ */
+export interface Cip113SignEvidence {
+  requestTxCbor: string;
+  producing: ReadonlyMap<string, ProducingTxBytes>;
+}
+
+export interface ResolvedInputs {
+  outputs: Map<string, Cardano.TxOut>;
+  /** Producing transaction id -> the bytes it was resolved from. */
+  producing: Map<string, ProducingTxBytes>;
+}
+
+/**
  * Resolve every input to the output it spends, from the producing transactions' CBOR.
  * A row is only used under the id its own body hashes to, so a server that returns the
  * wrong transaction (or edits one) cannot change what an input resolves to. Returns null
@@ -142,8 +171,20 @@ export async function resolveInputsFromChain(
   inputs: readonly Cardano.TxIn[],
   fetchTransactionsCbor: TransactionsCborFetcher,
 ): Promise<Map<string, Cardano.TxOut> | null> {
+  return (await resolveInputsFromChainWithBytes(inputs, fetchTransactionsCbor))?.outputs ?? null;
+}
+
+/**
+ * `resolveInputsFromChain`, also returning each producing transaction's raw hex. A row's
+ * bytes are kept only under the id they decode and hash to (`kind: 'tx'`), and only for a
+ * transaction an input spends from.
+ */
+export async function resolveInputsFromChainWithBytes(
+  inputs: readonly Cardano.TxIn[],
+  fetchTransactionsCbor: TransactionsCborFetcher,
+): Promise<ResolvedInputs | null> {
   const wanted = [...new Set(inputs.map((i) => String(i.txId)))];
-  const producing = new Map<string, Cardano.Tx>();
+  const producing = new Map<string, { tx: Cardano.Tx; hex: string }>();
   for (let i = 0; i < wanted.length; i += FETCH_CHUNK) {
     const rows = await fetchTransactionsCbor(wanted.slice(i, i + FETCH_CHUNK));
     if (!Array.isArray(rows)) return null;
@@ -152,7 +193,7 @@ export async function resolveInputsFromChain(
       if (typeof cbor !== 'string' || cbor === '') continue;
       try {
         const tx = Serialization.Transaction.fromCbor(Serialization.TxCBOR(cbor)).toCore();
-        producing.set(String(tx.id), tx);
+        producing.set(String(tx.id), { tx, hex: cbor });
       } catch {
         // An undecodable row resolves nothing; the input it was for stays unresolved.
       }
@@ -160,17 +201,20 @@ export async function resolveInputsFromChain(
   }
 
   const resolved = new Map<string, Cardano.TxOut>();
+  const bytes = new Map<string, ProducingTxBytes>();
   for (const input of inputs) {
-    const tx = producing.get(String(input.txId));
-    if (!tx) return null;
+    const hit = producing.get(String(input.txId));
+    if (!hit) return null;
+    const { tx } = hit;
     // A phase-2-invalid transaction creates only its collateral return, at index = #outputs.
     const output = tx.isValid === false
       ? (input.index === tx.body.outputs.length ? tx.body.collateralReturn : undefined)
       : tx.body.outputs[input.index];
     if (!output) return null;
     resolved.set(inputRef(input), output);
+    bytes.set(String(input.txId), { kind: 'tx', hex: hit.hex });
   }
-  return resolved;
+  return { outputs: resolved, producing: bytes };
 }
 
 /**
@@ -184,24 +228,46 @@ export async function resolveInputs(
   fetchTransactionsCbor: TransactionsCborFetcher,
   cached: ReadonlyMap<string, Cardano.TxOut> = new Map(),
 ): Promise<Map<string, Cardano.TxOut> | null> {
+  return (await resolveInputsWithEvidence(inputs, fetchTransactionsCbor, cached))?.outputs ?? null;
+}
+
+/**
+ * `resolveInputs`, also returning the producing bytes: the cached body (`kind: 'body'`)
+ * for an input resolved from `cachedBodies`, the chain transaction (`kind: 'tx'`) for one
+ * resolved from chain. An input resolved from a cache entry without its body gets no
+ * bytes, so nothing can later be read from it (fail closed).
+ */
+export async function resolveInputsWithEvidence(
+  inputs: readonly Cardano.TxIn[],
+  fetchTransactionsCbor: TransactionsCborFetcher,
+  cached: ReadonlyMap<string, Cardano.TxOut> = new Map(),
+  cachedBodies: ReadonlyMap<string, string> = new Map(),
+): Promise<ResolvedInputs | null> {
   const resolved = new Map<string, Cardano.TxOut>();
+  const producing = new Map<string, ProducingTxBytes>();
   const missing: Cardano.TxIn[] = [];
   for (const input of inputs) {
     const hit = cached.get(inputRef(input));
-    if (hit) resolved.set(inputRef(input), hit);
-    else missing.push(input);
+    if (hit) {
+      resolved.set(inputRef(input), hit);
+      const body = cachedBodies.get(String(input.txId).toLowerCase());
+      if (typeof body === 'string' && body !== '') producing.set(String(input.txId), { kind: 'body', hex: body });
+    } else {
+      missing.push(input);
+    }
   }
-  if (missing.length === 0) return resolved;
+  if (missing.length === 0) return { outputs: resolved, producing };
 
-  let fromChain: Map<string, Cardano.TxOut> | null;
+  let fromChain: ResolvedInputs | null;
   try {
-    fromChain = await resolveInputsFromChain(missing, fetchTransactionsCbor);
+    fromChain = await resolveInputsFromChainWithBytes(missing, fetchTransactionsCbor);
   } catch {
     fromChain = null;
   }
   if (!fromChain) return null;
-  for (const [ref, output] of fromChain) resolved.set(ref, output);
-  return resolved;
+  for (const [ref, output] of fromChain.outputs) resolved.set(ref, output);
+  for (const [txId, raw] of fromChain.producing) producing.set(txId, raw);
+  return { outputs: resolved, producing };
 }
 
 // ── Summary ────────────────────────────────────────────────────────────────
@@ -424,14 +490,24 @@ export function cip113NeedsAcknowledgement(summary: Pick<Cip113SignSummary, 'out
 export type Cip113EntryDecision =
   | { kind: 'generic' }
   | { kind: 'refuse'; reason: Cip113RefusalReason | 'programmable-input' }
-  | { kind: 'relaxed'; txId: string; summary: Cip113SignSummary };
+  | { kind: 'relaxed'; txId: string; summary: Cip113SignSummary; evidence: Cip113SignEvidence };
+
+/** Own-signed outputs by ref, plus (optionally) the hash-checked bodies they come from, by txId. */
+export interface OwnSignedResolution {
+  outputs: ReadonlyMap<string, Cardano.TxOut>;
+  bodies: ReadonlyMap<string, string>;
+}
 
 export interface Cip113EntryDeps {
   /** `WalletBg.findProgrammableInputs`: hits in the snapshot index. */
   indexedHits(tx: Cardano.Tx): string[];
   fetchTransactionsCbor: TransactionsCborFetcher;
-  /** `lookupOwnSignedOutputs` for this wallet's scope: outputs of txs it signed itself. */
-  ownSignedOutputs?(inputs: readonly Cardano.TxIn[]): Promise<ReadonlyMap<string, Cardano.TxOut>>;
+  /**
+   * `lookupOwnSignedOutputs` for this wallet's scope: outputs of txs it signed itself. The
+   * `OwnSignedResolution` form (`lookupOwnSignedEvidence`) also carries their bodies, which
+   * become the hold path's evidence for those inputs.
+   */
+  ownSignedOutputs?(inputs: readonly Cardano.TxIn[]): Promise<ReadonlyMap<string, Cardano.TxOut> | OwnSignedResolution>;
 }
 
 /**
@@ -456,29 +532,82 @@ export async function decideCip113SignEntry(
   }
 
   let cached: ReadonlyMap<string, Cardano.TxOut> = new Map();
+  let cachedBodies: ReadonlyMap<string, string> = new Map();
   try {
-    cached = (await deps.ownSignedOutputs?.(tx.body.inputs)) ?? cached;
+    const own = await deps.ownSignedOutputs?.(tx.body.inputs);
+    if (own instanceof Map) {
+      cached = own;
+    } else if (own) {
+      const resolution = own as OwnSignedResolution;
+      if (resolution.outputs instanceof Map) cached = resolution.outputs;
+      if (resolution.outputs instanceof Map && resolution.bodies instanceof Map) cachedBodies = resolution.bodies;
+    }
   } catch {
     // The cache only adds resolutions; without it every input goes to chain.
   }
-  let resolved: Map<string, Cardano.TxOut> | null;
+  let resolution: ResolvedInputs | null;
   try {
-    resolved = await resolveInputs(tx.body.inputs, deps.fetchTransactionsCbor, cached);
+    resolution = await resolveInputsWithEvidence(tx.body.inputs, deps.fetchTransactionsCbor, cached, cachedBodies);
   } catch {
-    resolved = null;
+    resolution = null;
   }
-  if (!resolved) return { kind: 'refuse', reason: 'unresolved-input' };
+  const resolved = resolution?.outputs ?? null;
+  if (!resolution || !resolved) {
+    // Mainnet never takes the relaxed path, so an unverifiable input there costs only
+    // availability. Fall back to the snapshot-index preflight (upstream parity): an indexed
+    // programmable input is refused, anything else goes the generic way. Test networks,
+    // where the relaxation can apply, keep refusing.
+    if (ctx.network === Network.MAINNET) {
+      return deps.indexedHits(tx).length > 0 ? { kind: 'refuse', reason: 'programmable-input' } : { kind: 'generic' };
+    }
+    return { kind: 'refuse', reason: 'unresolved-input' };
+  }
 
   const spendsPlb = tx.body.inputs.some((input) =>
-    plbHashOf(addressCredentials(String(resolved!.get(inputRef(input))?.address ?? '')), ctx.plbHashes) !== null);
+    plbHashOf(addressCredentials(String(resolved.get(inputRef(input))?.address ?? '')), ctx.plbHashes) !== null);
   if (!spendsPlb && deps.indexedHits(tx).length === 0) return { kind: 'generic' };
 
   const refusal = cip113RelaxationRefusal(tx, ctx);
   if (refusal) return { kind: 'refuse', reason: refusal };
-  return { kind: 'relaxed', txId: String(tx.id), summary: buildCip113SignSummary(tx, resolved, ctx) };
+  return {
+    kind: 'relaxed',
+    txId: String(tx.id),
+    summary: buildCip113SignSummary(tx, resolved, ctx),
+    // The request's own bytes, and the producing bytes every input was resolved from.
+    evidence: { requestTxCbor: txCbor, producing: resolution.producing },
+  };
 }
 
 // ── Approval binding ───────────────────────────────────────────────────────
+
+/**
+ * CIP-113 held-transaction guard (WP-3), read by `WalletBg.signTx`. background.ts installs
+ * it with `setCip113HeldTxGuard`, backed by `Cip113SignAuthorizations.hasLiveEvidenceApproval`
+ * and the relaxed-sign controller's live holds (cip113RelaxedSign.ts). On the generic
+ * signing path a transaction it names is refused before the root key is decrypted: its
+ * witness may only leave through the hold path's release. Until installed it says "no
+ * approval", which is why a tripwire (cip113RelaxedSignTripwire.spec.ts) pins the wiring.
+ * It lives here rather than in walletBg.ts so background.ts gains no import edge to it.
+ */
+let heldTxGuard: (txId: string) => boolean = () => false;
+
+export function setCip113HeldTxGuard(guard: ((txId: string) => boolean) | null): void {
+  heldTxGuard = guard
+    ? (txId) => {
+      try {
+        return guard(txId) === true;
+      } catch {
+        // A guard that cannot answer refuses.
+        return true;
+      }
+    }
+    : () => false;
+}
+
+/** Whether the generic signer must refuse this transaction (it is on the hold path). */
+export function cip113HeldTxGuard(txId: string): boolean {
+  return heldTxGuard(txId);
+}
 
 /** Long enough to read the summary and type a password; short enough to be useless later. */
 export const CIP113_AUTHORIZATION_TTL_MS = 10 * 60 * 1000;
@@ -490,9 +619,19 @@ export const CIP113_AUTHORIZATION_TTL_MS = 10 * 60 * 1000;
  * the rule holds; offered by the SIGN_TX handler to `WalletBg.signTx`, which consumes it
  * once the password has decrypted the root key. Background memory only: a worker restart
  * drops them, and the request then fails closed.
+ *
+ * An approval granted with evidence (the hold path, cip113RelaxedSign.ts) is spent only by
+ * `consumeForHold`. `cip113ApprovalConsumer` never offers it to the generic SIGN_TX, and
+ * `hasLiveEvidenceApproval` lets `WalletBg.signTx` refuse that transaction generically.
  */
+interface Cip113ApprovalEntry {
+  txId: string;
+  expiresAt: number;
+  evidence?: Cip113SignEvidence;
+}
+
 export class Cip113SignAuthorizations {
-  private readonly entries = new Map<string, number>();
+  private readonly entries = new Map<string, Cip113ApprovalEntry>();
 
   constructor(
     private readonly ttlMs: number = CIP113_AUTHORIZATION_TTL_MS,
@@ -504,26 +643,70 @@ export class Cip113SignAuthorizations {
     return `${String(txId).toLowerCase()}|${walletId}|${origin}|${approvalId}`;
   }
 
-  /** Returns the approval id the request's panel must hand back to SIGN_TX. */
-  grant(txId: string, walletId: number, origin: string): string {
+  private live(txId: string, walletId: number, origin: string, approvalId: string): Cip113ApprovalEntry | undefined {
+    const entry = this.entries.get(Cip113SignAuthorizations.key(txId, walletId, origin, approvalId));
+    return entry !== undefined && this.now() <= entry.expiresAt ? entry : undefined;
+  }
+
+  /**
+   * Returns the approval id the request's panel must hand back. With `evidence`, the
+   * approval belongs to the hold path and only `consumeForHold` spends it.
+   */
+  grant(txId: string, walletId: number, origin: string, evidence?: Cip113SignEvidence): string {
     this.prune();
     const approvalId = this.newId();
-    this.entries.set(Cip113SignAuthorizations.key(txId, walletId, origin, approvalId), this.now() + this.ttlMs);
+    this.entries.set(Cip113SignAuthorizations.key(txId, walletId, origin, approvalId), {
+      txId: String(txId).toLowerCase(),
+      expiresAt: this.now() + this.ttlMs,
+      ...(evidence ? { evidence } : {}),
+    });
     return approvalId;
   }
 
   /** Whether a live approval exists, without spending it. */
   has(txId: string, walletId: number, origin: string, approvalId: string): boolean {
-    const expiresAt = this.entries.get(Cip113SignAuthorizations.key(txId, walletId, origin, approvalId));
-    return expiresAt !== undefined && this.now() <= expiresAt;
+    return this.live(txId, walletId, origin, approvalId) !== undefined;
   }
 
   /** True once per grant, and only before it expires. */
   consume(txId: string, walletId: number, origin: string, approvalId: string): boolean {
     const key = Cip113SignAuthorizations.key(txId, walletId, origin, approvalId);
-    const expiresAt = this.entries.get(key);
+    const entry = this.entries.get(key);
     this.entries.delete(key);
-    return expiresAt !== undefined && this.now() <= expiresAt;
+    return entry !== undefined && this.now() <= entry.expiresAt;
+  }
+
+  /** Whether this approval (live or not) was granted with evidence. */
+  carriesEvidence(txId: string, walletId: number, origin: string, approvalId: string): boolean {
+    return this.entries.get(Cip113SignAuthorizations.key(txId, walletId, origin, approvalId))?.evidence !== undefined;
+  }
+
+  /** The evidence of a live hold-path approval, without spending it; null otherwise. */
+  evidenceFor(txId: string, walletId: number, origin: string, approvalId: string): Cip113SignEvidence | null {
+    return this.live(txId, walletId, origin, approvalId)?.evidence ?? null;
+  }
+
+  /**
+   * Spends a live hold-path approval once and returns what it carried. An approval
+   * without evidence is not touched (it belongs to the generic SIGN_TX).
+   */
+  consumeForHold(txId: string, walletId: number, origin: string, approvalId: string): { expiresAt: number; evidence: Cip113SignEvidence } | null {
+    const key = Cip113SignAuthorizations.key(txId, walletId, origin, approvalId);
+    const entry = this.entries.get(key);
+    if (!entry?.evidence) return null;
+    this.entries.delete(key);
+    if (this.now() > entry.expiresAt) return null;
+    return { expiresAt: entry.expiresAt, evidence: entry.evidence };
+  }
+
+  /** Whether any live hold-path approval names this transaction, for any wallet or origin. */
+  hasLiveEvidenceApproval(txId: string): boolean {
+    const id = String(txId).toLowerCase();
+    const now = this.now();
+    for (const entry of this.entries.values()) {
+      if (entry.txId === id && entry.evidence !== undefined && now <= entry.expiresAt) return true;
+    }
+    return false;
   }
 
   revoke(txId: string, walletId: number, origin: string, approvalId: string): void {
@@ -532,7 +715,7 @@ export class Cip113SignAuthorizations {
 
   private prune(): void {
     const now = this.now();
-    for (const [key, expiresAt] of this.entries) if (expiresAt < now) this.entries.delete(key);
+    for (const [key, entry] of this.entries) if (entry.expiresAt < now) this.entries.delete(key);
   }
 }
 
@@ -548,7 +731,8 @@ export interface Cip113SignTxRequestFields {
  * What SIGN_TX hands to `WalletBg.signTx`: a callback that spends this request's approval,
  * or undefined when there is none to offer. Only a CIP-30 request (never CIP-45) for a
  * transaction decoded from CBOR (so `txId` is the hash of what gets signed), from the
- * origin and with the approval id the approval was granted to.
+ * origin and with the approval id the approval was granted to. Never for an approval that
+ * carries evidence: that one is spent by the hold path only (cip113RelaxedSign.ts).
  */
 export function cip113ApprovalConsumer(
   authorizations: Cip113SignAuthorizations,
@@ -561,5 +745,7 @@ export function cip113ApprovalConsumer(
   const approvalId = data.cip113ApprovalId;
   if (typeof origin !== 'string' || typeof approvalId !== 'string') return undefined;
   if (!authorizations.has(txId, walletId, origin, approvalId)) return undefined;
+  // A hold-path approval is never the generic SIGN_TX's to spend (plan R1).
+  if (authorizations.carriesEvidence(txId, walletId, origin, approvalId)) return undefined;
   return () => authorizations.consume(txId, walletId, origin, approvalId);
 }

@@ -7,9 +7,11 @@
 //  - the consent screen names a non-https site with its scheme.
 import { describe, it, expect, beforeAll, vi } from 'vitest';
 import { ready } from '@cardano-sdk/crypto';
-import { x25519 } from '@noble/curves/ed25519';
+import { jubjub } from '@noble/curves/misc';
 import { APIError } from '@/chrome/config';
 import { MAX_ECDH_BATCH, parseEphemeralPublicKeys, SMALL_ORDER_POINTS } from './confidentialViewing';
+import { bigintToBe32, FIELD_P, pointFromY, publicKeyY, sharedSecretY } from './confidentialNoteCipher';
+import { curvePointFromY, ephemeralForTest } from './testing/cip113NoteFixtures';
 import { runConfidentialViewingRequest, type ConfidentialViewingDeps } from './confidentialViewingRequest';
 import {
   addGrant,
@@ -21,37 +23,42 @@ import {
 } from '@/stores/confidentialViewingGrants';
 import { consentOriginLabel } from '@/shared/utils/consentOrigin';
 
-const hex = (b: Uint8Array) => Buffer.from(b).toString('hex');
-const P = (1n << 255n) - 19n;
-const encodeU = (u: bigint) => {
-  const bytes = new Uint8Array(32);
-  for (let i = 0; i < 32; i++) bytes[i] = Number((u >> BigInt(8 * i)) & 0xffn);
-  return hex(bytes);
-};
-const good = hex(x25519.getPublicKey(new Uint8Array(32).fill(3)));
+const y32 = (y: bigint) => Buffer.from(bigintToBe32(y)).toString('hex');
+/** A real ephemeral key: the y of e·G. */
+const good = y32(publicKeyY(ephemeralForTest(3)));
+// D5 inputs: ECDH is ref-scoped (WP-5a). A key is requested with a ref; these requests fail
+// on the key before any ref is resolved, so the resolver deps never answer.
+const REF = `${'ab'.repeat(32)}#0`;
+const refDeps = {
+  fetchTransactionsCbor: async () => [],
+  ownSignedOutputs: async () => ({ outputs: new Map(), bodies: new Map() }),
+  noteOwnership: () => null,
+} satisfies Pick<ConfidentialViewingDeps, 'fetchTransactionsCbor' | 'ownSignedOutputs' | 'noteOwnership'>;
 
 beforeAll(async () => { await ready(); });
 
 describe('small-order ephemeral keys', () => {
-  it('the blocklist is exactly the canonical encodings of u = 0, 1, the two order-8 points and p - 1', () => {
-    expect(SMALL_ORDER_POINTS.has(encodeU(0n))).toBe(true);
-    expect(SMALL_ORDER_POINTS.has(encodeU(1n))).toBe(true);
-    expect(SMALL_ORDER_POINTS.has(encodeU(P - 1n))).toBe(true);
+  it('the blocklist is exactly the y values of the Jubjub torsion points: the identity (1), 0, p - 1 and the two order-8 y values', () => {
+    expect(SMALL_ORDER_POINTS.has(y32(1n))).toBe(true);
+    expect(SMALL_ORDER_POINTS.has(y32(0n))).toBe(true);
+    expect(SMALL_ORDER_POINTS.has(y32(FIELD_P - 1n))).toBe(true);
     expect(SMALL_ORDER_POINTS.size).toBe(5);
+    // A real key is not on it (control).
+    expect(SMALL_ORDER_POINTS.has(good)).toBe(false);
   });
 
-  it('every listed point really is small-order: any scalar maps it to the all-zero secret', () => {
+  it('every listed point really is small-order: it has order dividing 8 and no scalar maps it to a usable secret', () => {
     for (const point of SMALL_ORDER_POINTS) {
-      for (const fill of [1, 7, 200]) {
-        let shared: Uint8Array | undefined;
-        try {
-          shared = x25519.getSharedSecret(new Uint8Array(32).fill(fill), Buffer.from(point, 'hex'));
-        } catch {
-          shared = new Uint8Array(32); // noble refuses the all-zero result itself
-        }
-        expect(shared.every((b) => b === 0), point).toBe(true);
-      }
+      const y = BigInt(`0x${point}`);
+      // The identity is its own case (no affine decompression needed); every other y is a torsion point.
+      const p = y === 1n ? jubjub.Point.ZERO : curvePointFromY(y);
+      expect(p, point).not.toBeNull();
+      expect(p!.multiplyUnsafe(8n).is0(), point).toBe(true); // order divides 8
+      expect(y === 1n || !p!.isTorsionFree(), point).toBe(true); // and it is not in the prime-order subgroup
+      expect(pointFromY(y), point).toBeNull();
+      for (const sk of [1n, 7n, 200n]) expect(sharedSecretY(sk, y), `${point}/${sk}`).toBeNull();
     }
+    expect(sharedSecretY(7n, BigInt(`0x${good}`))).not.toBeNull(); // control
   });
 
   it('parseEphemeralPublicKeys rejects each one, in any case, alone or inside a batch', () => {
@@ -71,13 +78,15 @@ describe('small-order ephemeral keys', () => {
       const deps: ConfidentialViewingDeps = {
         isWhitelisted: () => true,
         isLocked: () => false,
-        activeWallet: () => ({ id: '7', chain: 'Cardano', type: 'Normal', encryptionMethod: 'password' }),
+        activeWallet: () => ({ id: '7', chain: 'Cardano', type: 'Normal', encryptionMethod: 'password', network: 'Preview' }),
         hasGrant: async () => true,
         addGrant: async () => undefined,
         prompt,
         withRootKey: withRootKey as unknown as ConfidentialViewingDeps['withRootKey'],
+        ...refDeps,
       };
-      const reply = await runConfidentialViewingRequest('ecdhBatch', 'https://cnote.example', { ephemeralPublicKeysHex: [good, point] }, undefined, deps);
+      const notes = [good, point].map((ephemeralPublicKeyHex) => ({ ephemeralPublicKeyHex, outRef: REF }));
+      const reply = await runConfidentialViewingRequest('ecdhBatch', 'https://cnote.example', { notes }, undefined, deps);
       expect(reply).toEqual({ error: APIError.InvalidRequest });
       expect(prompt).not.toHaveBeenCalled();
       expect(withRootKey).not.toHaveBeenCalled();
@@ -91,12 +100,13 @@ describe('consent re-checked after the key is derived', () => {
     const d: ConfidentialViewingDeps = {
       isWhitelisted: () => state.whitelisted,
       isLocked: () => state.locked,
-      activeWallet: () => ({ id: state.walletId, chain: 'Cardano', type: 'Normal', encryptionMethod: 'password' }),
+      activeWallet: () => ({ id: state.walletId, chain: 'Cardano', type: 'Normal', encryptionMethod: 'password', network: 'Preview' }),
       hasGrant: async () => false,
       addGrant,
       prompt: async () => ({ password: 'pw' }),
       // Stands in for the decryption window: the world changes, then a result comes back.
       withRootKey: (async () => { during(); return { publicKeyHex: 'aa' }; }) as unknown as ConfidentialViewingDeps['withRootKey'],
+      ...refDeps,
     };
     return { d, addGrant };
   }

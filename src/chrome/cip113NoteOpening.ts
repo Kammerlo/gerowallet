@@ -1,0 +1,395 @@
+/**
+ * Opens a confidential note (the Confidential Note Token's CIP-113 substandard) the way the
+ * dApp seals it (v2, its plan `docs/plans/2026-10-19-verifiable-note-encryption.md`), and verifies
+ * the opening against the note's commitment.
+ *
+ * A note's inline datum is `Constr 0 [C, Epk.y, Ct0 ‖ Ct1]`, exactly 64/32/64 bytes:
+ *  - C: the Pedersen commitment `v·G + r·H` on Jubjub, affine `u ‖ v` big-endian;
+ *  - Epk.y: the y of the sender's one-time key `e·G`; or 1, the issue marker, on an issued note;
+ *  - Ct0 = v + k0, Ct1 = r + k1 (mod p) with (k0, k1) = Poseidon(DS, S.y, Epk.y) and
+ *    S.y = y(sk_view · Epk) (`confidentialNoteCipher.ts`); on an issued note, v ‖ 0 in the clear.
+ *
+ * Every datum is read from the ORIGINAL transaction bytes (`extractInlineDatum`), never
+ * from a decoded and re-encoded copy, so what is verified is what the chain holds. Parsing
+ * is strict on purpose: a lenient parser is how a wrong number gets shown as verified.
+ *
+ * Pure: no chrome APIs, no logging. The v/r BigInts cannot be wiped in JavaScript. The caller owns
+ * `skView` (32 big-endian bytes).
+ */
+import { jubjub } from '@noble/curves/misc';
+import { beToBigint, FIELD_P, ISSUE_MARKER_Y, keystream, sharedSecretY } from '@/chrome/confidentialNoteCipher';
+
+// ── Original-CBOR reading ──────────────────────────────────────────────────
+
+/** Bytes a transaction or a bare transaction body was hashed from. */
+export interface NoteEvidence {
+  kind: 'tx' | 'body';
+  hex: string;
+}
+
+class CborReader {
+  pos = 0;
+  constructor(readonly bytes: Uint8Array) {}
+
+  private byte(): number {
+    if (this.pos >= this.bytes.length) throw new Error('cbor: truncated');
+    return this.bytes[this.pos++];
+  }
+
+  /** Major type and argument; `arg` is null for an indefinite length. */
+  head(): { major: number; arg: number | null; info: number } {
+    const first = this.byte();
+    const major = first >> 5;
+    const info = first & 0x1f;
+    if (info < 24) return { major, arg: info, info };
+    if (info === 31) {
+      if (major === 0 || major === 1 || major === 6) throw new Error('cbor: bad indefinite');
+      return { major, arg: null, info };
+    }
+    if (info > 27) throw new Error('cbor: reserved info');
+    const size = 1 << (info - 24);
+    let value = 0n;
+    for (let i = 0; i < size; i++) value = (value << 8n) | BigInt(this.byte());
+    // Lengths beyond the buffer are malformed anyway; keep large uints as an unsafe marker.
+    return { major, arg: value <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(value) : Number.MAX_SAFE_INTEGER, info };
+  }
+
+  peekBreak(): boolean {
+    return this.bytes[this.pos] === 0xff;
+  }
+
+  takeBreak(): void {
+    if (this.byte() !== 0xff) throw new Error('cbor: expected break');
+  }
+
+  private take(n: number): Uint8Array {
+    if (n < 0 || this.pos + n > this.bytes.length) throw new Error('cbor: truncated');
+    const out = this.bytes.subarray(this.pos, this.pos + n);
+    this.pos += n;
+    return out;
+  }
+
+  /** A byte string, definite or indefinite (chunked); chunks concatenated. */
+  byteString(): Uint8Array {
+    const { major, arg } = this.head();
+    if (major !== 2) throw new Error('cbor: expected bytes');
+    if (arg !== null) return this.take(arg).slice();
+    const chunks: Uint8Array[] = [];
+    while (!this.peekBreak()) {
+      const chunk = this.head();
+      if (chunk.major !== 2 || chunk.arg === null) throw new Error('cbor: bad chunk');
+      chunks.push(this.take(chunk.arg));
+    }
+    this.takeBreak();
+    const out = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
+    let at = 0;
+    for (const c of chunks) { out.set(c, at); at += c.length; }
+    return out;
+  }
+
+  uint(): number {
+    const { major, arg } = this.head();
+    if (major !== 0 || arg === null) throw new Error('cbor: expected uint');
+    return arg;
+  }
+
+  skip(): void {
+    const { major, arg, info } = this.head();
+    switch (major) {
+      case 0: case 1: return;
+      case 2: case 3:
+        if (arg !== null) { this.take(arg); return; }
+        while (!this.peekBreak()) {
+          const chunk = this.head();
+          if (chunk.major !== major || chunk.arg === null) throw new Error('cbor: bad chunk');
+          this.take(chunk.arg);
+        }
+        this.takeBreak();
+        return;
+      case 4:
+        if (arg !== null) { for (let i = 0; i < arg; i++) this.skip(); return; }
+        while (!this.peekBreak()) this.skip();
+        this.takeBreak();
+        return;
+      case 5:
+        if (arg !== null) { for (let i = 0; i < arg; i++) { this.skip(); this.skip(); } return; }
+        while (!this.peekBreak()) { this.skip(); this.skip(); }
+        this.takeBreak();
+        return;
+      case 6: this.skip(); return;
+      case 7:
+        if (info === 31) throw new Error('cbor: unexpected break');
+        return; // the head already consumed any 1/2/4/8 argument bytes
+      default: throw new Error('cbor: bad major');
+    }
+  }
+
+  /** Iterate a definite or indefinite container of `n` items (pairs for maps). */
+  container(major: 4 | 5): { next(): boolean } {
+    const h = this.head();
+    if (h.major !== major) throw new Error('cbor: unexpected container');
+    let left = h.arg;
+    return {
+      next: () => {
+        if (left === null) {
+          if (this.peekBreak()) { this.takeBreak(); return false; }
+          return true;
+        }
+        if (left === 0) return false;
+        left -= 1;
+        return true;
+      },
+    };
+  }
+
+  done(): boolean {
+    return this.pos === this.bytes.length;
+  }
+}
+
+function hexToBytesStrict(hex: string): Uint8Array {
+  if (typeof hex !== 'string' || hex.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(hex)) throw new Error('bad hex');
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  return out;
+}
+
+/** Inline datum bytes of one output, or null (legacy array output, datum hash, no datum). */
+function readOutputInlineDatum(r: CborReader): Uint8Array | null {
+  const first = r.bytes[r.pos];
+  if (first >> 5 === 4) { r.skip(); return null; } // pre-Babbage array output: no inline datum
+  const fields = r.container(5);
+  const seen = new Set<number>();
+  let datum: Uint8Array | null = null;
+  while (fields.next()) {
+    const key = r.uint();
+    if (seen.has(key)) throw new Error('cbor: duplicate output key');
+    seen.add(key);
+    if (key !== 2) { r.skip(); continue; }
+    const option = r.container(4);
+    if (!option.next()) throw new Error('cbor: empty datum option');
+    const tag = r.uint();
+    if (!option.next()) throw new Error('cbor: short datum option');
+    if (tag === 1) {
+      const t = r.head();
+      if (t.major !== 6 || t.arg !== 24) throw new Error('cbor: expected tag 24');
+      datum = r.byteString();
+    } else {
+      r.skip();
+    }
+    if (option.next()) throw new Error('cbor: long datum option');
+  }
+  return datum;
+}
+
+/**
+ * Walk a transaction body map and return the inline datum of output `index`, or of the
+ * collateral return when `collateralOnly` (a phase-2-invalid transaction creates only that,
+ * at index = number of outputs).
+ */
+function datumFromBody(r: CborReader, index: number, collateralOnly: boolean): Uint8Array | null {
+  const body = r.container(5);
+  const seen = new Set<number>();
+  let outputCount: number | null = null;
+  let picked: Uint8Array | null | undefined;
+  let collateral: Uint8Array | null | undefined;
+  while (body.next()) {
+    const key = r.uint();
+    if (seen.has(key)) throw new Error('cbor: duplicate body key');
+    seen.add(key);
+    if (key === 1) {
+      const outputs = r.container(4);
+      let i = 0;
+      while (outputs.next()) {
+        if (!collateralOnly && i === index) picked = readOutputInlineDatum(r);
+        else r.skip();
+        i += 1;
+      }
+      outputCount = i;
+    } else if (key === 16) {
+      collateral = readOutputInlineDatum(r);
+    } else {
+      r.skip();
+    }
+  }
+  if (outputCount === null) return null;
+  if (!collateralOnly) return index < outputCount ? picked ?? null : null;
+  return index === outputCount ? collateral ?? null : null;
+}
+
+/**
+ * The inline datum of output `outputIndex`, read from the original bytes. `kind: 'tx'` is a
+ * full transaction `[body, witnesses, isValid, aux]`; `kind: 'body'` is a bare body map as
+ * `ownSignedOutputs` stores it. Returns null for anything malformed or absent.
+ */
+export function extractInlineDatum(evidence: NoteEvidence, outputIndex: number): Uint8Array | null {
+  if (!Number.isInteger(outputIndex) || outputIndex < 0) return null;
+  try {
+    const r = new CborReader(hexToBytesStrict(evidence?.hex));
+    if (evidence.kind === 'body') {
+      const datum = datumFromBody(r, outputIndex, false);
+      return r.done() ? datum : null;
+    }
+    if (evidence.kind !== 'tx') return null;
+    const tx = r.head();
+    if (tx.major !== 4 || tx.arg !== 4) return null;
+    const bodyStart = r.pos;
+    r.skip(); // body
+    r.skip(); // witnesses
+    const flag = r.bytes[r.pos];
+    if (flag !== 0xf4 && flag !== 0xf5) return null;
+    r.pos += 1;
+    r.skip(); // auxiliary data
+    if (!r.done()) return null;
+    const isValid = flag === 0xf5;
+    const br = new CborReader(r.bytes);
+    br.pos = bodyStart;
+    return datumFromBody(br, outputIndex, !isValid);
+  } catch {
+    return null;
+  }
+}
+
+// ── Note classification ────────────────────────────────────────────────────
+
+const JUBJUB = jubjub.Point;
+const JUBJUB_P: bigint = JUBJUB.Fp.ORDER;
+/** Prime order of the subgroup G and H generate. */
+export const NOTE_GROUP_ORDER: bigint = JUBJUB.Fn.ORDER;
+const H = JUBJUB.fromAffine({
+  x: 18576456922481323093743714216448049318746947735258722563961640904379357594308n,
+  y: 46316350370883698738185499434144665352590418866507752573948839707668221455800n,
+});
+const V_LIMIT = 1n << 64n;
+
+export interface ClassifiedNote {
+  commitment: Uint8Array;
+  /** Epk.y (32 bytes); 1 on an issued note. */
+  ephemeralPublicKey: Uint8Array;
+  /** Ct0 ‖ Ct1 (64 bytes). */
+  ciphertext: Uint8Array;
+}
+
+const be = beToBigint;
+
+function validJubjubPoint(c: Uint8Array): boolean {
+  const x = be(c.subarray(0, 32));
+  const y = be(c.subarray(32, 64));
+  if (x >= JUBJUB_P || y >= JUBJUB_P) return false;
+  try {
+    JUBJUB.fromAffine({ x, y }).assertValidity();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether a datum is a confidential note: `Constr 0` (tag 121) of exactly three byte strings
+ * (definite or chunked), C a 64-byte valid Jubjub point, Epk.y 32 bytes, the ciphertext exactly
+ * 64 bytes, every 32-byte value below p (the widths and range the validator enforces). Nothing may
+ * follow. Null otherwise.
+ */
+export function classifyNote(datum: Uint8Array): ClassifiedNote | null {
+  try {
+    const r = new CborReader(datum);
+    const tag = r.head();
+    if (tag.major !== 6 || tag.arg !== 121) return null;
+    const fields = r.container(4);
+    const parts: Uint8Array[] = [];
+    while (fields.next()) {
+      if (parts.length === 3) return null;
+      parts.push(r.byteString());
+    }
+    if (parts.length !== 3 || !r.done()) return null;
+    const [commitment, ephemeralPublicKey, ciphertext] = parts;
+    if (commitment.length !== 64 || ephemeralPublicKey.length !== 32 || ciphertext.length !== 64) return null;
+    if (!validJubjubPoint(commitment)) return null;
+    if (be(ephemeralPublicKey) >= FIELD_P || be(ciphertext.subarray(0, 32)) >= FIELD_P || be(ciphertext.subarray(32)) >= FIELD_P) return null;
+    return { commitment, ephemeralPublicKey, ciphertext };
+  } catch {
+    return null;
+  }
+}
+
+/** Whether a classified note is an issued note (plaintext marker, Epk.y = 1). */
+export function isIssuedNote(note: ClassifiedNote): boolean {
+  return be(note.ephemeralPublicKey) === ISSUE_MARKER_Y;
+}
+
+// ── Opening ────────────────────────────────────────────────────────────────
+
+export type NoteUnreadableReason =
+  | 'bad-ephemeral-key'
+  | 'out-of-range'
+  | 'commitment-mismatch';
+
+export type NoteOpening =
+  | { kind: 'not-note' }
+  | { kind: 'unreadable'; reason: NoteUnreadableReason }
+  | { kind: 'opened'; v: bigint; r: bigint };
+
+function scalarMul(point: typeof H, k: bigint): typeof H {
+  return k === 0n ? JUBJUB.ZERO : point.multiply(k);
+}
+
+const toBE32 = (x: bigint): Uint8Array => {
+  const out = new Uint8Array(32);
+  for (let i = 31; i >= 0; i--) { out[i] = Number(x & 0xffn); x >>= 8n; }
+  return out;
+};
+
+/** `v·G + r·H` as the 64-byte `u ‖ v` the note datum stores. Requires v < 2^64, r < n. */
+export function commitmentBytes(v: bigint, r: bigint): Uint8Array {
+  const { x, y } = scalarMul(JUBJUB.BASE, v).add(scalarMul(H, r)).toAffine();
+  const out = new Uint8Array(64);
+  out.set(toBE32(x), 0);
+  out.set(toBE32(y), 32);
+  return out;
+}
+
+function equalBytes(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
+  return diff === 0;
+}
+
+/** The opening must be in range and commit to exactly C. */
+function checked(note: ClassifiedNote, v: bigint, r: bigint): Exclude<NoteOpening, { kind: 'not-note' }> {
+  if (v >= V_LIMIT || r >= NOTE_GROUP_ORDER) return { kind: 'unreadable', reason: 'out-of-range' };
+  if (!equalBytes(commitmentBytes(v, r), note.commitment)) return { kind: 'unreadable', reason: 'commitment-mismatch' };
+  return { kind: 'opened', v, r };
+}
+
+/**
+ * Open a classified note and check it against its commitment: an issued note from its plaintext
+ * marker (v ‖ 0, any key), a transfer note with the viewing scalar `skView` (32 big-endian bytes).
+ * A wrong key gives garbage that fails the commitment check (`commitment-mismatch`).
+ */
+export function openNote(note: ClassifiedNote, skView: Uint8Array): Exclude<NoteOpening, { kind: 'not-note' }> {
+  try {
+    const ct0 = be(note.ciphertext.subarray(0, 32));
+    const ct1 = be(note.ciphertext.subarray(32, 64));
+    if (isIssuedNote(note)) {
+      if (ct1 !== 0n) return { kind: 'unreadable', reason: 'commitment-mismatch' };
+      return checked(note, ct0, 0n);
+    }
+    const epkY = be(note.ephemeralPublicKey);
+    const sY = sharedSecretY(be(skView), epkY);
+    if (sY === null) return { kind: 'unreadable', reason: 'bad-ephemeral-key' };
+    const [k0, k1] = keystream(sY, epkY);
+    const mod = (x: bigint) => ((x % FIELD_P) + FIELD_P) % FIELD_P;
+    return checked(note, mod(ct0 - k0), mod(ct1 - k1));
+  } catch {
+    // Keep the three-way contract: nothing here may escape as an exception.
+    return { kind: 'unreadable', reason: 'bad-ephemeral-key' };
+  }
+}
+
+/** Classify a datum, then open it: `not-note` when it is not a confidential note at all. */
+export function openNoteDatum(datum: Uint8Array | null, skView: Uint8Array): NoteOpening {
+  const note = datum ? classifyNote(datum) : null;
+  if (!note) return { kind: 'not-note' };
+  return openNote(note, skView);
+}

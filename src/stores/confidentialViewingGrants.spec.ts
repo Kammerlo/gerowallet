@@ -6,8 +6,12 @@
 // the real grant store over in-memory storage and a real root key, stubbing only the
 // side-panel prompt and the password decryption.
 import { describe, it, expect, beforeAll, vi } from 'vitest';
-import { ready } from '@cardano-sdk/crypto';
-import { x25519 } from '@noble/curves/ed25519';
+import { ready, Hash28ByteBase16 } from '@cardano-sdk/crypto';
+import { Cardano, Serialization } from '@cardano-sdk/core';
+import { HexBlob } from '@cardano-sdk/util';
+import { commitmentBytes } from '@/chrome/cip113NoteOpening';
+import { bigintToBe32, publicKeyY } from '@/chrome/confidentialNoteCipher';
+import { ephemeralForTest, noteDatumBytes } from '@/chrome/testing/cip113NoteFixtures';
 import { resolvePrivateKey } from '@/shared/utils/resolver';
 import { APIError } from '@/chrome/config';
 import {
@@ -105,11 +109,38 @@ describe('confidential-viewing grants', () => {
 
 describe('confidential-viewing request flow', () => {
   const MNEMONIC = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
-  const VIEW_PUB_GEN0 = '12a1cd8f17de4679a16376837fc3ce3e14cffbd5683ddb083cee3c60062c3a77';
+  const VIEW_PUB_GEN0 = '68f88716c7eda97e5762dad7165caaf268907c8e6fea6cb525357547fa37c800';
   const hex = (b: Uint8Array) => Buffer.from(b).toString('hex');
-  const E = hex(x25519.getPublicKey(new Uint8Array(32).fill(3)));
+  // A real Epk.y: the y (32 bytes big-endian) of the ephemeral key e·G.
+  const E = hex(bigintToBe32(publicKeyY(ephemeralForTest(3))));
+  // D5 inputs: ECDH is ref-scoped (WP-5a), so E is requested together with the ref of an own
+  // note carrying it, which the resolver dep below serves from a producing transaction.
+  const PLB = '35622813d81ba2d6e068c7d52f6fdad5aa2a5d84b212ec3e28716c16';
+  const OWN_STAKE = 'a1'.repeat(28);
+  const noteDatum = (e: string) => hex(noteDatumBytes(commitmentBytes(5n, 7n), Buffer.from(e, 'hex'), new Uint8Array(64).fill(9)));
+  let producingCbor = '';
+  let REF = '';
+  const note = (e: string) => ({ ephemeralPublicKeyHex: e, outRef: REF });
 
-  beforeAll(async () => { await ready(); });
+  beforeAll(async () => {
+    await ready();
+    const address = Cardano.BaseAddress.fromCredentials(
+      Cardano.NetworkId.Testnet,
+      { hash: Hash28ByteBase16(PLB), type: Cardano.CredentialType.ScriptHash },
+      { hash: Hash28ByteBase16(OWN_STAKE), type: Cardano.CredentialType.KeyHash },
+    ).toAddress().toBech32() as Cardano.PaymentAddress;
+    const tx = Serialization.Transaction.fromCore({
+      id: Cardano.TransactionId('00'.repeat(32)),
+      body: {
+        inputs: [{ txId: Cardano.TransactionId('11'.repeat(32)), index: 0 }],
+        outputs: [{ address, value: { coins: 1_500_000n, assets: new Map([[Cardano.AssetId(`${'c0'.repeat(28)}${'01'.repeat(32)}`), 1n]]) }, datum: Serialization.PlutusData.fromCbor(HexBlob(noteDatum(E))).toCore() }],
+        fee: 170_000n,
+      },
+      witness: { signatures: new Map() },
+    } as unknown as Cardano.Tx);
+    producingCbor = tx.toCbor();
+    REF = `${tx.toCore().id}#0`;
+  });
 
   interface Harness {
     deps: ConfidentialViewingDeps;
@@ -124,7 +155,7 @@ describe('confidential-viewing request flow', () => {
     const state = {
       whitelisted: true,
       locked: false,
-      wallet: { id: '7', chain: 'Cardano', type: 'Normal', encryptionMethod: 'password' } as ActiveWallet | null,
+      wallet: { id: '7', chain: 'Cardano', type: 'Normal', encryptionMethod: 'password', network: 'Preview' } as ActiveWallet | null,
     };
     const prompt = vi.fn(async () => ({ password: 'pw' }));
     const withRootKey = vi.fn(async (password: string, use: (root: ReturnType<typeof resolvePrivateKey>) => unknown) => {
@@ -139,6 +170,9 @@ describe('confidential-viewing request flow', () => {
       addGrant: (s) => addGrant(s, storage),
       prompt,
       withRootKey: withRootKey as ConfidentialViewingDeps['withRootKey'],
+      fetchTransactionsCbor: async (hashes) => hashes.filter((h) => REF.startsWith(h)).map((h) => ({ tx_hash: h, cbor: producingCbor })),
+      ownSignedOutputs: async () => ({ outputs: new Map(), bodies: new Map() }),
+      noteOwnership: () => ({ plbHashes: new Set([PLB]), ownStakeKeyHash: OWN_STAKE, ownPaymentKeyHashes: new Set<string>() }),
       ...overrides,
     };
     return { deps, storage, prompt, withRootKey, state };
@@ -151,7 +185,7 @@ describe('confidential-viewing request flow', () => {
     expect(h.prompt).toHaveBeenCalledWith(expect.objectContaining({ consent: true, website: ORIGIN, generation: 0 }));
     expect(await listGrants(h.storage)).toEqual([expect.objectContaining(scope)]);
 
-    await runConfidentialViewingRequest('ecdhBatch', ORIGIN, { ephemeralPublicKeysHex: [E] }, undefined, h.deps);
+    await runConfidentialViewingRequest('ecdhBatch', ORIGIN, { notes: [note(E)] }, undefined, h.deps);
     expect(h.prompt).toHaveBeenLastCalledWith(expect.objectContaining({ consent: false, op: 'ecdhBatch', count: 1 }));
   });
 
@@ -187,15 +221,17 @@ describe('confidential-viewing request flow', () => {
   });
 
   it('refuses wallets that cannot derive role 6, without prompting', async () => {
+    // D5 inputs: each fixture is on Preview, so the not-mainnet gate passes and only the
+    // role-6 capability check can refuse it.
     for (const wallet of [
-      { id: '7', chain: 'Cardano', type: 'Ledger' },
-      { id: '7', chain: 'Cardano', type: 'Trezor' },
-      { id: '7', chain: 'Cardano', type: 'Keystone' },
-      { id: '7', chain: 'Cardano', type: 'Watch' },
-      { id: '7', chain: 'Cardano', type: 'Google', encryptionMethod: 'mpc' },
-      { id: '7', chain: 'Cardano', type: 'Normal', encryptionMethod: 'mpc' },
-      { id: '7', chain: 'Cardano', type: 'Normal', encryptionMethod: 'prf' },
-      { id: '7', chain: 'Midnight', type: 'Normal', encryptionMethod: 'password' },
+      { id: '7', chain: 'Cardano', type: 'Ledger', network: 'Preview' },
+      { id: '7', chain: 'Cardano', type: 'Trezor', network: 'Preview' },
+      { id: '7', chain: 'Cardano', type: 'Keystone', network: 'Preview' },
+      { id: '7', chain: 'Cardano', type: 'Watch', network: 'Preview' },
+      { id: '7', chain: 'Cardano', type: 'Google', encryptionMethod: 'mpc', network: 'Preview' },
+      { id: '7', chain: 'Cardano', type: 'Normal', encryptionMethod: 'mpc', network: 'Preview' },
+      { id: '7', chain: 'Cardano', type: 'Normal', encryptionMethod: 'prf', network: 'Preview' },
+      { id: '7', chain: 'Midnight', type: 'Normal', encryptionMethod: 'password', network: 'Preview' },
       null,
     ]) {
       const h = harness();
@@ -209,10 +245,10 @@ describe('confidential-viewing request flow', () => {
   it('a malformed point or index is InvalidRequest, before any prompt or derivation', async () => {
     const h = harness();
     for (const data of [
-      { ephemeralPublicKeysHex: [E, 'xyz'] },
-      { ephemeralPublicKeysHex: [] },
-      { ephemeralPublicKeysHex: [E], generation: -1 },
-      { ephemeralPublicKeysHex: [E], accountIndex: 1.5 },
+      { notes: [note(E), note('xyz')] },
+      { notes: [] },
+      { notes: [note(E)], generation: -1 },
+      { notes: [note(E)], accountIndex: 1.5 },
     ]) {
       expect(await runConfidentialViewingRequest('ecdhBatch', ORIGIN, data, undefined, h.deps)).toEqual({ error: APIError.InvalidRequest });
     }
@@ -221,7 +257,7 @@ describe('confidential-viewing request flow', () => {
 
   it('a small-order point fails the whole batch with InvalidRequest and records no grant', async () => {
     const h = harness();
-    const reply = await runConfidentialViewingRequest('ecdhBatch', ORIGIN, { ephemeralPublicKeysHex: [E, '00'.repeat(32)] }, undefined, h.deps);
+    const reply = await runConfidentialViewingRequest('ecdhBatch', ORIGIN, { notes: [note(E), note('00'.repeat(32))] }, undefined, h.deps);
     expect(reply).toEqual({ error: APIError.InvalidRequest });
     expect(await listGrants(h.storage)).toEqual([]);
   });
@@ -229,7 +265,7 @@ describe('confidential-viewing request flow', () => {
   it('a wallet switch during the prompt is AccountChange', async () => {
     const h = harness();
     h.prompt.mockImplementationOnce(async () => {
-      h.state.wallet = { id: '8', chain: 'Cardano', type: 'Normal', encryptionMethod: 'password' };
+      h.state.wallet = { id: '8', chain: 'Cardano', type: 'Normal', encryptionMethod: 'password', network: 'Preview' };
       return { password: 'pw' };
     });
     expect(await runConfidentialViewingRequest('getViewingKey', ORIGIN, {}, undefined, h.deps)).toEqual({ error: APIError.AccountChange });

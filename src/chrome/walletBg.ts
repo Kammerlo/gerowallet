@@ -49,7 +49,10 @@ import {
   submitTx as submitTxFn,
   toStakeAddress,
 } from '@/chrome/serialization';
-import { cip113RelaxationRefusal, type Cip113SignContext } from '@/chrome/cip113SignGate';
+import { cip113HeldTxGuard, cip113RelaxationRefusal, type Cip113SignContext } from '@/chrome/cip113SignGate';
+import { lookupOwnSignedOutputs, ownSignedOutputsScope, withOwnSignedOutputs } from '@/chrome/ownSignedOutputs';
+import { ROLE_CONFIDENTIAL_VIEWING, viewingScalarFromKeyMaterial } from '@/chrome/confidentialViewing';
+import { Cip113HoldNotSigned, type HoldPathAuthorize, type HoldPathKeys } from '@/chrome/cip113RelaxedSign';
 import { readCachedUtxoRows, serializeUtxoRows, type CachedUtxoRow } from '@/chrome/utxoCache';
 import { SecretPurpose, decryptPrivateKey, encryptWithPassword, isLegacyNestedKey } from '@/shared/utils/crypto';
 import { refreshEnvelopeV2Flag } from '@/shared/utils/envelopeV2Flag';
@@ -414,6 +417,8 @@ export class WalletBg {
     await this.syncService.syncAssets(Array.from(uniqueAssets));
     this.setAssets(utxos);
     WalletStore.setUtxos(utxos);
+    // The CIP-113 hold path signs from this, never from a UTxO list the panel sends.
+    this.syncedSpendableUtxos = utxos;
 
     // Re-aggregate so metadata fetched above is picked up. Best-effort — syncAssets()
     // does not await its write — but without it decimals/ticker stay stale forever.
@@ -642,9 +647,23 @@ export class WalletBg {
     return hits;
   }
 
+  /** The spendable half of the last applyUtxos (the same set WalletStore.utxos gets). */
+  private syncedSpendableUtxos: Cardano.Utxo[] = [];
+
+  /** The CIP-113 hold path's UTxO list: this wallet's own synced spendable UTxOs. */
+  holdPathUtxos(): Cardano.Utxo[] {
+    return [...this.syncedSpendableUtxos];
+  }
+
+  /** The CIP-113 hold path's key set: derived by this wallet, scanning past the given addresses. */
+  holdPathKeys(addresses: readonly string[]): Keys {
+    return this.resolvePathsForMissingAddresses([...new Set(addresses.filter((a) => typeof a === 'string' && a !== ''))]);
+  }
+
   /**
    * What the CIP-113 sign gate (cip113SignGate.ts) needs to know about this wallet, or
-   * null when CIP-113 is off for it (no deployment on this network, or the flag is off).
+   * null when CIP-113 is off for it (the network is not in CIP113_ALLOWED_NETWORKS or
+   * carries no deployment; both are build-time constants).
    * Every credential is derived here from the wallet's own public key, never taken from
    * the key set a caller passes to signTx.
    */
@@ -2169,7 +2188,10 @@ export class WalletBg {
     // this transaction (cip113SignGate.ts). Called once the root key has decrypted, so a
     // mistyped password leaves the approval in place; true means it was consumed now.
     // Every other caller leaves it unset.
-    options: { consumeCip113Approval?: () => boolean } = {},
+    // `cip113HoldPath` is set only by `signHoldPath` (the relaxed CIP-113 hold path,
+    // cip113RelaxedSign.ts): the rule is re-checked as for an approval, and once the root
+    // key has decrypted it is asked, with the viewing keys, whether to sign at all.
+    options: { consumeCip113Approval?: () => boolean; cip113HoldPath?: HoldPathAuthorize } = {},
   ): Promise<{ witnesses: string }> {
     let transaction: Cardano.Tx;
 
@@ -2189,8 +2211,18 @@ export class WalletBg {
     // rule is re-checked here against this wallet's own context (whether or not the
     // snapshot index names an input), and a password wallet never arrives with key bytes.
     const consumeCip113Approval = options.consumeCip113Approval;
+    const holdPath = options.cip113HoldPath;
+    // A transaction held (or approved for holding) by the CIP-113 hold path is not the
+    // generic signer's: its witness may only leave through the controller's release.
+    if (!holdPath && cip113HeldTxGuard(String(transaction.id))) {
+      debugLog('CIP-113: refusing a generic signature of a transaction on the hold path');
+      throw new Error(CIP113_SIGN_REFUSAL_MESSAGE);
+    }
+    if (holdPath && consumeCip113Approval) {
+      throw new Error(CIP113_SIGN_REFUSAL_MESSAGE);
+    }
     const programmableInputs = this.findProgrammableInputs(transaction);
-    if (consumeCip113Approval) {
+    if (consumeCip113Approval || holdPath) {
       const ruleHolds = privateKeyBytes === undefined
         && cip113RelaxationRefusal(transaction, this.cip113SignContext()) === null;
       if (!ruleHolds) {
@@ -2231,6 +2263,34 @@ export class WalletBg {
       HARDENED + accountIndex,
     ]);
 
+    // Hold path: the controller verifies with the viewing keys and decides whether to sign.
+    // The keys are usable only while it decides; each scalar is a copy it wipes itself.
+    if (holdPath) {
+      let open = true;
+      const keys: HoldPathKeys = {
+        viewingKey: (generation: number) => {
+          if (!open) throw new Error('CIP-113: viewing keys are closed');
+          if (!Number.isInteger(generation) || generation < 0 || generation >= HARDENED) {
+            throw new Error('CIP-113: invalid viewing key generation');
+          }
+          const material = new Uint8Array(accountPrivateKey.derive([ROLE_CONFIDENTIAL_VIEWING, HARDENED + generation]).toRawKey().bytes());
+          try {
+            return viewingScalarFromKeyMaterial(material);
+          } finally {
+            material.fill(0);
+          }
+        },
+      };
+      let sign: boolean;
+      try {
+        sign = (await holdPath(keys)) === true;
+      } finally {
+        open = false;
+      }
+      if (!sign) throw new Cip113HoldNotSigned();
+      debugLog('CIP-113: signing held transaction, programmable inputs:', programmableInputs);
+    }
+
     // Create a signature map for the witness
     const signatures = new Map<string, string>();
 
@@ -2257,6 +2317,24 @@ export class WalletBg {
     };
     // Serialize witness to CBOR hex
     return { witnesses: Serialization.TransactionWitnessSet.fromCore(witness).toCbor() };
+  }
+
+  /**
+   * The relaxed CIP-113 hold path's signer (cip113RelaxedSign.ts). Takes no UTxO list, key
+   * set or account index: the UTxOs are this wallet's synced spendable set plus the outputs
+   * of transactions it signed itself that this tx spends (withOwnSignedOutputs, as the
+   * generic SIGN_TX does), the key set is derived here, and the account is 0. `signTx`
+   * re-checks the rule before decrypting, and after decrypting calls `authorize` with the
+   * viewing keys; it throws `Cip113HoldNotSigned` when `authorize` declines.
+   */
+  async signHoldPath(password: string, tx: Cardano.Tx, authorize: HoldPathAuthorize): Promise<{ witnesses: string }> {
+    const synced = this.holdPathUtxos();
+    const scope = ownSignedOutputsScope(this.cip113SignContext());
+    const ownSigned = scope ? await lookupOwnSignedOutputs(scope, tx?.body?.inputs ?? []) : new Map<string, Cardano.TxOut>();
+    // Own-signed outputs that sit at an address beyond the synced ones still need a path.
+    const keys = this.holdPathKeys([...synced.map(([, o]) => String(o.address)), ...[...ownSigned.values()].map((o) => String(o.address))]);
+    const utxos = scope ? withOwnSignedOutputs(synced, tx, ownSigned, scope.ownPaymentKeyHashes, keys) : synced;
+    return this.signTx(tx, password, 0, utxos, keys, undefined, undefined, { cip113HoldPath: authorize });
   }
 
   /**

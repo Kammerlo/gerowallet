@@ -141,7 +141,19 @@
 
         <!-- CIP-113: present only when the background's sign gate let a transaction spending
              this wallet's programmable tokens through (src/chrome/cip113SignGate.ts). -->
-        <Cip113SignSummary v-if="cip113Summary" :summary="cip113Summary" />
+        <!-- Its password field unlocks verification (CIP113_SIGN_HOLD); Sign below answers
+             with the hold id once verified. A block or an ended request is dismissed with
+             the ordinary decline. -->
+        <Cip113SignSummary
+          v-if="cip113Summary"
+          :key="'cip113-' + currentRequest.requestId"
+          :summary="cip113Summary"
+          :pending-id="currentRequest.requestId"
+          :approval-id="cip113ApprovalId"
+          @held="cip113HoldId = $event"
+          @phase="cip113Phase = $event"
+          @dismiss="rejectSign"
+        />
         <div v-if="cip113NeedsAcknowledgement(cip113Summary)" class="tx-decode-failed-banner mb-3">
           <v-icon color="error" size="20" class="mr-2">mdi-alert-octagon-outline</v-icon>
           <div class="tx-expired-text">
@@ -211,8 +223,9 @@
           </div>
         </div>
 
-        <!-- Normal wallet: password input -->
-        <template v-if="walletType === WalletType.Normal || walletType === WalletType.Google">
+        <!-- Normal wallet: password input. Not for a relaxed CIP-113 request, whose
+             password field (in Cip113SignSummary) unlocks verification instead. -->
+        <template v-if="(walletType === WalletType.Normal || walletType === WalletType.Google) && !cip113Summary">
           <v-text-field
             v-if="!isPrfWallet && !isMpcWallet"
             v-model="spendingPassword"
@@ -1005,7 +1018,7 @@
             <v-btn
               v-if="!isPrfWallet"
               class="geroButton" rounded depressed :loading="signing"
-              :disabled="(!spendingPassword && !isMpcWallet) || signTxBlocked" @click="signNormal"
+              :disabled="((!spendingPassword && !isMpcWallet && !cip113Summary) || signTxBlocked)" @click="signNormal"
             >{{ $t('miniGero.sign') }}</v-btn>
             <v-btn
               v-else
@@ -1094,6 +1107,7 @@ import BottomSheet from './BottomSheet.vue';
 import ConfidentialViewingConsent from './ConfidentialViewingConsent.vue';
 import Cip113SignSummary from './Cip113SignSummary.vue';
 import { cip113NeedsAcknowledgement, type Cip113OutgoingDestination, type Cip113SignSummary as Cip113SignSummaryData } from '@/chrome/cip113SignGate';
+import { cip113SignResponse, type Cip113PanelPhase } from '@/chrome/cip113VerifiedSummary';
 import TransactionDetailsCard, {
   type TxDetailsOutput,
   type TxDetailsWithdrawal,
@@ -1949,6 +1963,22 @@ const CIP113_DESTINATION_KEYS: Record<Cip113OutgoingDestination, string> = {
 function cip113DestinationKey(destination: Cip113OutgoingDestination): string {
   return CIP113_DESTINATION_KEYS[destination] ?? 'cip113Sign.destNonPlb';
 }
+// The relaxed hold path (cip113RelaxedSign.ts): the approval id the background granted for
+// this request, the verification phase Cip113SignSummary reports, and the hold id it got.
+// Memory only, reset with every request; the hold id is never a witness set.
+const cip113ApprovalId = computed<string | undefined>(() => {
+  const id = (currentRequest.value?.payload as { cip113ApprovalId?: unknown } | undefined)?.cip113ApprovalId;
+  return typeof id === 'string' ? id : undefined;
+});
+const cip113Phase = ref<Cip113PanelPhase>('locked');
+const cip113HoldId = ref<string | null>(null);
+// Sign stays disabled for a relaxed request until it is verified and held: never while
+// locked, verifying, blocked or ended.
+const cip113AwaitingVerification = computed(() => !!cip113Summary.value && cip113SignResponse({
+  phase: cip113Phase.value,
+  holdId: cip113HoldId.value,
+  acknowledged: true,
+}) === null);
 
 // Single gate for every signTx Sign button: expired TTL, an unacknowledged
 // decode failure, network mismatch, high Cardano Shield risk, or CIP-113 tokens
@@ -1961,6 +1991,7 @@ const signTxBlocked = computed(() =>
   || (signTxNetworkMismatch.value && !networkMismatchAck.value)
   || (txRiskBadge.value?.label === 'high' && !highRiskAck.value)
   || (cip113NeedsAcknowledgement(cip113Summary.value) && !cip113OutgoingAck.value)
+  || cip113AwaitingVerification.value
 );
 
 // Wallet-switch mid-request: background.ts already refuses to honor a
@@ -2104,6 +2135,8 @@ watch(currentRequest, () => {
   networkMismatchAck.value = false;
   highRiskAck.value = false;
   cip113OutgoingAck.value = false;
+  cip113Phase.value = 'locked';
+  cip113HoldId.value = null;
 });
 
 function rejectSign() {
@@ -2112,10 +2145,28 @@ function rejectSign() {
   reject('user_rejected');
 }
 
+// ── Relaxed CIP-113 request: answer with the hold id ──
+// The background verified the user's own notes, signed and holds the witness set
+// (cip113RelaxedSign.ts). Sign answers the dApp request with {holdId} only, and only once
+// verified and acknowledged; the dApp's own signTx closure then releases the witnesses. A
+// block or an ended request has no hold id, so nothing but the decline can be sent.
+function signCip113Held() {
+  if (!currentRequest.value || signTxBlocked.value) return;
+  const response = cip113SignResponse({
+    phase: cip113Phase.value,
+    holdId: cip113HoldId.value,
+    acknowledged: !cip113NeedsAcknowledgement(cip113Summary.value) || cip113OutgoingAck.value,
+  });
+  if (!response) return;
+  cip113HoldId.value = null;
+  approve(response);
+}
+
 // ── Normal wallet: password signing ──
 // MPC (Google) wallets reach here too — they carry no spending password (the
 // background resolves the session-cached key), so only require one for non-MPC.
 async function signNormal() {
+  if (cip113Summary.value) return signCip113Held();
   const signingRequest = currentRequest.value;
   if (!currentRequest.value) return;
   if (!isMpcWallet.value && !spendingPassword.value) return;

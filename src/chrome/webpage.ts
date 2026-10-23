@@ -71,14 +71,25 @@ export const confidentialViewingGetViewingKey = async (accountIndex?: number, ge
   return result.data;
 };
 
+/**
+ * One note to open (v2, ref-scoped): its ephemeral public key and where it was created.
+ * Gero answers only for notes it resolves as this wallet's own, with exactly this E.
+ */
+export interface ConfidentialNoteRef {
+  ephemeralPublicKeyHex: string;
+  outRef: string;
+}
+
 export const confidentialViewingEcdhBatch = async (
-  ephemeralPublicKeysHex: string[],
+  notes: ConfidentialNoteRef[],
   accountIndex?: number,
   generation?: number,
 ): Promise<string[]> => {
+  // Passed through as given: the background validates the shape, and answers the v1 form
+  // (bare key strings) with InvalidRequest "refs-required".
   const result = (await Messaging.sendToContent({
     method: METHOD.confidentialViewingEcdhBatch,
-    data: { ephemeralPublicKeysHex, accountIndex, generation },
+    data: { notes, accountIndex, generation },
   })) as ContentReply<string[]>;
   return result.data;
 };

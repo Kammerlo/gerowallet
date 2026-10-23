@@ -1,5 +1,5 @@
 {
-  "dst": "cip1233-poc/viewing-key/x25519-v1",
+  "dst": "cip1233-poc/viewing-key/jubjub-v1",
   "hardenedOffset": "0x80000000",
   "vectors": [
     {
@@ -10,19 +10,9 @@
       "path": "m/1852'/1815'/0'/6/0'",
       "stakePath": "m/1852'/1815'/0'/2/0",
       "keyMaterialHex": "581b3ea5d1bc94c15edd57efaa016e3ff6690deca59de77e885d806c720e6f5337237057ade652ac50c552372666bda938ec79daa7e8f1ce2b3944fdf3b47363",
-      "viewingPubKeyHex": "12a1cd8f17de4679a16376837fc3ce3e14cffbd5683ddb083cee3c60062c3a77",
-      "stakeCredHex": "e557890352095f1cf6fd2b7d1a28e3c3cb029f48cf34ff890a28d176"
-    },
-    {
-      "note": "same mnemonic/account as above, generation 1 -- proves rotation changes the viewing key but not the stake credential",
-      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
-      "account": 0,
-      "generation": 1,
-      "path": "m/1852'/1815'/0'/6/1'",
-      "stakePath": "m/1852'/1815'/0'/2/0",
-      "keyMaterialHex": "e8a569ab1dd46ec1c7f2f232b23e5b432fbded52989133922422f093730e6f53da734003dd6f0bea660a7ce242239638eb146377ace4043c4dc8388c196d0f0b",
-      "viewingPubKeyHex": "17ef5d767a06789ef2307d6cda85517ef2ab6f433594257471667e23da417f27",
-      "stakeCredHex": "e557890352095f1cf6fd2b7d1a28e3c3cb029f48cf34ff890a28d176"
+      "viewingPubKeyHex": "68f88716c7eda97e5762dad7165caaf268907c8e6fea6cb525357547fa37c800",
+      "stakeCredHex": "e557890352095f1cf6fd2b7d1a28e3c3cb029f48cf34ff890a28d176",
+      "viewingSkHex": "0341095d9c0e7b5fa9a98b6ddf4c377e1b7cc87308ae3bf2a369007bfc30bb65"
     },
     {
       "note": "same mnemonic as above, account 1 -- proves account separation changes both keys",
@@ -32,8 +22,9 @@
       "path": "m/1852'/1815'/1'/6/0'",
       "stakePath": "m/1852'/1815'/1'/2/0",
       "keyMaterialHex": "80c1ae8d956aded556342af4206f6cd5095bd9b9fd6e1e64866f7237770e6f53b9189f7e80e17947dc900031120d0f7832bda387f0390925d6314e4e1fa10c4f",
-      "viewingPubKeyHex": "c478bc6592b664f6ae22b11e4b132ce17fb8bac35bc037ceaa4af6f3ca643519",
-      "stakeCredHex": "162cbfd960c53930541c66439e21b6011fed697ebf540bf86aec37e0"
+      "viewingPubKeyHex": "28deb51d0fc85bf61360fa2c3fb38fe807c4d8999ce18c67d3e8b5415a3fabf9",
+      "stakeCredHex": "162cbfd960c53930541c66439e21b6011fed697ebf540bf86aec37e0",
+      "viewingSkHex": "0c3a37a76fb2f4bb4b648b16303057f3b3a074007d4a7d5f83b7551362fc4da6"
     },
     {
       "note": "BIP-39 test vector 2 (all-one entropy)",
@@ -43,8 +34,9 @@
       "path": "m/1852'/1815'/0'/6/0'",
       "stakePath": "m/1852'/1815'/0'/2/0",
       "keyMaterialHex": "2848dea6fc63689cecc627ee59465a8b549ae54265b77bad90a6cc961e7c14516fe31ff4fe5c2ace9436ce5a5bf3b1670795249dba75c8c1bf6aa066cd558743",
-      "viewingPubKeyHex": "048a6b52932e601e48b481d054d81fd99fdaaef645bad01c7133f3511d44f678",
-      "stakeCredHex": "0a851b55a17af5b3ac87aca1a66f7b104b90d0bb3b2770909e1e603b"
+      "viewingPubKeyHex": "41c6bb520c96ae265b72186b5ab7efb10ad97687018e07c1412f9797fc5dad17",
+      "stakeCredHex": "0a851b55a17af5b3ac87aca1a66f7b104b90d0bb3b2770909e1e603b",
+      "viewingSkHex": "07aa735c3a39cb4db7fcab170d65603233f14c24393244e3edb2c89379cef3b3"
     },
     {
       "note": "BIP-39 test vector (incrementing-byte entropy 000102...0f)",
@@ -54,8 +46,9 @@
       "path": "m/1852'/1815'/0'/6/0'",
       "stakePath": "m/1852'/1815'/0'/2/0",
       "keyMaterialHex": "40b4e8bdeae343ec10be909aeb9a2f60c413d4e8e9ef2bbd850ea19561520f45779570e14e1447168204e514d6019c6f68b42557eea0e0226410bf3ad94ebda4",
-      "viewingPubKeyHex": "017f1713560bc31cf8f8217c72e2d3ae1b3b4767d9d576d26b47eeaaba157744",
-      "stakeCredHex": "e517df54bc0dd309e4d7160633ea35dd81253bcbe7f632b4cbb09c17"
+      "viewingPubKeyHex": "67ca6733dba770de0b90689bb87df6dfe1f1c443e1eec4b2149b0cad6fdb1476",
+      "stakeCredHex": "e517df54bc0dd309e4d7160633ea35dd81253bcbe7f632b4cbb09c17",
+      "viewingSkHex": "0154de30f55aa8a4a9599eae3b7806d44ed8a401122d25fb1214351fe82eb758"
     }
   ]
 }

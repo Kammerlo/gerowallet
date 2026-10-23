@@ -19,11 +19,13 @@ import { isOwnExtensionPageSender, ownExtension, panelMaySettleRequest } from '@
 import { isConnectApproval } from '@/chrome/connectApproval';
 import { decideSignTxPopup } from '@/chrome/signTxPopupPolicy';
 import { chooseDappPanelRoute } from '@/chrome/dappPanelRoute';
-import { Cip113SignAuthorizations, cip113ApprovalConsumer, decideCip113SignEntry, type Cip113SignSummary } from '@/chrome/cip113SignGate';
-import { lookupOwnSignedOutputs, ownSignedOutputsScope, recordOwnSignedTx, withOwnSignedOutputs } from '@/chrome/ownSignedOutputs';
+import { Cip113SignAuthorizations, cip113ApprovalConsumer, decideCip113SignEntry, setCip113HeldTxGuard, type Cip113SignSummary } from '@/chrome/cip113SignGate';
+import { lookupOwnSignedEvidence, lookupOwnSignedOutputs, ownSignedOutputsScope, recordOwnSignedTx, withOwnSignedOutputs } from '@/chrome/ownSignedOutputs';
+import { Cip113RelaxedSign, cip113ReleaseAnswer, generationsFromGrants, type Cip113ReleaseResult, type Verifier } from '@/chrome/cip113RelaxedSign';
+import { createCip113Verifier } from '@/chrome/cip113VerifiedSummary';
 import { approvalStillValid } from '@/chrome/approvalRelease';
 import { runConfidentialViewingRequest, type ConfidentialViewingDeps, type ConfidentialViewingOp } from '@/chrome/confidentialViewingRequest';
-import { addGrant as addConfidentialViewingGrant, hasGrant as hasConfidentialViewingGrant } from '@/stores/confidentialViewingGrants';
+import { addGrant as addConfidentialViewingGrant, hasGrant as hasConfidentialViewingGrant, listGrants as listConfidentialViewingGrants } from '@/stores/confidentialViewingGrants';
 import { authorizationStillHolds, sessionAuthorizesWallet } from '@/services/walletConnect/sessionBinding';
 import { embeddingSite } from '@/chrome/originBinding';
 import { installMoonpayFrameRule } from '@/chrome/moonpayFrameRule';
@@ -512,11 +514,26 @@ chrome.runtime.onConnect.addListener((port) => {
     // entries stay in the map and are re-delivered once a panel port
     // reconnects (see redeliverParkedRequests below); only an explicit user
     // action (approve/reject) or a NACK settles them.
+    // The one exception is a relaxed CIP-113 signTx this panel already engaged (a held
+    // witness set, or a block shown): it is wiped and answered as a decline, since the
+    // panel that would release it is gone (cip113RelaxedSign.ts). Tabless ones never.
+    cip113RelaxedSign.wipeOnPortDisconnect(tabId);
   });
 
   // Re-deliver anything parked for this tab (and tabless requests).
   redeliverParkedRequests(tabId, port);
 });
+
+/**
+ * The request id `sendToMiniGero` created for the promise it returned. The relaxed CIP-113
+ * signTx closure keeps it as its `pendingId`, which the hold and its release are bound to
+ * (cip113RelaxedSign.ts). Callers' text stays unchanged; the id never leaves the worker.
+ */
+const miniGeroRequestIds = new WeakMap<Promise<BackgroundResponse>, string>();
+
+function miniGeroRequestId(pending: Promise<BackgroundResponse>): string | null {
+  return miniGeroRequestIds.get(pending) ?? null;
+}
 
 function sendToMiniGero(method: string, payload: unknown, tabId?: number): Promise<BackgroundResponse> {
   // Exact-port routing for tab-originated requests: rendering tab A's
@@ -531,8 +548,10 @@ function sendToMiniGero(method: string, payload: unknown, tabId?: number): Promi
     ? miniGeroPorts.get(tabId)
     : miniGeroPorts.values().next().value;
   const sendingTabId = typeof tabId === 'number' ? tabId : NaN;
-  return new Promise((resolve, reject) => {
+  let createdRequestId = '';
+  const pending = new Promise<BackgroundResponse>((resolve, reject) => {
     const requestId = crypto.randomUUID();
+    createdRequestId = requestId;
     // No timeout — user interaction can take as long as needed. Requests are
     // parked across disconnects and settled only by an explicit response/NACK.
     pendingDAppRequests.set(requestId, {
@@ -556,6 +575,9 @@ function sendToMiniGero(method: string, payload: unknown, tabId?: number): Promi
     }
     // No port: stays parked; openSidebar + the panel's own connect handles delivery.
   });
+  // The executor ran synchronously, so the id exists before any caller can await.
+  miniGeroRequestIds.set(pending, createdRequestId);
+  return pending;
 }
 
 /**
@@ -1504,9 +1526,28 @@ function confidentialViewingDeps(tabId: number | undefined, panelOpenAttempted: 
     isLocked: () => walletStore.isLocked,
     activeWallet: () => {
       const wallet = WalletStore.state.loggedWallet as
-        { id?: string | number; chain?: string; type?: string; encryptionMethod?: string } | null;
+        { id?: string | number; chain?: string; type?: string; encryptionMethod?: string; network?: string } | null;
       if (!wallet || wallet.id === undefined || wallet.id === null) return null;
-      return { id: String(wallet.id), chain: wallet.chain, type: wallet.type, encryptionMethod: wallet.encryptionMethod };
+      return { id: String(wallet.id), chain: wallet.chain, type: wallet.type, encryptionMethod: wallet.encryptionMethod, network: wallet.network };
+    },
+    // Ref-scoped ECDH (confidentialViewingRequest.ts): refs resolve from this wallet's own
+    // signed bodies first, then from hash-checked chain CBOR; ownership is the sign gate's.
+    fetchTransactionsCbor: async (hashes) => {
+      const wallet = walletManager.getWallet();
+      if (!wallet) return null;
+      const res = await wallet.api.getTransactionsCbor(hashes);
+      return res?.status === 200 ? res.data : null;
+    },
+    ownSignedOutputs: async (inputs) => {
+      const scope = ownSignedOutputsScope(walletManager.getWallet()?.cip113SignContext?.() ?? null);
+      return scope ? lookupOwnSignedEvidence(scope, inputs) : { outputs: new Map(), bodies: new Map() };
+    },
+    noteOwnership: () => {
+      const context = walletManager.getWallet()?.cip113SignContext?.() ?? null;
+      // No notes are this wallet's on mainnet, whatever the loggedWallet record says (as
+      // ownSignedOutputsScope): a second, independent not-mainnet barrier.
+      if (!context || context.network === Network.MAINNET) return null;
+      return { plbHashes: context.plbHashes, ownStakeKeyHash: context.ownStakeKeyHash, ownPaymentKeyHashes: context.ownPaymentKeyHashes };
     },
     hasGrant: (scope) => hasConfidentialViewingGrant(scope),
     addGrant: (scope) => addConfidentialViewingGrant(scope),
@@ -1618,8 +1659,115 @@ function refusalForProgrammableInputs(txCbor: unknown): string | null {
   }
 }
 
+/** The hold id a panel answers a relaxed CIP-113 signTx with; anything else releases nothing. */
+function cip113HoldIdOf(response: BackgroundResponse | undefined): unknown {
+  return (response?.data as { holdId?: unknown } | null | undefined)?.holdId;
+}
+
 /** Single-use CIP-113 approvals, granted at the CIP-30 signTx entry and consumed by SIGN_TX. */
 const cip113SignAuthorizations = new Cip113SignAuthorizations();
+
+/**
+ * The relaxed CIP-113 hold path's verifier (cip113VerifiedSummary.ts): opens the user's own
+ * notes from the retained evidence with the derived viewing keys, reports per (policy, PLB)
+ * how the user's holdings change, and blocks change the user cannot open. Ownership is
+ * decided by the signing wallet's own context, read at verification time.
+ */
+const cip113Verifier: Verifier = createCip113Verifier(() => walletManager.getWallet()?.cip113SignContext?.() ?? null);
+
+/**
+ * Tell the side panel that a relaxed CIP-113 request has ended (its hold or block was
+ * wiped: TTL, lock, wallet switch, origin or panel disconnect), so it stops showing the
+ * prompt as signable. Extension pages only receive this (runtime messages do not reach
+ * content scripts), and the panel checks the sender. Carries the request id only.
+ */
+function notifyCip113RequestEnded(requestId: string): void {
+  try {
+    chrome.runtime.sendMessage({ type: 'cip113-request-ended', requestId }, () => {
+      void chrome.runtime.lastError; // no panel open: nothing to tell
+    });
+  } catch {
+    // No receiver at all: the dApp has its answer already.
+  }
+}
+
+/**
+ * Nexus collateral co-sign for a released hold: the same merge the SIGN_TX handler does
+ * after signing, run only at release. A lent ref that cannot be co-signed throws (the
+ * witness set would be unusable); any other failure is the ref not being Nexus's.
+ */
+async function mergeCip113NexusCosign(txCbor: string, transaction: Cardano.Tx, witnesses: string): Promise<string> {
+  let merged = witnesses;
+  if (!txCbor || !transaction?.body?.collaterals?.length) return merged;
+  const cosignNetwork = toNexusNetwork(WalletStore.state.loggedWallet?.network);
+  for (const c of transaction.body.collaterals) {
+    const ref = `${c.txId}#${c.index}`;
+    const weLentThisRef = isRecentNexusLent(ref);
+    try {
+      const { witness } = await nexusCollateralApi.cosign(txCbor, ref, cosignNetwork);
+      merged = await mergeWitnessSets(merged, witness);
+    } catch (cosignErr: unknown) {
+      if (weLentThisRef) throw new Error('Collateral co-signing failed');
+      const status = (cosignErr as { response?: { status?: number } })?.response?.status;
+      if (status !== 404 && status !== 400) debugLog('⚠️ Nexus cosign failed for', ref, status);
+    }
+  }
+  return merged;
+}
+
+/**
+ * verify → hold → release → wipe for relaxed CIP-113 signTx requests (cip113RelaxedSign.ts).
+ * A held witness set leaves only through `release`, called by the dApp's own signTx
+ * closure; every other exit wipes it and answers the pending entry as a decline.
+ */
+const cip113RelaxedSign = new Cip113RelaxedSign({
+  pending: (pendingId) => pendingDAppRequests.get(pendingId),
+  authorizations: cip113SignAuthorizations,
+  activeWalletId: () => walletManager.getWallet()?.id ?? null,
+  signHoldPath: async (walletId, password, tx, authorize) => {
+    const wallet = walletManager.getWallet();
+    if (!wallet || wallet.id !== walletId || walletStore.isLocked) throw new Error(CIP113_SIGN_REFUSAL_MESSAGE);
+    return wallet.signHoldPath(password, tx, authorize);
+  },
+  grantedGenerations: async (walletId, origin) => generationsFromGrants(await listConfidentialViewingGrants(), walletId, origin),
+  verifier: cip113Verifier,
+  reply: (pendingId, payload) => {
+    const entry = pendingDAppRequests.get(pendingId);
+    if (!entry) return;
+    pendingDAppRequests.delete(pendingId);
+    syncDappRequestBadge();
+    entry.resolve(payload);
+    notifyCip113RequestEnded(pendingId);
+  },
+  sideEffects: {
+    nexusMerge: (txCbor, tx, witnesses) => mergeCip113NexusCosign(txCbor, tx, witnesses),
+    recordOwnSignedTx: async (walletId, txCbor, txId) => {
+      const wallet = walletManager.getWallet();
+      if (!wallet || wallet.id !== walletId) return;
+      const scope = ownSignedOutputsScope(wallet.cip113SignContext?.() ?? null);
+      if (scope) await recordOwnSignedTx(scope, txCbor, txId);
+    },
+  },
+  now: () => Date.now(),
+});
+
+// WalletBg refuses a generic signature of a transaction on the hold path (held, or with a
+// live hold-path approval) before it decrypts anything. Without this it would say "no".
+setCip113HeldTxGuard((txId) => cip113SignAuthorizations.hasLiveEvidenceApproval(txId) || cip113RelaxedSign.holdsTx(txId));
+
+// CIP-113 holds end with the consent behind them.
+// A lock from anywhere (the LOCK message, auto-lock), a wallet switch or logout, and a
+// disconnected origin wipe the holds and answer their requests as declines.
+watch(() => walletStore.isLocked, (locked) => {
+  if (locked) cip113RelaxedSign.wipeOnLock();
+}, { flush: 'sync' });
+watch(() => walletStore.loggedWallet?.id, (id) => {
+  cip113RelaxedSign.wipeOnWalletSwitch(id === undefined || id === null ? null : Number(id));
+}, { flush: 'sync' });
+watch(() => walletStore.connectedDapps, () => {
+  cip113RelaxedSign.wipeOnOriginDisconnect((origin) => WalletStore.isWhitelisted(origin));
+}, { flush: 'sync' });
+// End of CIP-113 hold watchers.
 
 // The same refusal for a signer outside the worker: Trezor over WebUSB signs in a document
 // (trezorDispatch.ts), which cannot read the refusal index, so it asks here first.
@@ -1630,6 +1778,20 @@ app.addToOptions(MessageTypes.CIP113_SIGN_PREFLIGHT, async (request, sendRespons
   const refusal = refusalForProgrammableInputs(request.data?.txCbor);
   if (refusal) debugLog(refusal);
   sendResponse({ id: request.id, data: { success: true, refused: refusal !== null }, target: TARGET, sender: SENDER.extension });
+});
+
+// The relaxed CIP-113 hold path: { password, approvalId, pendingId } from the side panel,
+// answered with { holdId, verifiedSummary }, { blocked } or { error } (a fixed vocabulary),
+// never with witnesses (cip113RelaxedSign.ts). The request carries the password: never log it.
+app.addToOptions(MessageTypes.CIP113_SIGN_HOLD, async (request, sendResponse) => {
+  await booted();
+  const reply = await cip113RelaxedSign.holdFor(request.data);
+  sendResponse({
+    id: request.id,
+    data: reply,
+    target: TARGET,
+    sender: SENDER.extension,
+  });
 });
 
 app.add(METHOD.signTx, async (request, sendResponse) => {
@@ -1658,11 +1820,13 @@ app.add(METHOD.signTx, async (request, sendResponse) => {
     await booted();
   }
 
-  // CIP-113. With the feature off for this wallet (the common case, mainnet included) this
-  // is exactly the snapshot-index preflight it has always been. With it on, every input is
-  // resolved from chain first (cip113SignGate.ts): an unverifiable input is refused, a
+  // CIP-113. Where it is off for this wallet (a network outside CIP113_ALLOWED_NETWORKS or
+  // without a deployment) this is exactly the snapshot-index preflight it has always been.
+  // Where it is on, every input is resolved from chain first (cip113SignGate.ts): a
   // transaction spending a programmable UTxO is refused unless the narrow rule holds, and
   // when it holds the user approves a summary Gero computed, bound to this tx and origin.
+  // An unverifiable input is refused on test networks; on mainnet, which never relaxes, it
+  // falls back to the snapshot-index preflight so availability matches upstream.
   const cip113Wallet = walletManager.getWallet();
   const cip113Context = cip113Wallet?.cip113SignContext?.() ?? null;
   let cip113Relaxed: { txId: string; walletId: number; approvalId: string; summary: Cip113SignSummary } | null = null;
@@ -1692,7 +1856,7 @@ app.add(METHOD.signTx, async (request, sendResponse) => {
       // and that are not on chain yet. Those resolve from the signed bodies (SIGN_TX below).
       ownSignedOutputs: (inputs) => {
         const scope = ownSignedOutputsScope(cip113Context);
-        return scope ? lookupOwnSignedOutputs(scope, inputs) : Promise.resolve(new Map());
+        return scope ? lookupOwnSignedEvidence(scope, inputs) : Promise.resolve(new Map());
       },
     });
     if (decision.kind === 'refuse') {
@@ -1701,13 +1865,29 @@ app.add(METHOD.signTx, async (request, sendResponse) => {
       return signTxReply({ error: { code: APIError.Refused.code, info } });
     }
     if (decision.kind === 'relaxed') {
-      const approvalId = cip113SignAuthorizations.grant(decision.txId, cip113Context.walletId, request.origin);
+      // With the evidence, so only the hold path can spend it (cip113RelaxedSign.ts).
+      const approvalId = cip113SignAuthorizations.grant(decision.txId, cip113Context.walletId, request.origin, decision.evidence);
       cip113Relaxed = { txId: decision.txId, walletId: cip113Context.walletId, approvalId, summary: decision.summary };
     }
   }
+  // The relaxed request's pending id (sendToMiniGero's request id): its hold is bound to it.
+  let cip113PendingId: string | null = null;
   const revokeCip113Authorization = () => {
     if (cip113Relaxed) cip113SignAuthorizations.revoke(cip113Relaxed.txId, cip113Relaxed.walletId, request.origin, cip113Relaxed.approvalId);
+    // Settled without a release (declined, refused, wallet changed): drop any hold or block.
+    cip113RelaxedSign.wipeOnDecline(cip113PendingId);
   };
+  // A relaxed request is answered only with what the controller releases for this exact
+  // request; the panel's response carries a hold id, never a witness set. An expired hold
+  // is answered as a decline, anything else that releases nothing as Refused.
+  const cip113ReleaseBinding = () => ({
+    txId: cip113Relaxed?.txId ?? '',
+    walletId: cip113Relaxed?.walletId ?? -1,
+    origin: request.origin,
+    approvalId: cip113Relaxed?.approvalId ?? '',
+    pendingId: cip113PendingId ?? '',
+  });
+  const answerCip113Release = (released: Cip113ReleaseResult) => signTxReply(cip113ReleaseAnswer(released));
 
   // Explicit fields only (see signData): the prompt must be built from the tx
   // the page asked to sign, not from extra page-supplied fields.
@@ -1729,8 +1909,12 @@ app.add(METHOD.signTx, async (request, sendResponse) => {
     // dappRequestHub.resolveTabId), which isn't always the dApp's tab — with a
     // single side panel open, routing to it is correct and beats hanging.
     const deliverTabId = typeof tabId === 'number' && miniGeroPorts.has(tabId) ? tabId : undefined;
-    return sendToMiniGero('signTx', signTxPayload, deliverTabId)
-      .then((response) => signTxReply({ data: response.data }))
+    const pending = sendToMiniGero('signTx', signTxPayload, deliverTabId);
+    cip113PendingId = miniGeroRequestId(pending);
+    return pending
+      .then((response) => (cip113Relaxed
+        ? cip113RelaxedSign.release(cip113HoldIdOf(response), cip113ReleaseBinding()).then(answerCip113Release)
+        : signTxReply({ data: response.data })))
       // Signing consumed the approval already; this drops it after a rejection.
       .finally(revokeCip113Authorization);
   };
@@ -1822,11 +2006,14 @@ app.add(METHOD.signTx, async (request, sendResponse) => {
   // there with its summary. The approval stays single-use and bound to this tx.
   const parkRelaxedSignTx = (parkTabId: number) => {
     const pending = sendToMiniGero('signTx', signTxPayload, parkTabId);
+    cip113PendingId = miniGeroRequestId(pending);
     if (!earlyPanelOpen && !miniGeroPorts.has(parkTabId)) {
       void openSidebar(parkTabId, 'sidepanel/index.html').catch(() => undefined);
     }
     pending
-      .then((response) => signTxReply({ data: response.data }))
+      .then((response) => (cip113Relaxed
+        ? cip113RelaxedSign.release(cip113HoldIdOf(response), cip113ReleaseBinding()).then(answerCip113Release)
+        : signTxReply({ data: response.data })))
       .catch((err: unknown) => signTxReply({ error: errorMessage(err) || APIError.InternalError }))
       .finally(revokeCip113Authorization);
   };
@@ -3999,6 +4186,8 @@ app.addToOptions(MessageTypes.LOGOUT, async (request, sendResponse) => {
 
 app.addToOptions(MessageTypes.LOCK, async (request, sendResponse) => {
   try {
+    // Locking ends every CIP-113 hold, answered as a decline (the isLocked watcher too).
+    cip113RelaxedSign.wipeOnLock();
     await walletManager.lock();
     sendResponse({
       id: request.id,
@@ -6325,6 +6514,8 @@ chrome.tabs?.onRemoved?.addListener((tabId) => {
     removed = true;
   }
   if (removed) syncDappRequestBadge();
+  // ...and a CIP-113 hold or block for that tab is wiped, with no one left to answer.
+  cip113RelaxedSign.wipeOnTabClosed(tabId);
 });
 
 function hasMidnightPermissionDenial(tabId: number | undefined, method: string): boolean {

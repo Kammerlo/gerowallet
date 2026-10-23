@@ -47,7 +47,6 @@ import { getAddress, getPaymentKeyExternal, getStakeKey } from './serialization'
 import { analyzeTransactionForSignatures, resolvePrivateKey } from '@/shared/utils/resolver';
 import { encryptWithPassword } from '@/shared/utils/crypto';
 import { CIP113_SIGN_REFUSAL_MESSAGE } from './config';
-import { setCip113DevOverrideForTest, setCip113EnabledForTest } from './cip113Flag';
 import {
   Cip113SignAuthorizations,
   cip113ApprovalConsumer,
@@ -57,7 +56,7 @@ import {
   type Cip113SignContext,
 } from './cip113SignGate';
 import { lookupOwnSignedOutputs, ownSignedOutputsScope, recordOwnSignedTx } from './ownSignedOutputs';
-import { CIP113_BASE_MAINNET } from '@/utils/cip113Deployments';
+import { CIP113_ALLOWED_NETWORKS, CIP113_BASE_MAINNET } from '@/utils/cip113Deployments';
 import { Blockchain, ChainDerivations, Network, type Keys } from '@/models/types';
 import vectorsFile from './confidentialViewing.vectors.json';
 
@@ -247,10 +246,22 @@ describe('cip113RelaxationRefusal (the rule)', () => {
     expect(rule({}, { encryptionMethod: undefined })).toBeNull();
   });
 
-  it('relaxationOffWhenFlagOffOrMainnet: mainnet is refused even with a deployment and the flag on', () => {
+  it('relaxationOffWhenNotAllowlistedOrMainnet: mainnet is refused even though it is allowlisted and carries a deployment', () => {
     expect(rule({}, { network: Network.MAINNET, plbHashes: new Set(CIP113_BASE_MAINNET) })).toBe('network');
     expect(rule({}, { network: Network.TESTNET })).toBe('network');
     expect(cip113RelaxationRefusal(finalize(transferBody()), null)).toBe('network');
+  });
+
+  it('refusesMainnetHardCoded: with no runtime flag, the hard-coded not-mainnet checks are the only barrier', () => {
+    // Precondition that makes this guard load-bearing: build-time gating turns mainnet on.
+    expect(CIP113_ALLOWED_NETWORKS).toContain(Network.MAINNET);
+    expect(CIP113_BASE_MAINNET.length).toBeGreaterThan(0);
+    const mainnet = ctx({ network: Network.MAINNET, plbHashes: new Set(CIP113_BASE_MAINNET) });
+    // Everything else about the request holds, and it is still refused.
+    expect(cip113RelaxationRefusal(finalize(transferBody()), mainnet)).toBe('network');
+    // The own-signed-outputs cache is off on mainnet too (inv. 24).
+    expect(ownSignedOutputsScope(mainnet)).toBeNull();
+    expect(ownSignedOutputsScope(ctx())).not.toBeNull();
   });
 });
 
@@ -390,6 +401,27 @@ describe('decideCip113SignEntry (CIP-30 signTx entry)', () => {
       .toEqual({ kind: 'refuse', reason: 'unresolved-input' });
   });
 
+  it('mainnetUnresolvedFallsBackToIndex: on mainnet an unverifiable input takes the snapshot-index preflight instead of a refusal', async () => {
+    const mainnet = ctx({ network: Network.MAINNET, plbHashes: new Set(CIP113_BASE_MAINNET) });
+    const cbor = cborOf(finalize(transferBody()));
+    const down = vi.fn(async () => { throw new Error('502'); });
+    // Nothing indexed: the ordinary approval flow, as upstream (availability is not traded away).
+    expect(await decideCip113SignEntry(cbor, mainnet, { ...noIndex, fetchTransactionsCbor: down })).toEqual({ kind: 'generic' });
+    expect(await decideCip113SignEntry(cbor, mainnet, { ...noIndex, fetchTransactionsCbor: chain(producingWallet) })).toEqual({ kind: 'generic' });
+    // An indexed programmable input is still refused, exactly as the index-only preflight does.
+    expect(await decideCip113SignEntry(cbor, mainnet, { indexedHits: () => ['x#0'], fetchTransactionsCbor: down }))
+      .toEqual({ kind: 'refuse', reason: 'programmable-input' });
+    // Test networks keep refusing an unverifiable input.
+    expect(await decideCip113SignEntry(cbor, ctx(), { ...noIndex, fetchTransactionsCbor: down }))
+      .toEqual({ kind: 'refuse', reason: 'unresolved-input' });
+  });
+
+  it('mainnetResolvedPlbSpendRefused: when the lookup works, a mainnet spend of a programmable input is refused even if unindexed', async () => {
+    const mainnet = ctx({ network: Network.MAINNET, plbHashes: new Set([PLB]) });
+    expect(await decideCip113SignEntry(cborOf(finalize(transferBody())), mainnet, { ...noIndex, fetchTransactionsCbor: chain(producingNote, producingWallet) }))
+      .toEqual({ kind: 'refuse', reason: 'network' });
+  });
+
   it('leaves an ordinary transaction (no programmable input) to the generic flow', async () => {
     const plain = finalize({ inputs: [walletIn], outputs: [out(ownAddress, 8_800_000n)], requiredExtraSignatures: [stakeCred as Ed25519KeyHashHex] });
     expect(await decideCip113SignEntry(cborOf(plain), ctx(), { ...noIndex, fetchTransactionsCbor: chain(producingWallet) }))
@@ -516,8 +548,6 @@ describe('WalletBg.signTx with an indexed programmable input', () => {
 
   beforeEach(() => {
     WalletStore.clearForWalletSwitch();
-    setCip113EnabledForTest(true);
-    setCip113DevOverrideForTest(false);
   });
 
   it('refusesIndexedInputWithoutAuthorization, before the root key is decrypted', async () => {
@@ -568,18 +598,27 @@ describe('WalletBg.signTx with an indexed programmable input', () => {
     await expect(signatures(prf, finalize(transferBody()), approved(), bytes)).rejects.toThrow(CIP113_SIGN_REFUSAL_MESSAGE);
   });
 
-  it('relaxationOffWhenFlagOffOrMainnet', async () => {
-    // Mainnet carries a deployment on this branch, so with the flag on it is indexed and refused.
+  it('relaxationOffWhenNotAllowlistedOrMainnet', async () => {
+    // Mainnet carries a deployment and is allowlisted, so it is indexed, and the hard-coded
+    // not-mainnet check refuses it.
     const mainnet = await bootWallet(Network.MAINNET);
     await indexNote(mainnet, CIP113_BASE_MAINNET[0], Cardano.NetworkId.Mainnet);
     const tx = finalize(transferBody());
     expect(mainnet.findProgrammableInputs(tx)).toHaveLength(1);
     await expect(signatures(mainnet, tx, approved())).rejects.toThrow(CIP113_SIGN_REFUSAL_MESSAGE);
 
-    // Flag off: no context at all.
-    setCip113EnabledForTest(false);
-    const off = await bootWallet();
+    // A network outside CIP113_ALLOWED_NETWORKS: no context at all (build-time gating).
+    const off = await bootWallet(Network.TESTNET);
     expect(off.cip113SignContext()).toBeNull();
+  });
+
+  it('walletBgRefusesMainnetAtSign: an approval on offer does not get a mainnet spend signed, and the key is never decrypted', async () => {
+    const mainnet = await bootWallet(Network.MAINNET);
+    await indexNote(mainnet, CIP113_BASE_MAINNET[0], Cardano.NetworkId.Mainnet);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- spying on a private method
+    const decrypt = vi.spyOn(mainnet as any, 'decryptRootPrivateKey');
+    await expect(signatures(mainnet, finalize(transferBody()), approved())).rejects.toThrow(CIP113_SIGN_REFUSAL_MESSAGE);
+    expect(decrypt).not.toHaveBeenCalled();
   });
 
   it('a mistyped password keeps the approval: wrong then right signs once, a third attempt is refused', async () => {

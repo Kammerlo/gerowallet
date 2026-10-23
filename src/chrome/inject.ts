@@ -19,6 +19,7 @@ import {
   getNetworkMagic,
   confidentialViewingGetViewingKey,
   confidentialViewingEcdhBatch,
+  type ConfidentialNoteRef,
 } from './webpage';
 import {
   btcRequestAccounts,
@@ -92,10 +93,11 @@ const geroCardanoProvider = {
           confidentialViewing: {
             getViewingKey: (accountIndex?: number, generation?: number) =>
               confidentialViewingGetViewingKey(accountIndex, generation),
-            viewingKeyEcdh: async (ephemeralPublicKeyHex: string, accountIndex?: number, generation?: number) =>
-              (await confidentialViewingEcdhBatch([ephemeralPublicKeyHex], accountIndex, generation))[0],
-            viewingKeyEcdhBatch: (ephemeralPublicKeysHex: string[], accountIndex?: number, generation?: number) =>
-              confidentialViewingEcdhBatch(ephemeralPublicKeysHex, accountIndex, generation),
+            // v2 (ref-scoped): each note is { ephemeralPublicKeyHex, outRef: "<txId>#<index>" }.
+            viewingKeyEcdh: async (note: ConfidentialNoteRef, accountIndex?: number, generation?: number) =>
+              (await confidentialViewingEcdhBatch([note], accountIndex, generation))[0],
+            viewingKeyEcdhBatch: (notes: ConfidentialNoteRef[], accountIndex?: number, generation?: number) =>
+              confidentialViewingEcdhBatch(notes, accountIndex, generation),
           },
         },
       }

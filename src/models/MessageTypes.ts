@@ -188,6 +188,10 @@ export enum MessageTypes {
   // trezorDispatch.ts): the refusal index lives in the worker, so it asks before signing.
   // Answers { success, refused }. Extension-page-only (senderTrust).
   CIP113_SIGN_PREFLIGHT = 'CIP113_SIGN_PREFLIGHT',
+  // The relaxed CIP-113 hold path (cip113RelaxedSign.ts): the side panel sends
+  // { password, approvalId, pendingId } and gets { holdId, verifiedSummary } or { blocked },
+  // never witnesses; Sign then answers the dApp's signTx with { holdId }. Extension-page-only.
+  CIP113_SIGN_HOLD = 'CIP113_SIGN_HOLD',
   // Submit API (Settings → Advanced): the per-wallet custom Cardano submit endpoint.
   // Extension-page-only (addToOptions, default-deny for content scripts); each acts on
   // the logged-in wallet and refuses a request naming another wallet id.

@@ -8,9 +8,8 @@
 //     findProgrammableInputs(). The hash is pinned literally here, so a change to
 //     cip113Deployments.ts that drops it fails this test instead of silently unbadging
 //     every v0.0.1 holding.
-//  2. The build-time dev override (VITE_CIP113_DEV_OVERRIDE) turns CIP-113 on for Preview
-//     wallets only, cannot be reset by the remote flag mirror, and never enables mainnet or
-//     preprod.
+//  2. Gating is build-time only (no runtime flag): CIP-113 discovery is on exactly for the
+//     networks in CIP113_ALLOWED_NETWORKS that carry a deployment, and off elsewhere.
 //
 // Same harness as cip113CacheRestore.spec.ts: a real WalletBg over fake-indexeddb, with
 // only asset metadata fetch and the cross-context bus stubbed.
@@ -44,13 +43,6 @@ import { WalletBg } from './walletBg';
 import WalletStore from '@/stores/walletStore';
 import { getStakeKey } from './serialization';
 import { CIP113_BASE_MAINNET, CIP113_BASE_PREPROD, CIP113_BASE_PREVIEW } from '@/utils/cip113Deployments';
-import {
-  cip113DevOverrideFromEnv,
-  isCip113Enabled,
-  refreshCip113Flag,
-  setCip113DevOverrideForTest,
-  setCip113EnabledForTest,
-} from './cip113Flag';
 import { Blockchain, Network } from '@/models/types';
 
 /** CIP-113 v0.0.1 Preview programmable_logic_base, from the reference platform's bootstrap. */
@@ -86,8 +78,6 @@ const txSpending = { body: { inputs: [{ txId: Cardano.TransactionId(PROGRAMMABLE
 beforeEach(() => {
   WalletStore.clearForWalletSwitch();
   mirror = {};
-  setCip113EnabledForTest(false);
-  setCip113DevOverrideForTest(false);
 });
 
 describe('CIP-113 v0.0.1 recognition on Preview', () => {
@@ -95,71 +85,33 @@ describe('CIP-113 v0.0.1 recognition on Preview', () => {
     expect(CIP113_BASE_PREVIEW).toContain(V001_PREVIEW_PLB);
   });
 
-  it('flags a v0.0.1 PLB input owned by this wallet (remote flag on)', async () => {
-    setCip113EnabledForTest(true);
+  it('flags a v0.0.1 PLB input owned by this wallet (build-time gating)', async () => {
     const bg = bootWallet(Network.PREVIEW);
     await bg.applyUtxos([programmableUtxo(V001_PREVIEW_PLB, Cardano.NetworkId.Testnet)], true);
     expect(bg.findProgrammableInputs(txSpending)).toEqual([`${PROGRAMMABLE_TX}#0`]);
   });
 
-  it('flags it with only the Preview dev override on', async () => {
-    setCip113DevOverrideForTest(true);
-    const bg = bootWallet(Network.PREVIEW);
-    await bg.applyUtxos([programmableUtxo(V001_PREVIEW_PLB, Cardano.NetworkId.Testnet)], true);
-    expect(bg.findProgrammableInputs(txSpending)).toEqual([`${PROGRAMMABLE_TX}#0`]);
-  });
-
-  it('does not flag it with the feature off (ships dark)', async () => {
-    const bg = bootWallet(Network.PREVIEW);
-    await bg.applyUtxos([programmableUtxo(V001_PREVIEW_PLB, Cardano.NetworkId.Testnet)], true);
-    expect(bg.findProgrammableInputs(txSpending)).toEqual([]);
-  });
 });
 
-describe('VITE_CIP113_DEV_OVERRIDE', () => {
-  it('is read from the env as the literal string "true" only, default off', () => {
-    expect(cip113DevOverrideFromEnv(undefined)).toBe(false);
-    expect(cip113DevOverrideFromEnv({})).toBe(false);
-    for (const value of ['1', 'TRUE', 'yes', '', true]) {
-      expect(cip113DevOverrideFromEnv({ VITE_CIP113_DEV_OVERRIDE: value }), String(value)).toBe(false);
-    }
-    expect(cip113DevOverrideFromEnv({ VITE_CIP113_DEV_OVERRIDE: 'true' })).toBe(true);
-  });
-
-  it('is off in this (test) build', () => {
-    expect(isCip113Enabled(Network.PREVIEW)).toBe(false);
-  });
-
-  it('enables Preview only', () => {
-    setCip113DevOverrideForTest(true);
-    expect(isCip113Enabled(Network.PREVIEW)).toBe(true);
-    expect(isCip113Enabled(Network.MAINNET)).toBe(false);
-    expect(isCip113Enabled(Network.PREPROD)).toBe(false);
-    expect(isCip113Enabled(undefined)).toBe(false);
-    expect(isCip113Enabled()).toBe(false);
-  });
-
-  it('is not reset by the remote flag mirror (refresh or live change)', async () => {
-    setCip113DevOverrideForTest(true);
-    mirror = { featureFlags: { isCip113Enabled: false } };
-    expect(await refreshCip113Flag()).toBe(false);
-    expect(isCip113Enabled(Network.PREVIEW)).toBe(true);
-    for (const fn of listeners) fn({ featureFlags: { newValue: { isCip113Enabled: false } } }, 'local');
-    expect(isCip113Enabled(Network.PREVIEW)).toBe(true);
-  });
-
-  it('leaves CIP-113 disabled for mainnet and preprod wallets', async () => {
-    setCip113DevOverrideForTest(true);
+describe('build-time gating', () => {
+  it('recognises holdings on every allowlisted network with a deployment (mainnet, preprod, preview)', async () => {
     for (const [network, plb, id] of [
       [Network.MAINNET, CIP113_BASE_MAINNET[0], Cardano.NetworkId.Mainnet],
       [Network.PREPROD, CIP113_BASE_PREPROD[0], Cardano.NetworkId.Testnet],
+      [Network.PREVIEW, CIP113_BASE_PREVIEW[0], Cardano.NetworkId.Testnet],
     ] as const) {
       const bg = bootWallet(network);
       await bg.applyUtxos([programmableUtxo(plb, id)], true);
-      expect(bg.findProgrammableInputs(txSpending), network).toEqual([]);
-      expect(bg.hasProgrammableInputs(), network).toBe(false);
-      // The server-side credential allowlist stays in place too.
-      expect(bg.subscriptionCredentials().length, network).toBeGreaterThan(0);
+      expect(bg.findProgrammableInputs(txSpending), network).toEqual([`${PROGRAMMABLE_TX}#0`]);
     }
+  });
+
+  it('leaves CIP-113 disabled on a network outside CIP113_ALLOWED_NETWORKS', async () => {
+    const bg = bootWallet(Network.TESTNET);
+    await bg.applyUtxos([programmableUtxo(V001_PREVIEW_PLB, Cardano.NetworkId.Testnet)], true);
+    expect(bg.findProgrammableInputs(txSpending)).toEqual([]);
+    expect(bg.hasProgrammableInputs()).toBe(false);
+    // The server-side credential allowlist stays in place too.
+    expect(bg.subscriptionCredentials().length).toBeGreaterThan(0);
   });
 });

@@ -13,7 +13,7 @@
 // stubbed. The stake credential is cross-checked against the dApp's own vector for the
 // same mnemonic (confidentialViewing.vectors.json).
 import 'fake-indexeddb/auto';
-import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
+import { describe, it, expect, beforeAll, vi } from 'vitest';
 import { Cardano, Serialization } from '@cardano-sdk/core';
 import { ready, type Ed25519KeyHashHex } from '@cardano-sdk/crypto';
 import { bech32 } from 'bech32';
@@ -33,7 +33,6 @@ import { CoseLabel } from '@/shared/utils/converter';
 import { Blockchain, Network, type Keys } from '@/models/types';
 import vectorsFile from './confidentialViewing.vectors.json';
 import { lookupOwnSignedOutputs, ownSignedOutputsScope, recordOwnSignedTx, withOwnSignedOutputs, type SessionStore } from './ownSignedOutputs';
-import { setCip113EnabledForTest } from './cip113Flag';
 
 const MNEMONIC = vectorsFile.vectors[0].mnemonic;
 const EXPECTED_STAKE_CRED = vectorsFile.vectors[0].stakeCredHex;
@@ -157,9 +156,8 @@ describe('signTx with the stake key in required_signers (non-programmable tx)', 
 });
 
 describe('signTx of a chained transaction (tx2 spends tx1\'s unconfirmed change)', () => {
-  // The cache exists only where CIP-113 is on for the wallet (task-3 gate T2).
-  beforeAll(() => setCip113EnabledForTest(true));
-  afterAll(() => setCip113EnabledForTest(false));
+  // The cache exists only where CIP-113 is on for the wallet (task-3 gate T2): build-time
+  // gating puts Preview on, so no setup is needed.
 
   const FOREIGN = Cardano.EnterpriseAddress.fromCredentials(Cardano.NetworkId.Testnet, {
     hash: 'ab'.repeat(28) as Cardano.Credential['hash'],
