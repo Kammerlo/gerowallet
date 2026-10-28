@@ -27,6 +27,9 @@ import { useMarketData, type MarketToken } from '@/modules/market/composables/us
 import { useCurrencyConverter } from '@/shared/composables/useCurrencyConverter';
 import { useNativeCurrency } from '@/modules/market/composables/useNativeCurrency';
 import { isRealFiAsset } from '@/modules/realfi/assets';
+import { canDeriveConfidentialViewingKey } from '@/chrome/confidentialViewingRequest';
+import { revealedFor } from '@/shared/composables/useConfidentialReveal';
+import { formatUnits } from '@/shared/utils/formatUnits';
 
 export function useHoldingsValuation() {
   const { loggedWallet, utxos, collateral, tokens: walletTokens, programmableTokens, programmableLockedLovelace } = toRefs(walletStore);
@@ -56,6 +59,12 @@ export function useHoldingsValuation() {
     }
     const marketAdaPrice = allTokens.value.find(t => t.unit === 'lovelace')?.price;
     return marketAdaPrice || 0;
+  });
+
+  /** Whether this wallet can open its confidential notes (software wallets only; see canDeriveConfidentialViewingKey). */
+  const canRevealConfidential = computed(() => {
+    const wallet = loggedWallet.value as { id?: unknown; chain?: string; type?: string; encryptionMethod?: string; network?: string } | null;
+    return !!wallet && canDeriveConfidentialViewingKey({ ...wallet, id: String(wallet.id) });
   });
 
   /**
@@ -109,7 +118,12 @@ export function useHoldingsValuation() {
       // (issue 1003).
       const decimalsResolved = token.metadata?.decimals ?? marketToken?.decimals ?? dhToken?.decimals;
       const decimals = decimalsResolved ?? 0;
-      const rawQuantity = Number(token.quantity);
+      // A confidential note unit's quantity is a note count: hidden until this page reveals the total, for wallets that
+      // can derive the viewing key (every other wallet keeps the plain row).
+      const confidentialNotes = isProgrammable ? Number((token as { confidentialNotes?: number }).confidentialNotes ?? 0) : 0;
+      const confidential = confidentialNotes > 0 && canRevealConfidential.value;
+      const revealed = confidential ? revealedFor(unit) : null;
+      const rawQuantity = revealed ? Number(revealed.total) : Number(token.quantity);
       const quantity = decimals > 0 ? rawQuantity / Math.pow(10, decimals) : rawQuantity;
 
       // Price: prefer market API data, then token-registry fallback
@@ -187,7 +201,13 @@ export function useHoldingsValuation() {
         fingerprint: marketToken?.fingerprint || dhToken?.fingerprint || '',
         decimals,
         decimalsUnknown: !isNativeToken && decimalsResolved === undefined,
-        balance: quantity,
+        balance: confidential && !revealed ? 0 : quantity,
+        ...(confidential ? {
+          confidentialNotes,
+          confidentialHidden: !revealed,
+          revealedDisplay: revealed ? formatUnits(revealed.total, decimals) : undefined,
+          confidentialUnreadable: revealed?.unreadable ?? 0,
+        } : {}),
         value,
         allocation: value,
         avgCostBasis: null,

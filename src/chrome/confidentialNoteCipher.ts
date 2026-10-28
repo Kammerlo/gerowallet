@@ -1,6 +1,7 @@
 /**
- * The Confidential Note Token's v2 note cipher, as the wallet needs it (dApp plan
- * cip-113-private-rwa-tokens `docs/plans/2026-10-19-verifiable-note-encryption.md`):
+ * The Confidential Note Token's note cipher, as the wallet needs it — v2 (dApp plan
+ * cip-113-private-rwa-tokens `docs/plans/2026-10-19-verifiable-note-encryption.md`) and v3
+ * (`docs/plans/2026-10-24-multi-input-multi-output-send.md`; Gero's side: `docs/plans/2026-10-26-gero-v3-notes.md`):
  *
  *   viewing key   sk ∈ [1, n), PK = sk·G on Jubjub, published as PK.y (32 bytes, big-endian)
  *   a note        Epk = e·G (its y in the datum), S = e·PK, (k0, k1) = Poseidon(DS, S.y, Epk.y)[1..2],
@@ -8,6 +9,12 @@
  *   the wallet    S.y = y(sk·Epk) — the only thing it hands a page; the page subtracts the keystream
  *                 and checks v·G + r·H against the commitment. The dApp's transfer proof shows the
  *                 chain each ciphertext decrypts to its commitment, so an honest wallet always can.
+ *
+ *
+ * v3 keeps the key exchange and the Poseidon keystream, under the tag "cnote-note-ct-v3", and changes the ciphertext:
+ * Ct0 = (v + (k0 mod 2^64)) mod 2^64 (8 bytes); the blinding is derived, r = k1 mod n, except on a transfer's last
+ * (balancing) note, which also carries Ct1 = r + k1 mod p (Ct0 ‖ Ct1, 40 bytes). The opening is in
+ * cip113NoteOpening.ts#openNote.
  *
  * Only y coordinates cross any boundary: sk·(±Epk) has the same y, so the sign of x never matters.
  * Byte-identical to the dApp's `frontend/src/lib/noteCipher.ts` and `poseidon.ts`; the shared vectors
@@ -30,6 +37,8 @@ export const SUBGROUP_N: bigint = Point.Fn.ORDER;
 const D = 19257038036680949359750312669786877991949435402254120286184196891950884077233n;
 /** "cnote-note-ct-v1" as a field element: the keystream's domain separator. */
 export const KEYSTREAM_DOMAIN = BigInt('0x' + Array.from(new TextEncoder().encode('cnote-note-ct-v1'), (b) => b.toString(16).padStart(2, '0')).join(''));
+/** "cnote-note-ct-v3" as a field element: the v3 keystream's domain separator. */
+export const KEYSTREAM_DOMAIN_V3 = BigInt('0x' + Array.from(new TextEncoder().encode('cnote-note-ct-v3'), (b) => b.toString(16).padStart(2, '0')).join(''));
 /** Epk.y of an issued note: the identity point (0, 1). Never a real ephemeral key. */
 export const ISSUE_MARKER_Y = 1n;
 
@@ -61,6 +70,12 @@ export const POSEIDON_PERM012: readonly bigint[] = params.perm012.map((x: string
 
 export function keystream(sY: bigint, epkY: bigint): [bigint, bigint] {
   const [, k0, k1] = poseidonPermute([KEYSTREAM_DOMAIN, mod(sY), mod(epkY)]);
+  return [k0, k1];
+}
+
+/** The v3 keystream: the same permutation under the v3 tag. */
+export function keystreamV3(sY: bigint, epkY: bigint): [bigint, bigint] {
+  const [, k0, k1] = poseidonPermute([KEYSTREAM_DOMAIN_V3, mod(sY), mod(epkY)]);
   return [k0, k1];
 }
 

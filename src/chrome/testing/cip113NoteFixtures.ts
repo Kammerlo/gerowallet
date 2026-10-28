@@ -1,8 +1,9 @@
 // src/chrome/testing/cip113NoteFixtures.ts
 //
-// Test support only (never imported by production code): v2 confidential notes sealed the way the
-// dApp's noteCipher.ts seals them, built from the production cipher primitives, so a spec can
-// choose every byte of a note datum (Constr 0 [C, Epk.y, Ct0 ‖ Ct1], 64/32/64 bytes).
+// Test support only (never imported by production code): v2 and v3 confidential notes sealed the way
+// the dApp's noteCipher.ts seals them, built from the production cipher primitives, so a spec can
+// choose every byte of a note datum (Constr 0 [C, Epk.y, ciphertext]: 64/32/64 bytes in v2; in v3 the
+// ciphertext is Ct0, 8 bytes, or Ct0 ‖ Ct1, 40 bytes, on a transfer's balancing note).
 import { jubjub } from '@noble/curves/misc';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { commitmentBytes } from '@/chrome/cip113NoteOpening';
@@ -12,6 +13,7 @@ import {
   FIELD_P,
   ISSUE_MARKER_Y,
   keystream,
+  keystreamV3,
   pointFromY,
   publicKeyY,
   SUBGROUP_N,
@@ -70,6 +72,26 @@ export function sealV2ForTest(v: bigint, r: bigint, pkY: bigint, e: bigint, comm
   const commitment = commitmentBytes(...(commitTo ?? [v, r]));
   const epk = bigintToBe32(epkY);
   return { commitment, epkY: epk, ciphertext, datum: noteDatumBytes(commitment, epk, ciphertext) };
+}
+
+/**
+ * Seal amount v as a v3 note to `pkY` with ephemeral scalar `e`: Ct0 = (v + (k0 mod 2^64)) mod 2^64; with
+ * `balancingR` null an ordinary note (8 bytes, r = k1 mod n), else a balancing note carrying Ct1 = r + k1 (40 bytes).
+ * `commitTo` commits to other values than the ciphertext opens to (a lying note).
+ */
+export function sealV3ForTest(v: bigint, pkY: bigint, e: bigint, balancingR: bigint | null, commitTo?: [bigint, bigint]): SealedNote & { r: bigint } {
+  const pk = pointFromY(pkY);
+  if (!pk) throw new Error('sealV3ForTest: pkY is not a usable viewing key');
+  const epkY = publicKeyY(e);
+  const sY = pk.multiply(e).toAffine().y;
+  const [k0, k1] = keystreamV3(sY, epkY);
+  const m64 = (1n << 64n) - 1n;
+  const ct0 = bigintToBe32((v + (k0 & m64)) & m64).subarray(24);
+  const r = balancingR ?? k1 % SUBGROUP_N;
+  const ciphertext = balancingR === null ? Uint8Array.from(ct0) : Uint8Array.from([...ct0, ...bigintToBe32(mod(balancingR + k1))]);
+  const commitment = commitmentBytes(...(commitTo ?? [v, r]));
+  const epk = bigintToBe32(epkY);
+  return { commitment, epkY: epk, ciphertext, datum: noteDatumBytes(commitment, epk, ciphertext), r };
 }
 
 /** An issued note: Epk.y = 1 (the plaintext marker), ciphertext = v ‖ 0, opens with any key. */

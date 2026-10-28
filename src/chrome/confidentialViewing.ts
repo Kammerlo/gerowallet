@@ -187,6 +187,19 @@ function withViewingScalar<T>(
   }
 }
 
+/**
+ * The viewing scalar for the wallet's own use (the dashboard's Reveal, `WalletBg.revealConfidentialAmounts`): the same
+ * derivation and the same wipe as every dApp-facing call. `use` must be synchronous and must not keep the scalar.
+ */
+export function withViewingScalarFor<T>(
+  rootKey: Bip32PrivateKey,
+  accountIndex: number,
+  generation: number,
+  use: (scalar: Uint8Array) => T,
+): T {
+  return withViewingScalar(rootKey, accountIndex, generation, use);
+}
+
 export function viewingKeyInfo(rootKey: Bip32PrivateKey, accountIndex: number, generation: number): ViewingKeyInfo {
   const publicKey = withViewingScalar(rootKey, accountIndex, generation, (scalar) => bigintToBe32(publicKeyY(beToBigint(scalar))));
   return {

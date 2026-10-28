@@ -40,6 +40,12 @@ export interface MarketToken {
   // market fallback, so `decimals`/`balance` above fell back to raw units
   // instead of a wrong divided-by-decimals value (issue 1003).
   decimalsUnknown?: boolean;
+  // CIP-113 confidential notes (holdings rows only): the raw quantity is a note count. Hidden until the page reveals
+  // the total (useConfidentialReveal); then `revealedDisplay` is the exact figure and `balance` only sorts.
+  confidentialHidden?: boolean;
+  confidentialNotes?: number;
+  revealedDisplay?: string;
+  confidentialUnreadable?: number;
   description?: string;
   // Populated when cross-referencing with wallet holdings
   balance?: number;

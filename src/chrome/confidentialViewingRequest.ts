@@ -18,7 +18,7 @@
  * hash-checked by cip113SignGate's resolver) and must be an output at a recognised PLB,
  * owned by this wallet (the sign gate's `ownerIsOwn` rule: its stake key, or one of its
  * payment keys in the stake slot), whose inline datum, read from the ORIGINAL bytes,
- * classifies as a note (cip113NoteOpening) with exactly the requested E. Spent notes are
+ * is note-shaped (cip113NoteOpening#noteShape; the ciphertext is never looked at) with exactly the requested E. Spent notes are
  * fine: a note is identified by where it was created, not by whether it is still unspent.
  * Refusals carry `info` with indices into THIS call's array:
  *  - `refs-required`: the v1 form (bare key strings);
@@ -45,7 +45,7 @@ import {
   type ProducingTxBytes,
   type TransactionsCborFetcher,
 } from '@/chrome/cip113SignGate';
-import { classifyNote, extractInlineDatum } from '@/chrome/cip113NoteOpening';
+import { extractInlineDatum, noteShape } from '@/chrome/cip113NoteOpening';
 import { Network } from '@/models/types';
 import type { ConfidentialViewingGrantScope } from '@/stores/confidentialViewingGrants';
 
@@ -269,7 +269,8 @@ async function scopedRefusal(refs: readonly NoteRef[], deps: ConfidentialViewing
       return;
     }
     const datum = extractInlineDatum(hit.bytes, r.index);
-    const note = datum ? classifyNote(datum) : null;
+    // the shape only: the ciphertext is the dApp's to interpret (the contract ends at S.y), so any note format passes
+    const note = datum ? noteShape(datum) : null;
     if (!note || !sameBytes(note.ephemeralPublicKey, r.point)) notOwn.push(i);
   });
   if (notOwn.length > 0) return refusedWithInfo(`not-own-note:${JSON.stringify(notOwn)}`);

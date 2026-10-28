@@ -5812,6 +5812,18 @@ export default {
   'programmableTokens.listFootnote': 'Locked tokens stay in your wallet, but transfers of them aren\'t supported yet.',
   'programmableTokens.signRefused': 'This transaction moves a CIP-113 programmable token. Gero can\'t sign these transfers yet.',
   'programmableTokens.badgeTooltip': 'CIP-113 programmable token. Gero shows your balance, but transfers of these tokens aren\'t supported yet.',
+  'confidentialReveal.hidden': 'Amount hidden',
+  'confidentialReveal.reveal': 'Reveal',
+  'confidentialReveal.unreadable': '{count} unreadable',
+  'confidentialReveal.title': 'Reveal confidential amounts',
+  'confidentialReveal.lead': 'Gero opens your confidential notes with your viewing key and shows their total. The amounts stay on this page until you lock the wallet, switch wallets or close it.',
+  'confidentialReveal.submit': 'Reveal',
+  'confidentialReveal.cancel': 'Cancel',
+  'confidentialReveal.refused.unsupported-network': 'Confidential amounts can\'t be revealed on this network.',
+  'confidentialReveal.refused.wallet-type': 'This wallet type can\'t open confidential notes.',
+  'confidentialReveal.refused.locked': 'The wallet locked. Unlock it and try again.',
+  'confidentialReveal.refused.wallet-changed': 'The active wallet changed. Try again.',
+  'confidentialReveal.refused.internal': 'The notes could not be opened. Try again.',
   // ---- Positions explorer (action detail) ----
   // One key for one concept: this replaced 'assets.clearFilters' and
   // 'transactions.clearFilters', which said the same thing in three spellings.

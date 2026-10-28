@@ -130,7 +130,17 @@
                 style="margin-top: -2px"
               >mdi-check-decagram</v-icon>
             </div>
-            <div class="token-amount text-caption grey--text">
+            <div v-if="isConfidential(token) && !hideBalances" class="token-amount confidential-amount text-caption grey--text">
+              <template v-if="revealedFor(token.unit)">
+                {{ formatRevealed(token) }}
+              </template>
+              <template v-else>
+                <v-icon x-small class="grey--text">mdi-eye-off-outline</v-icon>
+                <span>{{ $t('confidentialReveal.hidden', { count: token.confidentialNotes }) }}</span>
+                <a class="reveal-link primary--text" @click.stop="revealOpen = true">{{ $t('confidentialReveal.reveal') }}</a>
+              </template>
+            </div>
+            <div v-else class="token-amount text-caption grey--text">
               {{ hideBalances ? '••••••' : formatTokenAmount(token) }}
             </div>
           </div>
@@ -157,6 +167,7 @@
       <v-icon x-small color="var(--g-warning)" class="mr-1">mdi-lock-outline</v-icon>
       {{ $t('programmableTokens.listFootnote') }}
     </div>
+    <ConfidentialRevealDialog v-if="canReveal" v-model="revealOpen" />
 
     <!-- Empty state: only a truly empty wallet (0 ADA, no tokens) reaches here,
          so the ADA row is hidden and this stands alone — no contradiction. -->
@@ -168,8 +179,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, toRefs } from 'vue';
+import { computed, ref, toRefs } from 'vue';
 import { programmableTooltipKey } from '@/shared/utils/programmableTokenDisplay';
+import { canDeriveConfidentialViewingKey } from '@/chrome/confidentialViewingRequest';
+import { revealedFor } from '@/shared/composables/useConfidentialReveal';
+import { formatUnits } from '@/shared/utils/formatUnits';
+import ConfidentialRevealDialog from './ConfidentialRevealDialog.vue';
 import { tokenRowKey } from '@/shared/utils/tokenRowKey';
 import { walletStore } from '@/stores/walletStore';
 import { priceStore } from '@/stores/priceStore';
@@ -311,6 +326,25 @@ const hasProgrammableHoldings = computed(() => {
   return Object.keys(rawProgrammableTokens.value || {}).length > 0;
 });
 const hideBalances = computed(() => walletStore.config?.hideBalances || false);
+
+// Confidential notes (CIP-113 note tokens): the raw quantity is a note count, so the row shows "N notes · hidden" until
+// this page reveals the total (ConfidentialRevealDialog). Only for wallets that can derive the viewing key; every other
+// wallet type keeps the plain row.
+const revealOpen = ref(false);
+const canReveal = computed(() => {
+  const wallet = walletStore.loggedWallet as { id?: unknown; chain?: string; type?: string; encryptionMethod?: string; network?: string } | null;
+  if (!hasProgrammableHoldings.value || !wallet) return false;
+  return canDeriveConfidentialViewingKey({ ...wallet, id: String(wallet.id) });
+});
+function isConfidential(token: TokenLike): boolean {
+  return canReveal.value && Number(token['confidentialNotes'] ?? 0) > 0;
+}
+function formatRevealed(token: TokenLike): string {
+  const revealed = revealedFor(token.unit as string);
+  if (!revealed) return '';
+  const amount = formatUnits(revealed.total, token.metadata?.decimals ?? 0);
+  return revealed.unreadable > 0 ? `${amount} · ${t('confidentialReveal.unreadable', { count: revealed.unreadable })}` : amount;
+}
 const { allTokens: marketTokens, adaData } = useMarketData();
 
 const adaPrice = computed(() => adaData.value?.priceUsd || priceStore.adaUsd?.lastPrice || 0);
@@ -447,6 +481,23 @@ function onImgError(event: Event) {
 </script>
 
 <style scoped>
+.confidential-amount {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.reveal-link {
+  cursor: pointer;
+  font-weight: 500;
+  margin-left: 2px;
+}
+
+.reveal-link:hover {
+  text-decoration: underline;
+}
+
 .programmable-note {
   display: flex;
   align-items: center;

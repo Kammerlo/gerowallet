@@ -42,6 +42,8 @@ export const EXTENSION_PAGE_ONLY_METHODS = new Set<string>([
   'CIP113_SIGN_PREFLIGHT',
   // Takes the spending password, decrypts, verifies and holds a CIP-113 witness set.
   'CIP113_SIGN_HOLD',
+  // Takes the spending password and returns the wallet's confidential note totals (the dashboard's Reveal).
+  'CIP113_REVEAL_AMOUNTS',
   // Submit API (Settings > Advanced): where the wallet sends its signed transactions, and the auth header value.
   'SET_SUBMIT_API',
   'TEST_SUBMIT_API',

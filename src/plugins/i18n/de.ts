@@ -5705,6 +5705,18 @@ export default {
   'programmableTokens.listFootnote': 'Gesperrte Token bleiben in deiner Wallet, Transfers dieser Token werden aber noch nicht unterstützt.',
   'programmableTokens.signRefused': 'Diese Transaktion bewegt einen programmierbaren CIP-113-Token. Gero kann solche Überweisungen noch nicht signieren.',
   'programmableTokens.badgeTooltip': 'Programmierbarer CIP-113-Token. Gero zeigt dein Guthaben an, Überweisungen dieser Token werden aber noch nicht unterstützt.',
+  'confidentialReveal.hidden': 'Betrag verborgen',
+  'confidentialReveal.reveal': 'Anzeigen',
+  'confidentialReveal.unreadable': '{count} nicht lesbar',
+  'confidentialReveal.title': 'Vertrauliche Beträge anzeigen',
+  'confidentialReveal.lead': 'Gero öffnet deine vertraulichen Notes mit deinem Viewing Key und zeigt ihre Summe. Die Beträge bleiben auf dieser Seite, bis du die Wallet sperrst, wechselst oder die Seite schließt.',
+  'confidentialReveal.submit': 'Anzeigen',
+  'confidentialReveal.cancel': 'Abbrechen',
+  'confidentialReveal.refused.unsupported-network': 'In diesem Netzwerk können vertrauliche Beträge nicht angezeigt werden.',
+  'confidentialReveal.refused.wallet-type': 'Dieser Wallet-Typ kann vertrauliche Notes nicht öffnen.',
+  'confidentialReveal.refused.locked': 'Die Wallet wurde gesperrt. Entsperre sie und versuche es erneut.',
+  'confidentialReveal.refused.wallet-changed': 'Die aktive Wallet hat gewechselt. Versuche es erneut.',
+  'confidentialReveal.refused.internal': 'Die Notes konnten nicht geöffnet werden. Versuche es erneut.',
   // ---- Positions explorer (action detail) ----
   // One key for one concept: this replaced 'assets.clearFilters' and
   // 'transactions.clearFilters', which said the same thing in three spellings.

@@ -25,6 +25,7 @@ import { Cip113RelaxedSign, cip113ReleaseAnswer, generationsFromGrants, type Cip
 import { createCip113Verifier } from '@/chrome/cip113VerifiedSummary';
 import { approvalStillValid } from '@/chrome/approvalRelease';
 import { runConfidentialViewingRequest, type ConfidentialViewingDeps, type ConfidentialViewingOp } from '@/chrome/confidentialViewingRequest';
+import { runRevealRequest, type RevealReply } from '@/chrome/cip113RevealRequest';
 import { addGrant as addConfidentialViewingGrant, hasGrant as hasConfidentialViewingGrant, listGrants as listConfidentialViewingGrants } from '@/stores/confidentialViewingGrants';
 import { authorizationStillHolds, sessionAuthorizesWallet } from '@/services/walletConnect/sessionBinding';
 import { embeddingSite } from '@/chrome/originBinding';
@@ -1792,6 +1793,24 @@ app.addToOptions(MessageTypes.CIP113_SIGN_HOLD, async (request, sendResponse) =>
     target: TARGET,
     sender: SENDER.extension,
   });
+});
+
+// The dashboard's Reveal: { password } from the wallet's own pages, answered with this wallet's confidential note
+// aggregates per unit, or a refusal (cip113RevealRequest.ts). The request carries the password: never log it.
+app.addToOptions(MessageTypes.CIP113_REVEAL_AMOUNTS, async (request, sendResponse) => {
+  let reply: RevealReply;
+  try {
+    await booted();
+    reply = await runRevealRequest(request.data, {
+      currentWallet: () => walletManager.getWallet() ?? null,
+      isLocked: () => Boolean(walletStore.isLocked),
+      programmableSupported: (chain, network) => networks.resolveProgrammableTokenSupport(chain, network),
+    });
+  } catch {
+    // Every path answers: the router's own try/catch does not see an async rejection, and the panel would spin.
+    reply = { kind: 'refused', reason: 'internal' };
+  }
+  sendResponse({ id: request.id, data: reply, target: TARGET, sender: SENDER.extension });
 });
 
 app.add(METHOD.signTx, async (request, sendResponse) => {

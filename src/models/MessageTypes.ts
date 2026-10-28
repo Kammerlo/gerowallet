@@ -192,6 +192,8 @@ export enum MessageTypes {
   // { password, approvalId, pendingId } and gets { holdId, verifiedSummary } or { blocked },
   // never witnesses; Sign then answers the dApp's signTx with { holdId }. Extension-page-only.
   CIP113_SIGN_HOLD = 'CIP113_SIGN_HOLD',
+  // The dashboard's Reveal: spending password in, per-unit confidential note aggregates out (cip113RevealRequest.ts).
+  CIP113_REVEAL_AMOUNTS = 'CIP113_REVEAL_AMOUNTS',
   // Submit API (Settings → Advanced): the per-wallet custom Cardano submit endpoint.
   // Extension-page-only (addToOptions, default-deny for content scripts); each acts on
   // the logged-in wallet and refuses a request naming another wallet id.

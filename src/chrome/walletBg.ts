@@ -51,7 +51,7 @@ import {
 } from '@/chrome/serialization';
 import { cip113HeldTxGuard, cip113RelaxationRefusal, type Cip113SignContext } from '@/chrome/cip113SignGate';
 import { lookupOwnSignedOutputs, ownSignedOutputsScope, withOwnSignedOutputs } from '@/chrome/ownSignedOutputs';
-import { ROLE_CONFIDENTIAL_VIEWING, viewingScalarFromKeyMaterial } from '@/chrome/confidentialViewing';
+import { ROLE_CONFIDENTIAL_VIEWING, viewingScalarFromKeyMaterial, withViewingScalarFor } from '@/chrome/confidentialViewing';
 import { Cip113HoldNotSigned, type HoldPathAuthorize, type HoldPathKeys } from '@/chrome/cip113RelaxedSign';
 import { readCachedUtxoRows, serializeUtxoRows, type CachedUtxoRow } from '@/chrome/utxoCache';
 import { SecretPurpose, decryptPrivateKey, encryptWithPassword, isLegacyNestedKey } from '@/shared/utils/crypto';
@@ -106,6 +106,7 @@ import {
   prepareMidnightPrivateSession,
 } from '@/chains/midnight/midnightPrivateSyncSession';
 import { resolveDappProvingTarget } from '@/chains/midnight/midnightProvingTarget';
+import { confidentialSummary, noteHoldings, tallyNotes, type NoteUnitTally } from '@/chrome/cip113RevealAmounts';
 import { balanceDappTransaction } from '@/chains/midnight/midnightDappBalancer';
 import { midnightKeystore, schnorrHex, validateMidnightSigningSegments } from '@/chains/midnight/midnightLedger';
 import {
@@ -551,9 +552,13 @@ export class WalletBg {
       }
     }
 
+    // Confidential notes: a count and an out-ref digest per note unit (public data, no key), so the dashboard can
+    // offer Reveal and tell a revealed figure from a stale one. noteHoldings() never throws.
+    const confidential = confidentialSummary(noteHoldings(this.programmableUtxos));
+
     // resolveAsset() handles CIP-68 labels 222/333, so metadata resolves for free.
     const tokens = Object.fromEntries(
-      Object.entries(assets).map(([key, asset]) => [key, { ...resolveAsset(asset), isProgrammable: true }])
+      Object.entries(assets).map(([key, asset]) => [key, { ...resolveAsset(asset), isProgrammable: true, ...confidential[key] }])
     );
 
     WalletStore.setProgrammableTokens(tokens, lockedLovelace.toString());
@@ -1490,6 +1495,16 @@ export class WalletBg {
     const rootKey = await this.decryptRootPrivateKey(password);
     password = null;
     return use(rootKey);
+  }
+
+  /**
+   * The dashboard's Reveal: open this wallet's notes with its own viewing key (account 0, generation 0) and return the
+   * per-unit aggregates only. The scalar is wiped by withViewingScalarFor; nothing is cached on the instance.
+   */
+  async revealConfidentialAmounts(password: string): Promise<Record<string, NoteUnitTally>> {
+    const holdings = noteHoldings(this.programmableUtxos);
+    return this.withConfidentialViewingRoot(password, (rootKey) =>
+      withViewingScalarFor(rootKey, 0, 0, (scalar) => tallyNotes(holdings, scalar)));
   }
 
   /** Set once this session's stored secrets are known to be fully `gpw2`, so later signs skip the check. */

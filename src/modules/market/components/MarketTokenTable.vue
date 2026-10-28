@@ -253,7 +253,19 @@
 
     <!-- Holdings columns (when showHoldingsColumns) -->
     <template v-slot:[`item.balance`]="{ item }">
-      <div class="d-flex align-center" style="gap: 4px;">
+      <!-- CIP-113 confidential notes: hidden until this page reveals the total (useConfidentialReveal). -->
+      <div v-if="item.confidentialHidden" class="d-flex align-center" style="gap: 4px; font-size: 12px; white-space: nowrap">
+        <v-icon v-if="!hideBalances" x-small class="grey--text">mdi-eye-off-outline</v-icon>
+        <span>{{ hideBalances ? '••••••' : $t('confidentialReveal.hidden', { count: item.confidentialNotes }) }}</span>
+        <a class="primary--text" style="cursor: pointer; font-weight: 500; margin-left: 2px" @click.stop="revealOpen = true">{{ $t('confidentialReveal.reveal') }}</a>
+      </div>
+      <div v-else-if="item.revealedDisplay" class="d-flex align-center" style="gap: 4px; font-size: 12px">
+        <span>{{ hideBalances ? '••••••' : item.revealedDisplay }}</span>
+        <span v-if="item.confidentialUnreadable && !hideBalances" class="grey--text">
+          · {{ $t('confidentialReveal.unreadable', { count: item.confidentialUnreadable }) }}
+        </span>
+      </div>
+      <div v-else class="d-flex align-center" style="gap: 4px;">
         <v-tooltip v-if="item.balance" top content-class="custom-tooltip">
           <template v-slot:activator="{ on, attrs }">
             <span v-bind="attrs" v-on="on" style="font-size: 12px">{{ hideBalances ? '••••••' : formatBalance(item.balance) }}</span>
@@ -414,6 +426,11 @@
       </v-tooltip>
     </template>
 
+    <!-- One Reveal dialog for the whole table (v-dialog renders detached, so the slot adds no row). -->
+    <template v-slot:top>
+      <ConfidentialRevealDialog v-if="revealOpen" v-model="revealOpen" />
+    </template>
+
     <template v-slot:[`header.totalPnl`]="{ header }">
       <v-tooltip top :open-delay="300" content-class="custom-tooltip">
         <template v-slot:activator="{ on, attrs }">
@@ -436,6 +453,7 @@ import { useCurrencyConverter } from '@/shared/composables/useCurrencyConverter'
 import { useTranslation } from '@/shared/composables/useTranslation';
 import type { MarketToken } from '@/modules/market/composables/useMarketData';
 import { walletStore } from '@/stores/walletStore';
+import ConfidentialRevealDialog from '@/sidepanel/components/ConfidentialRevealDialog.vue';
 import { useNativeCurrency } from '@/modules/market/composables/useNativeCurrency';
 import { Blockchain } from '@/models/types';
 import networks from '@/utils/networks';
@@ -483,6 +501,8 @@ const emit = defineEmits<{
 // hiding it on one wallet doesn't suppress it on another that also holds NIGHT.
 // localStorage isn't reactive, so re-read on mount and whenever the wallet changes.
 const dustLineDismissed = ref(false);
+// The Reveal dialog for CIP-113 confidential note rows (holdings only; see the balance cell).
+const revealOpen = ref(false);
 function refreshDustDismissed() {
   dustLineDismissed.value = isDustLineDismissed(walletStore.loggedWallet?.stakeAddress);
 }

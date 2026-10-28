@@ -1,13 +1,16 @@
 /**
  * Opens a confidential note (the Confidential Note Token's CIP-113 substandard) the way the
- * dApp seals it (v2, its plan `docs/plans/2026-10-19-verifiable-note-encryption.md`), and verifies
- * the opening against the note's commitment.
+ * dApp seals it (v2, its plan `docs/plans/2026-10-19-verifiable-note-encryption.md`; v3,
+ * `docs/plans/2026-10-24-multi-input-multi-output-send.md`), and verifies the opening against the note's commitment.
  *
- * A note's inline datum is `Constr 0 [C, Epk.y, Ct0 ‖ Ct1]`, exactly 64/32/64 bytes:
+ * A note's inline datum is `Constr 0 [C, Epk.y, ciphertext]`, C 64 and Epk.y 32 bytes:
  *  - C: the Pedersen commitment `v·G + r·H` on Jubjub, affine `u ‖ v` big-endian;
  *  - Epk.y: the y of the sender's one-time key `e·G`; or 1, the issue marker, on an issued note;
- *  - Ct0 = v + k0, Ct1 = r + k1 (mod p) with (k0, k1) = Poseidon(DS, S.y, Epk.y) and
- *    S.y = y(sk_view · Epk) (`confidentialNoteCipher.ts`); on an issued note, v ‖ 0 in the clear.
+ *  - v2 (64 bytes): Ct0 = v + k0, Ct1 = r + k1 (mod p) with (k0, k1) = Poseidon(DS, S.y, Epk.y) and
+ *    S.y = y(sk_view · Epk) (`confidentialNoteCipher.ts`); on an issued note, v ‖ 0 in the clear (always 64 bytes);
+ *  - v3 (8 or 40 bytes, tag "cnote-note-ct-v3"): Ct0 = v + (k0 mod 2^64) mod 2^64, the blinding derived as
+ *    r = k1 mod n, or carried as Ct1 = r + k1 (mod p) on a transfer's balancing note (Ct0 ‖ Ct1, 40 bytes).
+ * The width says which (`classifyNote`); `noteShape` checks the datum without its ciphertext, for viewing-key scoping.
  *
  * Every datum is read from the ORIGINAL transaction bytes (`extractInlineDatum`), never
  * from a decoded and re-encoded copy, so what is verified is what the chain holds. Parsing
@@ -17,7 +20,7 @@
  * `skView` (32 big-endian bytes).
  */
 import { jubjub } from '@noble/curves/misc';
-import { beToBigint, FIELD_P, ISSUE_MARKER_Y, keystream, sharedSecretY } from '@/chrome/confidentialNoteCipher';
+import { beToBigint, FIELD_P, ISSUE_MARKER_Y, keystream, keystreamV3, sharedSecretY } from '@/chrome/confidentialNoteCipher';
 
 // ── Original-CBOR reading ──────────────────────────────────────────────────
 
@@ -262,12 +265,18 @@ const H = JUBJUB.fromAffine({
 });
 const V_LIMIT = 1n << 64n;
 
-export interface ClassifiedNote {
+/** A note-shaped datum, ciphertext not looked at (what scoping needs; see noteShape). */
+export interface NoteShape {
   commitment: Uint8Array;
   /** Epk.y (32 bytes); 1 on an issued note. */
   ephemeralPublicKey: Uint8Array;
-  /** Ct0 ‖ Ct1 (64 bytes). */
+  /** Any length: noteShape does not interpret it. */
   ciphertext: Uint8Array;
+}
+
+export interface ClassifiedNote extends NoteShape {
+  /** v2: Ct0 ‖ Ct1, 64 bytes (also every issued note's v ‖ 0 marker). v3: Ct0, 8 bytes, or Ct0 ‖ Ct1, 40 bytes. */
+  format: 'v2' | 'v3';
 }
 
 const be = beToBigint;
@@ -285,12 +294,12 @@ function validJubjubPoint(c: Uint8Array): boolean {
 }
 
 /**
- * Whether a datum is a confidential note: `Constr 0` (tag 121) of exactly three byte strings
- * (definite or chunked), C a 64-byte valid Jubjub point, Epk.y 32 bytes, the ciphertext exactly
- * 64 bytes, every 32-byte value below p (the widths and range the validator enforces). Nothing may
- * follow. Null otherwise.
+ * Whether a datum has the shape of a confidential note, whatever its ciphertext: `Constr 0` (tag 121) of exactly three
+ * byte strings (definite or chunked), C a 64-byte valid Jubjub point, Epk.y 32 bytes below p. Nothing may follow. Null
+ * otherwise. This is all the viewing-key scoping needs (its contract ends at S.y), so a new note format needs no
+ * change there.
  */
-export function classifyNote(datum: Uint8Array): ClassifiedNote | null {
+export function noteShape(datum: Uint8Array): NoteShape | null {
   try {
     const r = new CborReader(datum);
     const tag = r.head();
@@ -303,13 +312,34 @@ export function classifyNote(datum: Uint8Array): ClassifiedNote | null {
     }
     if (parts.length !== 3 || !r.done()) return null;
     const [commitment, ephemeralPublicKey, ciphertext] = parts;
-    if (commitment.length !== 64 || ephemeralPublicKey.length !== 32 || ciphertext.length !== 64) return null;
+    if (commitment.length !== 64 || ephemeralPublicKey.length !== 32) return null;
     if (!validJubjubPoint(commitment)) return null;
-    if (be(ephemeralPublicKey) >= FIELD_P || be(ciphertext.subarray(0, 32)) >= FIELD_P || be(ciphertext.subarray(32)) >= FIELD_P) return null;
+    if (be(ephemeralPublicKey) >= FIELD_P) return null;
     return { commitment, ephemeralPublicKey, ciphertext };
   } catch {
     return null;
   }
+}
+
+/**
+ * Whether a datum is a confidential note Gero can open: a {@link noteShape} whose ciphertext has a width the validator
+ * enforces — 64 bytes (v2, both halves below p; every issued note's marker), or, for a transfer note, 8 bytes (v3) or
+ * 40 bytes with Ct1 below p (v3, a transfer's balancing note). An issue marker (Epk.y = 1) is a note only at 64 bytes.
+ * Null otherwise.
+ */
+export function classifyNote(datum: Uint8Array): ClassifiedNote | null {
+  const shape = noteShape(datum);
+  if (!shape) return null;
+  const ct = shape.ciphertext;
+  const issued = be(shape.ephemeralPublicKey) === ISSUE_MARKER_Y;
+  if (ct.length === 64) {
+    if (be(ct.subarray(0, 32)) >= FIELD_P || be(ct.subarray(32)) >= FIELD_P) return null;
+    return { ...shape, format: 'v2' };
+  }
+  if (issued) return null;
+  if (ct.length === 8) return { ...shape, format: 'v3' };
+  if (ct.length === 40 && be(ct.subarray(8)) < FIELD_P) return { ...shape, format: 'v3' };
+  return null;
 }
 
 /** Whether a classified note is an issued note (plaintext marker, Epk.y = 1). */
@@ -369,6 +399,7 @@ function checked(note: ClassifiedNote, v: bigint, r: bigint): Exclude<NoteOpenin
  */
 export function openNote(note: ClassifiedNote, skView: Uint8Array): Exclude<NoteOpening, { kind: 'not-note' }> {
   try {
+    if (note.format === 'v3') return openV3(note, skView);
     const ct0 = be(note.ciphertext.subarray(0, 32));
     const ct1 = be(note.ciphertext.subarray(32, 64));
     if (isIssuedNote(note)) {
@@ -385,6 +416,23 @@ export function openNote(note: ClassifiedNote, skView: Uint8Array): Exclude<Note
     // Keep the three-way contract: nothing here may escape as an exception.
     return { kind: 'unreadable', reason: 'bad-ephemeral-key' };
   }
+}
+
+const M64 = (1n << 64n) - 1n;
+
+/**
+ * v3: v = (Ct0 − (k0 mod 2^64)) mod 2^64; r = k1 mod n on an 8-byte note, r = Ct1 − k1 mod p on a 40-byte one (never
+ * reduced mod n: a wrong key gives r ≥ n most of the time, which `checked` refuses). The same rule as the dApp's
+ * `noteCipher.ts#openV3` and the circuit's reference `zk/scripts/transfer_v3_input.mjs#openV3`.
+ */
+function openV3(note: ClassifiedNote, skView: Uint8Array): Exclude<NoteOpening, { kind: 'not-note' }> {
+  const epkY = be(note.ephemeralPublicKey);
+  const sY = sharedSecretY(be(skView), epkY);
+  if (sY === null) return { kind: 'unreadable', reason: 'bad-ephemeral-key' };
+  const [k0, k1] = keystreamV3(sY, epkY);
+  const v = (be(note.ciphertext.subarray(0, 8)) - (k0 & M64)) & M64;
+  const r = note.ciphertext.length === 40 ? (((be(note.ciphertext.subarray(8)) - k1) % FIELD_P) + FIELD_P) % FIELD_P : k1 % NOTE_GROUP_ORDER;
+  return checked(note, v, r);
 }
 
 /** Classify a datum, then open it: `not-note` when it is not a confidential note at all. */
