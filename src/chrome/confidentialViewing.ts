@@ -1,18 +1,16 @@
 /**
- * Confidential viewing key: CIP-1852 role 6, Jubjub key exchange, background only (v2).
+ * Wallet encryption keys: CIP-1852 role 6, background only — the "Web-Wallet Bridge - Encryption Keys" CIP (PR
+ * cardano-foundation/CIPs#1309), exposed as the experimental CIP-30 extension `api.experimental.encryptionKeys` until the
+ * CIP has a number. This wallet implements one purpose, `viewing`, with the `jubjub` profile.
  *
- * Experimental CIP-30 extension `api.experimental.confidentialViewing` (no CIP number yet).
- * A dApp holding confidential CIP-113 notes asks the wallet for `S.y = y(sk_view · Epk)` per note
- * ephemeral key `Epk.y` and opens the note itself (Poseidon keystream, `confidentialNoteCipher.ts`);
- * the wallet never returns `sk_view`, and there is deliberately no export call. The contract is the
- * dApp repo's CIP-30 amendment document (cip-113-private-rwa-tokens `docs/cip30-extension.md`) and
- * its plan `docs/plans/2026-10-19-verifiable-note-encryption.md`.
- *
- * Derivation: `m / 1852' / 1815' / account' / 6 / generation'` (hardened generation; the dApp uses
- * generation 0 only), then `sk_view = HKDF-SHA256(ikm = 64-byte extended key, salt = none,
- * info = VIEWING_KEY_DST, 64 bytes) mod n` (n the Jubjub subgroup order), never 0, and the public key
- * is `PK.y = y(sk_view · G)`. The scalar travels as 32 big-endian bytes. Byte-identical to the dApp's
- * `frontend/src/lib/cip1852.ts`; `confidentialViewing.spec.ts` pins its vectors.
+ * Role 6 holds key material; a purpose's key is derived from it by purpose, algorithm and the wallet's own networkId
+ * (CIP Key Derivation): `sk = HKDF-SHA256(ikm = 64-byte extended key at m/1852'/1815'/account'/6/generation',
+ * salt = none, info = "cip????/" ‖ purpose ‖ "/" ‖ algorithm ‖ "/net" ‖ networkId ‖ "/v1", 64 bytes)` read big-endian
+ * mod n (never 0); public key PK.y = y(sk·G); ecdh y(sk·P). `cip????` is the CIP's placeholder: once the CIP has a
+ * number, the tag and every key change. The wallet never returns a secret, and there is deliberately no export call.
+ * Confidential CIP-113 notes: a dApp asks for `S.y = y(sk · Epk)` per note and opens the note itself
+ * (`confidentialNoteCipher.ts`). Byte-identical to the dApp's `frontend/src/lib/encryptionKeys.ts`; the shared vectors
+ * (`encryptionKeys.vectors.json`) pin both.
  *
  * Key hygiene: everything here takes the root key, derives, uses and wipes in one
  * synchronous call. Nothing is cached, nothing is persisted, nothing is logged. The
@@ -36,23 +34,64 @@ const HARDENED = 0x80000000;
 const PURPOSE_1852 = 1852;
 const COIN_TYPE_1815 = 1815;
 
-/** CIP-1233's proposed CIP-1852 role for the confidential viewing key. */
+/** The CIP-1852 role of encryption key material (CIP Key Derivation). */
 export const ROLE_CONFIDENTIAL_VIEWING = 6;
 
-/** Domain-separation tag of the scalar mapping, used as HKDF `info`. Versioned. */
-export const VIEWING_KEY_DST = 'cip1233-poc/viewing-key/jubjub-v1';
+/** The algorithm profiles this wallet implements (CIP Algorithm Profiles). */
+export type Algorithm = 'jubjub';
+export const ALGORITHMS: readonly Algorithm[] = ['jubjub'];
 
-export const VIEWING_KEY_ALGORITHM = 'jubjub';
+/** The purpose of confidential CIP-113 notes. */
+export const VIEWING_PURPOSE = 'viewing';
 
-/** Upper bound on one batch, so a page cannot pin the worker on one request. */
+/** The network magics encryption keys are derived for and answered on: Preprod and Preview. Mainnet, and anything
+ * unknown (a network with no magic resolves to 0), is refused everywhere. */
+export const ALLOWED_NETWORK_MAGICS: ReadonlySet<number> = new Set([1, 2]);
+
+/** The CIP-30 networkId keys are derived for, once the network is one of {@link ALLOWED_NETWORK_MAGICS}: every allowed
+ * network is a test network, so 0. Throws for anything else, so nothing derives a key there. */
+export function encryptionNetworkIdFor(networkMagic: number | null): 0 {
+  if (networkMagic === null || !ALLOWED_NETWORK_MAGICS.has(networkMagic)) {
+    throw new Error('CIP-113: encryption keys are not available on this network');
+  }
+  return 0;
+}
+
+/** Upper bound on one batch, so a page cannot pin the worker on one request (the CIP's floor for a cap). */
 export const MAX_ECDH_BATCH = 512;
 
-export interface ViewingKeyInfo {
+/** The purposes this wallet answers: the algorithms each allows, its consent wording, and whether its `ref` scopes
+ * requests to this wallet's own notes. Any other purpose is not available (Refused). */
+export const KNOWN_PURPOSES: Readonly<Record<string, { algorithms: readonly Algorithm[]; name: string; scoped: boolean }>> = {
+  [VIEWING_PURPOSE]: { algorithms: ['jubjub'], name: 'confidential token amounts (CIP-113 notes)', scoped: true },
+};
+
+const NAME = /^[a-z0-9-]+$/;
+
+/** A purpose, algorithm, generation and the wallet's networkId: what one key is derived for. */
+export interface KeyScope {
+  purpose: string;
+  algorithm: Algorithm;
+  generation: number;
+  networkId: number;
+}
+
+/** The CIP's `PublicKeyInfo`. */
+export interface EncryptionKeyInfo {
+  purpose: string;
+  algorithm: Algorithm;
   publicKeyHex: string;
-  algorithm: string;
   accountIndex: number;
   generation: number;
   path: string;
+}
+
+/** The CIP's derivation tag; refuses a purpose outside [a-z0-9-]+, another algorithm and a networkId other than 0 or 1. */
+export function encryptionKeyInfoString(purpose: string, algorithm: Algorithm, networkId: number): string {
+  if (!ALGORITHMS.includes(algorithm)) throw new ConfidentialViewingError('Refused', 'profile not available');
+  if (!NAME.test(purpose)) throw invalid('purpose must match [a-z0-9-]+');
+  if (networkId !== 0 && networkId !== 1) throw new Error('bad networkId');
+  return `cip????/${purpose}/${algorithm}/net${networkId}/v1`;
 }
 
 /**
@@ -68,7 +107,7 @@ export class ConfidentialViewingError extends Error {
 
 const invalid = (message: string) => new ConfidentialViewingError('InvalidRequest', message);
 
-/** An account or generation index: absent means 0, otherwise an integer in [0, 2^31). */
+/** An account index or generation: absent means 0, otherwise an integer in [0, 2^31). */
 export function parseIndex(value: unknown, name: string): number {
   if (value === undefined || value === null) return 0;
   if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value >= HARDENED) {
@@ -94,14 +133,14 @@ function bytesToHex(bytes: Uint8Array): string {
 }
 
 /**
- * An ephemeral key Epk.y in its one valid encoding: 64 hex characters, big-endian, below p. Anything
- * else is malformed; a value that is not the y of a prime-order-subgroup point (the identity — the
- * issue marker —, a small-order or mixed-order point, or no curve point at all) is refused too
- * (`isUsableKeyY`). Returns the 32 bytes.
+ * An ephemeral key Epk.y in its one valid encoding: 64 lowercase hex characters (the CIP's HexString), big-endian,
+ * below p. Anything else is malformed; a value that is not the y of a prime-order-subgroup point (the identity — the
+ * issue marker —, a small-order or mixed-order point, or no curve point at all) is refused too (`isUsableKeyY`).
+ * Returns the 32 bytes.
  */
 export function parseEphemeralPublicKey(value: unknown): Uint8Array {
-  if (typeof value !== 'string' || !/^[0-9a-fA-F]{64}$/.test(value)) {
-    throw invalid('ephemeral public key must be 32 bytes of hex');
+  if (typeof value !== 'string' || !/^[0-9a-f]{64}$/.test(value)) {
+    throw invalid('ephemeral public key must be 32 bytes of lowercase hex');
   }
   const bytes = hexToBytes(value);
   if (beToBigint(bytes) >= FIELD_P) throw invalid('ephemeral public key is not canonically encoded');
@@ -130,7 +169,7 @@ export const SMALL_ORDER_POINTS: ReadonlySet<string> = new Set([
 /**
  * Validates a whole batch before any key is touched, so a bad entry costs no derivation
  * and, at the request boundary, no password prompt either: a small-order point is
- * rejected here, by value, before the side panel opens. `viewingKeyEcdhBatch` still checks
+ * rejected here, by value, before the side panel opens. `encryptionKeyEcdh` still checks
  * the shared secret itself, for any caller that skips this parser.
  */
 export function parseEphemeralPublicKeys(value: unknown): Uint8Array[] {
@@ -149,91 +188,93 @@ export function parseEphemeralPublicKeys(value: unknown): Uint8Array[] {
 }
 
 /**
- * The scalar-mapping half on its own: 64-byte extended key material → the Jubjub viewing scalar
- * `HKDF-SHA256(material, info = VIEWING_KEY_DST, 64 bytes) mod n`, as 32 big-endian bytes. The
- * 64-byte HKDF output it reduces is wiped here; the caller wipes the result.
+ * The key-material half on its own: 64-byte extended key material → the scope's scalar, 32 bytes big-endian. The
+ * 64-byte HKDF output is wiped here; the caller wipes the result.
  */
-export function viewingScalarFromKeyMaterial(keyMaterial: Uint8Array): Uint8Array {
-  const okm = hkdf(sha256, keyMaterial, undefined, new TextEncoder().encode(VIEWING_KEY_DST), 64);
+export function encryptionScalarFromKeyMaterial(keyMaterial: Uint8Array, purpose: string, algorithm: Algorithm, networkId: number): Uint8Array {
+  const okm = hkdf(sha256, keyMaterial, undefined, new TextEncoder().encode(encryptionKeyInfoString(purpose, algorithm, networkId)), 64);
   try {
     const sk = beToBigint(okm) % SUBGROUP_N;
-    if (sk === 0n) throw new Error('viewing key derivation produced 0');
+    if (sk === 0n) throw new Error('encryption key derivation produced 0');
     return bigintToBe32(sk);
   } finally {
     okm.fill(0);
   }
 }
 
-/**
- * Root key → viewing scalar (32 bytes, big-endian) at the role-6 path, handed to `use` and zeroed afterwards,
- * whether `use` returns or throws. The caller must not keep a reference to the scalar.
- */
-function withViewingScalar<T>(
-  rootKey: Bip32PrivateKey,
-  accountIndex: number,
-  generation: number,
-  use: (scalar: Uint8Array) => T,
-): T {
+/** The CIP-113 notes' viewing scalar (viewing, jubjub) for a networkId, 32 bytes big-endian; the caller wipes it. */
+export function viewingScalarFromKeyMaterial(keyMaterial: Uint8Array, networkId: number): Uint8Array {
+  return encryptionScalarFromKeyMaterial(keyMaterial, VIEWING_PURPOSE, 'jubjub', networkId);
+}
+
+/** Role-6 key material at `account'/6/generation'`, handed to `use` and zeroed afterwards. */
+function withKeyMaterial<T>(rootKey: Bip32PrivateKey, accountIndex: number, generation: number, use: (keyMaterial: Uint8Array) => T): T {
   const accountKey = rootKey.derive([HARDENED + PURPOSE_1852, HARDENED + COIN_TYPE_1815, HARDENED + accountIndex]);
-  const viewingKey = accountKey.derive([ROLE_CONFIDENTIAL_VIEWING, HARDENED + generation]);
-  const keyMaterial = new Uint8Array(viewingKey.toRawKey().bytes());
-  let scalar: Uint8Array | undefined;
+  const key = accountKey.derive([ROLE_CONFIDENTIAL_VIEWING, HARDENED + generation]);
+  const keyMaterial = new Uint8Array(key.toRawKey().bytes());
   try {
-    scalar = viewingScalarFromKeyMaterial(keyMaterial);
-    return use(scalar);
+    return use(keyMaterial);
   } finally {
     keyMaterial.fill(0);
-    scalar?.fill(0);
   }
 }
 
+/** Root key → the scope's scalar, handed to `use` and zeroed afterwards, whether `use` returns or throws. */
+function withSecret<T>(rootKey: Bip32PrivateKey, accountIndex: number, scope: KeyScope, use: (secret: Uint8Array) => T): T {
+  return withKeyMaterial(rootKey, accountIndex, scope.generation, (keyMaterial) => {
+    let secret: Uint8Array | undefined;
+    try {
+      secret = encryptionScalarFromKeyMaterial(keyMaterial, scope.purpose, scope.algorithm, scope.networkId);
+      return use(secret);
+    } finally {
+      secret?.fill(0);
+    }
+  });
+}
+
 /**
- * The viewing scalar for the wallet's own use (the dashboard's Reveal, `WalletBg.revealConfidentialAmounts`): the same
- * derivation and the same wipe as every dApp-facing call. `use` must be synchronous and must not keep the scalar.
+ * The CIP-113 notes' viewing scalar for the wallet's own use (the dashboard's Reveal, `WalletBg.revealConfidentialAmounts`):
+ * the same derivation and the same wipe as every dApp-facing call. `use` must be synchronous and must not keep the scalar.
  */
 export function withViewingScalarFor<T>(
   rootKey: Bip32PrivateKey,
   accountIndex: number,
   generation: number,
+  networkId: number,
   use: (scalar: Uint8Array) => T,
 ): T {
-  return withViewingScalar(rootKey, accountIndex, generation, use);
+  return withSecret(rootKey, accountIndex, { purpose: VIEWING_PURPOSE, algorithm: 'jubjub', generation, networkId }, use);
 }
 
-export function viewingKeyInfo(rootKey: Bip32PrivateKey, accountIndex: number, generation: number): ViewingKeyInfo {
-  const publicKey = withViewingScalar(rootKey, accountIndex, generation, (scalar) => bigintToBe32(publicKeyY(beToBigint(scalar))));
+export function encryptionKeyInfo(rootKey: Bip32PrivateKey, accountIndex: number, scope: KeyScope): EncryptionKeyInfo {
+  const publicKeyHex = withSecret(rootKey, accountIndex, scope, (secret) => bytesToHex(bigintToBe32(publicKeyY(beToBigint(secret)))));
   return {
-    publicKeyHex: bytesToHex(publicKey),
-    algorithm: VIEWING_KEY_ALGORITHM,
+    purpose: scope.purpose,
+    algorithm: scope.algorithm,
+    publicKeyHex,
     accountIndex,
-    generation,
-    path: viewingKeyPath(accountIndex, generation),
+    generation: scope.generation,
+    path: viewingKeyPath(accountIndex, scope.generation),
   };
 }
 
 /**
- * `S.y_i = y(sk_view · Epk_i)` for every `Epk_i` (32-byte big-endian y each), all or nothing. An
- * unusable `Epk` (the identity, a small-order or mixed-order point, no curve point) fails the whole
- * batch and no secret is released.
+ * The raw shared value `y(sk·P)` for every peer key, all or nothing: an unusable peer (a point outside the prime-order
+ * subgroup) fails the whole batch and no value is released.
  */
-export function viewingKeyEcdhBatch(
-  rootKey: Bip32PrivateKey,
-  accountIndex: number,
-  generation: number,
-  ephemeralPublicKeys: Uint8Array[],
-): string[] {
-  return withViewingScalar(rootKey, accountIndex, generation, (scalar) => {
-    const sk = beToBigint(scalar);
-    const secrets: Uint8Array[] = [];
+export function encryptionKeyEcdh(rootKey: Bip32PrivateKey, accountIndex: number, scope: KeyScope, peers: Uint8Array[]): string[] {
+  return withSecret(rootKey, accountIndex, scope, (secret) => {
+    const outputs: Uint8Array[] = [];
     try {
-      for (const point of ephemeralPublicKeys) {
+      const sk = beToBigint(secret);
+      for (const point of peers) {
         const sY = sharedSecretY(sk, beToBigint(point));
-        if (sY === null) throw invalid('ephemeral public key is not a point of the prime-order subgroup');
-        secrets.push(bigintToBe32(sY));
+        if (sY === null) throw invalid('peer key is not a point of the prime-order subgroup');
+        outputs.push(bigintToBe32(sY));
       }
-      return secrets.map(bytesToHex);
+      return outputs.map(bytesToHex);
     } finally {
-      for (const s of secrets) s.fill(0);
+      for (const o of outputs) o.fill(0);
     }
   });
 }

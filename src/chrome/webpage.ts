@@ -53,43 +53,51 @@ export const signTx = async (tx: string, partialSign: boolean = false): Promise<
   return result['data'];
 };
 
-// Experimental confidential-viewing extension. The page only ever receives the viewing
-// PUBLIC key and per-note shared secrets; the viewing private key stays in the background.
-export interface ViewingKeyInfo {
-  publicKeyHex: string;
+// Experimental encryption-keys extension (the Web-Wallet Bridge - Encryption Keys CIP). The page only ever receives
+// public keys and shared values; every secret stays in the background. Arguments are passed through as given: the
+// background validates them. The key is always derived for the wallet's own network.
+export interface KeySelector {
+  purpose: string;
   algorithm: string;
+  accountIndex?: number;
+  generation?: number;
+}
+
+export interface PublicKeyInfo {
+  purpose: string;
+  algorithm: string;
+  publicKeyHex: string;
   accountIndex: number;
   generation: number;
   path: string;
 }
 
-export const confidentialViewingGetViewingKey = async (accountIndex?: number, generation?: number): Promise<ViewingKeyInfo> => {
+export interface EcdhRequest {
+  ephemeralPublicKeyHex: string;
+  /** Purpose-defined: `viewing` takes `"<txId>#<index>"` of the output carrying the note. */
+  ref: string;
+}
+
+export const encryptionKeysGetPublicKey = async (key: KeySelector): Promise<PublicKeyInfo> => {
   const result = (await Messaging.sendToContent({
-    method: METHOD.confidentialViewingGetViewingKey,
-    data: { accountIndex, generation },
-  })) as ContentReply<ViewingKeyInfo>;
+    method: METHOD.encryptionKeysGetPublicKey,
+    data: { key },
+  })) as ContentReply<PublicKeyInfo>;
   return result.data;
 };
 
-/**
- * One note to open (v2, ref-scoped): its ephemeral public key and where it was created.
- * Gero answers only for notes it resolves as this wallet's own, with exactly this E.
- */
-export interface ConfidentialNoteRef {
-  ephemeralPublicKeyHex: string;
-  outRef: string;
-}
-
-export const confidentialViewingEcdhBatch = async (
-  notes: ConfidentialNoteRef[],
-  accountIndex?: number,
-  generation?: number,
-): Promise<string[]> => {
-  // Passed through as given: the background validates the shape, and answers the v1 form
-  // (bare key strings) with InvalidRequest "refs-required".
+export const encryptionKeysEcdh = async (request: EcdhRequest, key: KeySelector): Promise<string> => {
   const result = (await Messaging.sendToContent({
-    method: METHOD.confidentialViewingEcdhBatch,
-    data: { notes, accountIndex, generation },
+    method: METHOD.encryptionKeysEcdh,
+    data: { request, key },
+  })) as ContentReply<string>;
+  return result.data;
+};
+
+export const encryptionKeysEcdhBatch = async (requests: EcdhRequest[], key: KeySelector): Promise<string[]> => {
+  const result = (await Messaging.sendToContent({
+    method: METHOD.encryptionKeysEcdhBatch,
+    data: { requests, key },
   })) as ContentReply<string[]>;
   return result.data;
 };

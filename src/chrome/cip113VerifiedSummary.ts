@@ -32,7 +32,7 @@ import { Cardano, Serialization } from '@cardano-sdk/core';
 import { HexBlob } from '@cardano-sdk/util';
 import { blake2bHex } from 'blakejs';
 import { addressCredentials, type Cip113SignContext, type Cip113SignEvidence, type ProducingTxBytes } from '@/chrome/cip113SignGate';
-import { classifyNote, extractInlineDatum, openNote, type ClassifiedNote } from '@/chrome/cip113NoteOpening';
+import { classifyNote, extractInlineDatum, noteShape, openNote, type ClassifiedNote } from '@/chrome/cip113NoteOpening';
 import type { SkView, Verifier, VerifierResult } from '@/chrome/cip113RelaxedSign';
 
 export const CIP113_BLOCK_REASONS = [
@@ -225,7 +225,9 @@ interface Tally {
 /**
  * One own holding into the tally. A datum cardano-sdk sees but the original-CBOR extractor
  * cannot read refuses/blocks (`unreadable`); so does a note-shaped datum that no key opens,
- * whatever its token shape. A note then counts only with exactly one unit of exactly one
+ * whatever its token shape and policy, and one Gero cannot classify (an unknown format, or a
+ * ciphertext it does not open): that is unreadable, never "not a note" (notes CIP §2, rules 5,
+ * 8 and 11). A note then counts only with exactly one unit of exactly one
  * asset. Anything else of a policy (two units, two assets, a datum that is not a note, none
  * at all) leaves that policy without a figure, except on the change side for a policy the
  * user spent a note of (`guarded`): that must be a countable note, or it blocks (B1).
@@ -244,6 +246,7 @@ function account(
   const policies = [...new Set(assets.map(([assetId]) => policyOf(String(assetId))))];
   if (holding.hasDatum && !holding.datum) throw new Blocked(unreadable);
   const note = holding.datum ? classifyNote(holding.datum) : null;
+  if (!note && holding.datum && noteShape(holding.datum)) throw new Blocked(unreadable);
   let value: bigint | null = null;
   if (note) {
     value = openWithAny(note, keys);

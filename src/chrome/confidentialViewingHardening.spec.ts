@@ -1,6 +1,6 @@
 // src/chrome/confidentialViewingHardening.spec.ts
 //
-// Follow-ups to the confidential-viewing extension, from its review:
+// Follow-ups to the viewing extension, from its review:
 //  - small-order ephemeral keys are rejected by value at the request boundary, so a hostile
 //    note costs the user no password prompt (the shared-secret check stays as a backstop);
 //  - a revoke that races a grant being added is not undone;
@@ -15,13 +15,23 @@ import { curvePointFromY, ephemeralForTest } from './testing/cip113NoteFixtures'
 import { runConfidentialViewingRequest, type ConfidentialViewingDeps } from './confidentialViewingRequest';
 import {
   addGrant,
-  hasGrant,
+  getGrant,
+  GRANT_OUTPUT_LIMIT,
   revokeGrant,
   revokeGrantsForOrigin,
   type ConfidentialViewingGrant,
   type GrantStorage,
 } from '@/stores/confidentialViewingGrants';
 import { consentOriginLabel } from '@/shared/utils/consentOrigin';
+
+/** The CIP's KeySelector for the notes' key, and the grant scope fields it maps to (purpose, account, generation). */
+const KEY_REQUEST = { purpose: 'viewing', algorithm: 'jubjub' };
+const GRANT_FIELDS = { purpose: 'viewing', accountIndex: 0, generation: 0 };
+/** Whether the scope has a usable grant: present and not lapsed. */
+const hasGrant = async (scope: Parameters<typeof getGrant>[0], storage: GrantStorage) => {
+  const g = await getGrant(scope, storage);
+  return !!g && g.outputs <= GRANT_OUTPUT_LIMIT;
+};
 
 const y32 = (y: bigint) => Buffer.from(bigintToBe32(y)).toString('hex');
 /** A real ephemeral key: the y of e·G. */
@@ -79,14 +89,18 @@ describe('small-order ephemeral keys', () => {
         isWhitelisted: () => true,
         isLocked: () => false,
         activeWallet: () => ({ id: '7', chain: 'Cardano', type: 'Normal', encryptionMethod: 'password', network: 'Preview' }),
-        hasGrant: async () => true,
+        networkMagic: () => 2,
+        getGrant: async () => ({ walletId: '7', origin: 'https://cnote.example', ...GRANT_FIELDS, grantedAt: 1, outputs: 0 }),
         addGrant: async () => undefined,
+        recordOutputs: async () => undefined,
+        cachedKey: async () => null,
+        cacheKey: async () => undefined,
         prompt,
         withRootKey: withRootKey as unknown as ConfidentialViewingDeps['withRootKey'],
         ...refDeps,
       };
-      const notes = [good, point].map((ephemeralPublicKeyHex) => ({ ephemeralPublicKeyHex, outRef: REF }));
-      const reply = await runConfidentialViewingRequest('ecdhBatch', 'https://cnote.example', { notes }, undefined, deps);
+      const requests = [good, point].map((ephemeralPublicKeyHex) => ({ ephemeralPublicKeyHex, ref: REF }));
+      const reply = await runConfidentialViewingRequest('ecdhBatch', 'https://cnote.example', { requests, key: KEY_REQUEST }, undefined, deps);
       expect(reply).toEqual({ error: APIError.InvalidRequest });
       expect(prompt).not.toHaveBeenCalled();
       expect(withRootKey).not.toHaveBeenCalled();
@@ -101,11 +115,15 @@ describe('consent re-checked after the key is derived', () => {
       isWhitelisted: () => state.whitelisted,
       isLocked: () => state.locked,
       activeWallet: () => ({ id: state.walletId, chain: 'Cardano', type: 'Normal', encryptionMethod: 'password', network: 'Preview' }),
-      hasGrant: async () => false,
+      networkMagic: () => 2,
+      getGrant: async () => null,
       addGrant,
+      recordOutputs: async () => undefined,
+      cachedKey: async () => null,
+      cacheKey: async () => undefined,
       prompt: async () => ({ password: 'pw' }),
       // Stands in for the decryption window: the world changes, then a result comes back.
-      withRootKey: (async () => { during(); return { publicKeyHex: 'aa' }; }) as unknown as ConfidentialViewingDeps['withRootKey'],
+      withRootKey: (async () => { during(); return { publicKey: 'aa' }; }) as unknown as ConfidentialViewingDeps['withRootKey'],
       ...refDeps,
     };
     return { d, addGrant };
@@ -114,25 +132,25 @@ describe('consent re-checked after the key is derived', () => {
   it('a site disconnected while the key was derived gets Refused, no result and no grant', async () => {
     const state = { whitelisted: true, locked: false, walletId: '7' };
     const { d, addGrant } = deps(state, () => { state.whitelisted = false; });
-    expect(await runConfidentialViewingRequest('getViewingKey', 'https://cnote.example', {}, undefined, d)).toEqual({ error: APIError.Refused });
+    expect(await runConfidentialViewingRequest('getPublicKey', 'https://cnote.example', { key: KEY_REQUEST }, undefined, d)).toEqual({ error: APIError.Refused });
     expect(addGrant).not.toHaveBeenCalled();
   });
 
   it('a wallet locked or switched meanwhile is refused the same way', async () => {
     const locked = { whitelisted: true, locked: false, walletId: '7' };
     const a = deps(locked, () => { locked.locked = true; });
-    expect(await runConfidentialViewingRequest('getViewingKey', 'https://cnote.example', {}, undefined, a.d)).toEqual({ error: APIError.Refused });
+    expect(await runConfidentialViewingRequest('getPublicKey', 'https://cnote.example', { key: KEY_REQUEST }, undefined, a.d)).toEqual({ error: APIError.Refused });
     expect(a.addGrant).not.toHaveBeenCalled();
     const switched = { whitelisted: true, locked: false, walletId: '7' };
     const b = deps(switched, () => { switched.walletId = '8'; });
-    expect(await runConfidentialViewingRequest('getViewingKey', 'https://cnote.example', {}, undefined, b.d)).toEqual({ error: APIError.AccountChange });
+    expect(await runConfidentialViewingRequest('getPublicKey', 'https://cnote.example', { key: KEY_REQUEST }, undefined, b.d)).toEqual({ error: APIError.AccountChange });
     expect(b.addGrant).not.toHaveBeenCalled();
   });
 
   it('otherwise the result is released and the consent recorded', async () => {
     const state = { whitelisted: true, locked: false, walletId: '7' };
     const { d, addGrant } = deps(state, () => undefined);
-    expect(await runConfidentialViewingRequest('getViewingKey', 'https://cnote.example', {}, undefined, d)).toEqual({ data: { publicKeyHex: 'aa' } });
+    expect(await runConfidentialViewingRequest('getPublicKey', 'https://cnote.example', { key: KEY_REQUEST }, undefined, d)).toEqual({ data: { publicKey: 'aa' } });
     expect(addGrant).toHaveBeenCalledTimes(1);
   });
 });
@@ -151,12 +169,12 @@ describe('grant store under concurrent writers', () => {
     };
     return s;
   }
-  const A = { walletId: '7', origin: 'https://a.example', accountIndex: 0, generation: 0 };
+  const A = { walletId: '7', origin: 'https://a.example', ...GRANT_FIELDS };
   const B = { ...A, origin: 'https://b.example' };
   const C = { ...A, origin: 'https://c.example' };
 
   it('a revoke issued while an add is in flight is not undone by the add', async () => {
-    const storage = slowStorage([{ ...A, grantedAt: 1 }, { ...B, grantedAt: 1 }], 20);
+    const storage = slowStorage([{ ...A, grantedAt: 1, outputs: 0 }, { ...B, grantedAt: 1, outputs: 0 }], 20);
     await Promise.all([addGrant(C, storage), revokeGrant(B, storage)]);
     expect(await hasGrant(B, storage)).toBe(false);
     expect(await hasGrant(C, storage)).toBe(true);
@@ -164,7 +182,7 @@ describe('grant store under concurrent writers', () => {
   });
 
   it('a disconnect issued while an add is in flight is not undone either', async () => {
-    const storage = slowStorage([{ ...B, grantedAt: 1 }], 20);
+    const storage = slowStorage([{ ...B, grantedAt: 1, outputs: 0 }], 20);
     await Promise.all([addGrant(C, storage), revokeGrantsForOrigin('7', (o) => o === B.origin, storage)]);
     expect(await hasGrant(B, storage)).toBe(false);
     expect(await hasGrant(C, storage)).toBe(true);

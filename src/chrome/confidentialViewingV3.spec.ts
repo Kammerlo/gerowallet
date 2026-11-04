@@ -16,7 +16,7 @@ import { Network } from '@/models/types';
 import { commitmentBytes } from './cip113NoteOpening';
 import { bigintToBe32, FIELD_P, publicKeyY } from './confidentialNoteCipher';
 import { ephemeralForTest, noteDatumBytes } from './testing/cip113NoteFixtures';
-import { viewingKeyEcdhBatch, parseEphemeralPublicKey } from './confidentialViewing';
+import { encryptionKeyEcdh, parseEphemeralPublicKey, VIEWING_PURPOSE } from './confidentialViewing';
 import {
   runConfidentialViewingRequest,
   type ActiveWallet,
@@ -29,6 +29,10 @@ const ORIGIN = 'https://cnote.example';
 const PLB = '35622813d81ba2d6e068c7d52f6fdad5aa2a5d84b212ec3e28716c16';
 const OWN_STAKE = 'a1'.repeat(28);
 const OWN_PAYMENT = 'a2'.repeat(28);
+// The harness wallet is on Preview (magic 2), a test network, so its keys are derived for networkId 0.
+const MAGIC = 2;
+const NETWORK_ID = 0;
+const KEY_REQUEST = { purpose: VIEWING_PURPOSE, algorithm: 'jubjub' };
 const NOTE_UNIT = `${'c0'.repeat(28)}${'01'.repeat(32)}`;
 
 const hex = (b: Uint8Array) => bytesToHex(b);
@@ -82,7 +86,7 @@ interface HarnessOptions {
 
 function harness(o: HarnessOptions = {}) {
   const prompt = vi.fn(async () => ({ password: 'pw' }));
-  const hasGrant = vi.fn(async () => true);
+  const getGrant = vi.fn(async () => ({ walletId: '7', origin: ORIGIN, purpose: VIEWING_PURPOSE, accountIndex: 0, generation: 0, grantedAt: 1, outputs: 0 }));
   const withRootKey = vi.fn(async (password: string, use: (root: ReturnType<typeof resolvePrivateKey>) => unknown) => {
     if (password !== 'pw') throw new Error('wrong password');
     return use(resolvePrivateKey(MNEMONIC));
@@ -94,28 +98,32 @@ function harness(o: HarnessOptions = {}) {
     activeWallet: () => (o.wallet === undefined
       ? { id: '7', chain: 'Cardano', type: 'Normal', encryptionMethod: 'password', network: Network.PREVIEW }
       : o.wallet),
-    hasGrant,
+    networkMagic: () => MAGIC,
+    getGrant,
     addGrant: async () => undefined,
+    recordOutputs: async () => undefined,
+    cachedKey: async () => null,
+    cacheKey: async () => undefined,
     prompt,
     withRootKey: withRootKey as ConfidentialViewingDeps['withRootKey'],
     fetchTransactionsCbor,
     ownSignedOutputs: o.ownSigned ?? (async () => ({ outputs: new Map(), bodies: new Map() })),
     noteOwnership: () => (o.ownership === undefined ? OWNERSHIP : o.ownership),
   };
-  const ecdh = (notes: unknown, extra: Record<string, unknown> = {}) =>
-    runConfidentialViewingRequest('ecdhBatch', ORIGIN, { notes, ...extra }, undefined, deps);
-  return { deps, prompt, hasGrant, withRootKey, fetchTransactionsCbor, ecdh };
+  const ecdh = (requests: unknown, extra: Record<string, unknown> = {}) =>
+    runConfidentialViewingRequest('ecdhBatch', ORIGIN, { requests, key: { ...KEY_REQUEST, ...extra } }, undefined, deps);
+  return { deps, prompt, getGrant, withRootKey, fetchTransactionsCbor, ecdh };
 }
 
 const info = (s: string) => ({ error: { code: APIError.InvalidRequest.code, info: s } });
-const note = (eHex: string, outRef: string) => ({ ephemeralPublicKeyHex: eHex, outRef });
+const note = (eHex: string, outRef: string) => ({ ephemeralPublicKeyHex: eHex, ref: outRef });
 const expectNoPrompt = (h: ReturnType<typeof harness>) => {
-  expect(h.hasGrant).not.toHaveBeenCalled();
+  expect(h.getGrant).not.toHaveBeenCalled();
   expect(h.prompt).not.toHaveBeenCalled();
   expect(h.withRootKey).not.toHaveBeenCalled();
 };
 const secretsFor = (...es: string[]) =>
-  viewingKeyEcdhBatch(resolvePrivateKey(MNEMONIC), 0, 0, es.map((e) => parseEphemeralPublicKey(e)));
+  encryptionKeyEcdh(resolvePrivateKey(MNEMONIC), 0, { purpose: VIEWING_PURPOSE, algorithm: 'jubjub', generation: 0, networkId: NETWORK_ID }, es.map((e) => parseEphemeralPublicKey(e)));
 
 
 /** A note-shaped datum with ephemeral key `eHex`, a valid commitment and a ciphertext of `ct`. */
@@ -126,7 +134,7 @@ beforeAll(async () => {
   await ready();
 });
 
-describe('ecdhBatch scoping ignores the ciphertext (v3 and later formats)', () => {
+describe('ecdh scoping ignores the ciphertext (v3 and later formats)', () => {
   it('answers for own notes whatever the ciphertext: 8 bytes, 40 bytes, 39 bytes, Ct1 >= p, empty', async () => {
     const widths = [
       new Uint8Array(8).fill(1),
@@ -152,7 +160,7 @@ describe('ecdhBatch scoping ignores the ciphertext (v3 and later formats)', () =
       out(plb(OWN_STAKE), datumWith(E1, new Uint8Array(8))), // a real one, for contrast
     ]);
     const h = harness({ fetch: chain(tx) });
-    expect(await h.ecdh([0, 1, 2, 3, 4].map((i) => note(E1, ref(tx, i))))).toEqual(info('not-own-note:[0,1,2,3]'));
+    expect(await h.ecdh([0, 1, 2, 3, 4].map((i) => note(E1, ref(tx, i))))).toEqual(info('not-own-ref:[0,1,2,3]'));
     expectNoPrompt(h);
   });
 
@@ -164,5 +172,16 @@ describe('ecdhBatch scoping ignores the ciphertext (v3 and later formats)', () =
     expect(reply.error?.code).toBe(APIError.InvalidRequest.code);
     expect(h.fetchTransactionsCbor).not.toHaveBeenCalled();
     expectNoPrompt(h);
+  });
+});
+
+describe('ecdh scoping answers for every format (notes CIP §7.3: any k)', () => {
+  it('answers for own notes of format 1 and format 7, as for format 0', async () => {
+    const zero = datumWith(E1, new Uint8Array(8));
+    expect(zero.startsWith('d879')).toBe(true);
+    const formats = [zero, `d87a${zero.slice(4)}`, `d90500${zero.slice(4)}`]; // Constr 0, Constr 1, Constr 7
+    const tx = producing(formats.map((d) => out(plb(OWN_STAKE), d)));
+    const h = harness({ fetch: chain(tx) });
+    expect(await h.ecdh(formats.map((_, i) => note(E1, ref(tx, i))))).toEqual({ data: await secretsFor(E1, E1, E1) });
   });
 });

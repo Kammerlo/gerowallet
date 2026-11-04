@@ -7,7 +7,7 @@
  *  - park:    no panel is connected, and the caller may wait for the user. The request is
  *    queued under its tab, the toolbar badge counts it, and it is delivered when the user
  *    opens the panel (background.ts `redeliverParkedRequests`). Used by prompts whose
- *    request arrives without a live user gesture: the confidential-viewing calls, and a
+ *    request arrives without a live user gesture: the encryption-keys calls, and a
  *    CIP-113 signTx that only the side panel can approve.
  *  - open:    no panel is connected and the caller has its own open-or-popup flow.
  *  - none:    nowhere to show it (no panel and no tab to park under).

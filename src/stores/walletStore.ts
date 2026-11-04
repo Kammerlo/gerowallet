@@ -545,7 +545,7 @@ export default {
   },
 
   disconnectDapp(walletId: number, id: string) {
-    // Disconnecting also revokes the site's confidential-viewing grants, so a later
+    // Disconnecting also revokes the site's encryption-key grants, so a later
     // reconnect asks for that consent again instead of silently reviving it.
     const removed = walletStore.connectedDapps.find(dapp => dapp.id === id);
     if (removed?.domain && typeof chrome !== 'undefined' && chrome.storage?.local) {

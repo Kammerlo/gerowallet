@@ -1,7 +1,7 @@
 // src/chrome/confidentialViewingRefs.spec.ts
 //
 // Ref-scoped ECDH (WP-5a, user decision D4, plan invariants 20-22 and 24):
-// `viewingKeyEcdhBatch([{ ephemeralPublicKeyHex, outRef: "txId#ix" }], accountIndex?, generation?)`
+// `experimental.encryptionKeys.ecdhBatch([{ ephemeralPublicKeyHex, ref: "txId#ix" }], { purpose: 'viewing', algorithm: 'jubjub' })`
 // answers only for this wallet's own notes. Before any grant lookup, prompt or password,
 // every ref is resolved (own-signed cache by ref first, then hash-checked chain CBOR), and
 // the output must sit at a recognised PLB, be owned by this wallet (the sign gate's
@@ -18,10 +18,11 @@ import { bytesToHex } from '@noble/hashes/utils.js';
 import { resolvePrivateKey } from '@/shared/utils/resolver';
 import { APIError } from '@/chrome/config';
 import { Network } from '@/models/types';
+import networks from '@/utils/networks';
 import { commitmentBytes } from './cip113NoteOpening';
 import { bigintToBe32, publicKeyY } from './confidentialNoteCipher';
 import { ephemeralForTest, noteDatumBytes } from './testing/cip113NoteFixtures';
-import { viewingKeyEcdhBatch, parseEphemeralPublicKey } from './confidentialViewing';
+import { encryptionKeyEcdh, parseEphemeralPublicKey, VIEWING_PURPOSE } from './confidentialViewing';
 import {
   runConfidentialViewingRequest,
   type ActiveWallet,
@@ -36,6 +37,9 @@ const OTHER_SCRIPT = '66'.repeat(28);
 const OWN_STAKE = 'a1'.repeat(28);
 const OWN_PAYMENT = 'a2'.repeat(28);
 const FOREIGN_STAKE = 'ab'.repeat(28);
+const KEY_REQUEST = { purpose: VIEWING_PURPOSE, algorithm: 'jubjub' };
+// The harness wallet is on Preview, a test network, so its keys are derived for networkId 0.
+const TEST_NETWORK_ID = 0;
 const NOTE_UNIT = `${'c0'.repeat(28)}${'01'.repeat(32)}`;
 
 const hex = (b: Uint8Array) => bytesToHex(b);
@@ -93,7 +97,7 @@ interface HarnessOptions {
 
 function harness(o: HarnessOptions = {}) {
   const prompt = vi.fn(async () => ({ password: 'pw' }));
-  const hasGrant = vi.fn(async () => true);
+  const getGrant = vi.fn(async () => ({ walletId: '7', origin: ORIGIN, purpose: VIEWING_PURPOSE, accountIndex: 0, generation: 0, grantedAt: 1, outputs: 0 }));
   const withRootKey = vi.fn(async (password: string, use: (root: ReturnType<typeof resolvePrivateKey>) => unknown) => {
     if (password !== 'pw') throw new Error('wrong password');
     return use(resolvePrivateKey(MNEMONIC));
@@ -105,28 +109,37 @@ function harness(o: HarnessOptions = {}) {
     activeWallet: () => (o.wallet === undefined
       ? { id: '7', chain: 'Cardano', type: 'Normal', encryptionMethod: 'password', network: Network.PREVIEW }
       : o.wallet),
-    hasGrant,
+    // The wallet's own network magic, as background.ts resolves it; null where the network is unknown.
+    networkMagic: () => {
+      const w = deps.activeWallet();
+      if (!w?.chain || !w.network) return null;
+      return networks.resolveNetworkMagic(w.chain, w.network);
+    },
+    getGrant,
     addGrant: async () => undefined,
+    recordOutputs: async () => undefined,
+    cachedKey: async () => null,
+    cacheKey: async () => undefined,
     prompt,
     withRootKey: withRootKey as ConfidentialViewingDeps['withRootKey'],
     fetchTransactionsCbor,
     ownSignedOutputs: o.ownSigned ?? (async () => ({ outputs: new Map(), bodies: new Map() })),
     noteOwnership: () => (o.ownership === undefined ? OWNERSHIP : o.ownership),
   };
-  const ecdh = (notes: unknown, extra: Record<string, unknown> = {}) =>
-    runConfidentialViewingRequest('ecdhBatch', ORIGIN, { notes, ...extra }, undefined, deps);
-  return { deps, prompt, hasGrant, withRootKey, fetchTransactionsCbor, ecdh };
+  const ecdh = (requests: unknown, extra: Record<string, unknown> = {}) =>
+    runConfidentialViewingRequest('ecdhBatch', ORIGIN, { requests, key: { ...KEY_REQUEST, ...extra } }, undefined, deps);
+  return { deps, prompt, getGrant, withRootKey, fetchTransactionsCbor, ecdh };
 }
 
 const info = (s: string) => ({ error: { code: APIError.InvalidRequest.code, info: s } });
-const note = (eHex: string, outRef: string) => ({ ephemeralPublicKeyHex: eHex, outRef });
+const note = (eHex: string, outRef: string) => ({ ephemeralPublicKeyHex: eHex, ref: outRef });
 const expectNoPrompt = (h: ReturnType<typeof harness>) => {
-  expect(h.hasGrant).not.toHaveBeenCalled();
+  expect(h.getGrant).not.toHaveBeenCalled();
   expect(h.prompt).not.toHaveBeenCalled();
   expect(h.withRootKey).not.toHaveBeenCalled();
 };
 const secretsFor = (...es: string[]) =>
-  viewingKeyEcdhBatch(resolvePrivateKey(MNEMONIC), 0, 0, es.map((e) => parseEphemeralPublicKey(e)));
+  encryptionKeyEcdh(resolvePrivateKey(MNEMONIC), 0, { purpose: VIEWING_PURPOSE, algorithm: 'jubjub', generation: 0, networkId: TEST_NETWORK_ID }, es.map((e) => parseEphemeralPublicKey(e)));
 
 let own1: Cardano.Tx; // #0 own note E1 (stake key), #1 own note E2 (payment key in stake slot)
 let foreign: Cardano.Tx; // #0 foreign owner, #1 own owner at another script, #2 own PLB but no datum, #3 own PLB non-note datum
@@ -141,12 +154,12 @@ beforeAll(async () => {
   ]);
 });
 
-describe('ref-scoped viewingKeyEcdhBatch', () => {
-  it('refusesPlainStrings: the v1 form (bare keys) is InvalidRequest with info "refs-required", before anything else', async () => {
+describe('ref-scoped ecdh (viewing)', () => {
+  it('refusesPlainStrings: a request without a ref (bare key strings, or no ref) is a plain InvalidRequest, before anything else', async () => {
     const h = harness({ fetch: chain(own1) });
-    expect(await h.ecdh([E1])).toEqual(info('refs-required'));
-    expect(await h.ecdh([note(E1, ref(own1)), E2])).toEqual(info('refs-required'));
-    expect(await runConfidentialViewingRequest('ecdhBatch', ORIGIN, { ephemeralPublicKeysHex: [E1] }, undefined, h.deps)).toEqual(info('refs-required'));
+    expect(await h.ecdh([E1])).toEqual({ error: APIError.InvalidRequest });
+    expect(await h.ecdh([note(E1, ref(own1)), E2])).toEqual({ error: APIError.InvalidRequest });
+    expect(await h.ecdh([{ ephemeralPublicKeyHex: E1 }])).toEqual({ error: APIError.InvalidRequest });
     expect(h.fetchTransactionsCbor).not.toHaveBeenCalled();
     expectNoPrompt(h);
   });
@@ -161,14 +174,14 @@ describe('ref-scoped viewingKeyEcdhBatch', () => {
       note(E3, ref(foreign, 2)), // own PLB, no datum
       note(E3, ref(foreign, 3)), // own PLB, datum is not a note
     ]);
-    expect(reply).toEqual(info('not-own-note:[1,3,4,5]'));
+    expect(reply).toEqual(info('not-own-ref:[1,3,4,5]'));
     expectNoPrompt(h);
   });
 
-  it('not-own-note wins over unresolved-ref when both apply', async () => {
+  it('not-own-ref wins over unresolved-ref when both apply', async () => {
     const missing = `${'ef'.repeat(32)}#0`;
     const h = harness({ fetch: chain(own1, foreign) });
-    expect(await h.ecdh([note(E1, missing), note(E3, ref(foreign, 0))])).toEqual(info('not-own-note:[1]'));
+    expect(await h.ecdh([note(E1, missing), note(E3, ref(foreign, 0))])).toEqual(info('not-own-ref:[1]'));
     expectNoPrompt(h);
   });
 
@@ -188,15 +201,15 @@ describe('ref-scoped viewingKeyEcdhBatch', () => {
 
   it('rejectsEMismatch: the note at the ref must carry exactly the requested E', async () => {
     const h = harness({ fetch: chain(own1) });
-    expect(await h.ecdh([note(E1, ref(own1, 0)), note(E3, ref(own1, 1))])).toEqual(info('not-own-note:[1]'));
+    expect(await h.ecdh([note(E1, ref(own1, 0)), note(E3, ref(own1, 1))])).toEqual(info('not-own-ref:[1]'));
     expectNoPrompt(h);
   });
 
   it('acceptsSpentOwnNote: a note resolved from its producing transaction is answered, spent or not', async () => {
     const h = harness({ fetch: chain(own1) });
-    const reply = await h.ecdh([note(E1, ref(own1, 0)), note(E2.toUpperCase(), ref(own1, 1).toUpperCase())]);
+    const reply = await h.ecdh([note(E1, ref(own1, 0)), note(E2, ref(own1, 1))]);
     expect(reply).toEqual({ data: secretsFor(E1, E2) });
-    expect(h.prompt).toHaveBeenCalledWith(expect.objectContaining({ op: 'ecdhBatch', count: 2 }));
+    expect(h.prompt).toHaveBeenCalledWith(expect.objectContaining({ op: 'ecdh', count: 2 }));
   });
 
   it('acceptsUnconfirmedOwnSigned: a note in a transaction this wallet signed, not on chain yet, resolves from the cache by ref', async () => {
@@ -223,7 +236,7 @@ describe('ref-scoped viewingKeyEcdhBatch', () => {
 
   it('a wallet without CIP-113 recognition owns no notes', async () => {
     const h = harness({ fetch: chain(own1), ownership: null });
-    expect(await h.ecdh([note(E1, ref(own1, 0))])).toEqual(info('not-own-note:[0]'));
+    expect(await h.ecdh([note(E1, ref(own1, 0))])).toEqual(info('not-own-ref:[0]'));
     expectNoPrompt(h);
   });
 
@@ -236,13 +249,13 @@ describe('ref-scoped viewingKeyEcdhBatch', () => {
     const enterprise = address({ hash: PLB, script: true });
     const tx = producing([out(scriptStake, noteDatum(E1)), out(enterprise, noteDatum(E1))]);
     const h = harness({ fetch: chain(tx) });
-    expect(await h.ecdh([note(E1, ref(tx, 0)), note(E1, ref(tx, 1))])).toEqual(info('not-own-note:[0,1]'));
+    expect(await h.ecdh([note(E1, ref(tx, 0)), note(E1, ref(tx, 1))])).toEqual(info('not-own-ref:[0,1]'));
     expectNoPrompt(h);
   });
 
   it('O3: duplicate refs with different E values: only the matching one passes', async () => {
     const h = harness({ fetch: chain(own1) });
-    expect(await h.ecdh([note(E1, ref(own1, 0)), note(E3, ref(own1, 0)), note(E1, ref(own1, 0))])).toEqual(info('not-own-note:[1]'));
+    expect(await h.ecdh([note(E1, ref(own1, 0)), note(E3, ref(own1, 0)), note(E1, ref(own1, 0))])).toEqual(info('not-own-ref:[1]'));
     expectNoPrompt(h);
     // The same ref with the same E twice is fine (one secret per entry).
     const ok = harness({ fetch: chain(own1) });
@@ -281,17 +294,21 @@ describe('ref-scoped viewingKeyEcdhBatch', () => {
       [note(E1, `${'ab'.repeat(32)}#-1`)],
       [note(E1, `${'ab'.repeat(32)}#01`)],
       [note(E1, `${'ab'.repeat(31)}#0`)],
-      [note(E1, `${'ab'.repeat(32)}#2147483648`)],
-      [{ ephemeralPublicKeyHex: E1 }],
-      [{ outRef: good }],
+      [note(E1, good.toUpperCase())], // the CIP's ref is lowercase
+      [note(E1.toUpperCase(), good)], // so is its HexString
+      [{ ref: good }], // no key
       [note('xyz', good)],
       [note('00'.repeat(32), good)], // small-order
-      [null],
       'not-an-array',
     ]) {
       expect(await h.ecdh(notes), JSON.stringify(notes).slice(0, 60)).toEqual({ error: APIError.InvalidRequest });
     }
     expect(await h.ecdh([note(E1, good)], { generation: -1 })).toEqual({ error: APIError.InvalidRequest });
+    // A request without a ref is malformed: the CIP requires a ref with every Epk.
+    expect(await h.ecdh([{ ephemeralPublicKeyHex: E1 }])).toEqual({ error: APIError.InvalidRequest });
+    expect(await h.ecdh([null])).toEqual({ error: APIError.InvalidRequest });
+    // The CIP's ref grammar sets no bound on the index: one no output can have resolves to nothing.
+    expect(await h.ecdh([note(E1, `${'ab'.repeat(32)}#2147483648`)])).toEqual(info('unresolved-ref:[0]'));
     expect(h.fetchTransactionsCbor).not.toHaveBeenCalled();
     expectNoPrompt(h);
   });
@@ -303,15 +320,15 @@ describe('ref-scoped viewingKeyEcdhBatch', () => {
     ]) {
       const h = harness({ fetch: chain(own1), wallet });
       expect(await h.ecdh([note(E1, ref(own1, 0))])).toEqual({ error: APIError.Refused });
-      expect(await runConfidentialViewingRequest('getViewingKey', ORIGIN, {}, undefined, h.deps)).toEqual({ error: APIError.Refused });
+      expect(await runConfidentialViewingRequest('getPublicKey', ORIGIN, { key: KEY_REQUEST }, undefined, h.deps)).toEqual({ error: APIError.Refused });
       expect(h.fetchTransactionsCbor).not.toHaveBeenCalled();
       expectNoPrompt(h);
     }
   });
 
-  it('getViewingKeyUnscoped: getViewingKey needs no refs and resolves nothing (inv. 21)', async () => {
+  it('getViewingKeyUnscoped: getPublicKey needs no refs and resolves nothing (inv. 21)', async () => {
     const h = harness({ fetch: chain() });
-    const reply = await runConfidentialViewingRequest('getViewingKey', ORIGIN, {}, undefined, h.deps);
+    const reply = await runConfidentialViewingRequest('getPublicKey', ORIGIN, { key: KEY_REQUEST }, undefined, h.deps);
     expect(reply).toEqual({ data: expect.objectContaining({ path: "m/1852'/1815'/0'/6/0'" }) });
     expect(h.fetchTransactionsCbor).not.toHaveBeenCalled();
   });
@@ -330,15 +347,13 @@ describe('ref-scoped viewingKeyEcdhBatch', () => {
 describe('page and background wiring (source tripwires)', () => {
   const read = (f: string) => readFileSync(join(__dirname, f), 'utf8');
 
-  it('pageSendsRefs: the page API passes {ephemeralPublicKeyHex, outRef} objects through as `notes`', () => {
+  it('pageSendsRefs: the page API passes {ephemeralPublicKeyHex, ref} requests and the selector through as given', () => {
     const webpage = read('webpage.ts');
-    expect(webpage).toMatch(/export const confidentialViewingEcdhBatch = async \(\s*notes: ConfidentialNoteRef\[\],/);
-    expect(webpage).toContain('data: { notes, accountIndex, generation },');
-    expect(webpage).toMatch(/export interface ConfidentialNoteRef \{\s*ephemeralPublicKeyHex: string;\s*outRef: string;\s*\}/);
+    expect(webpage).toMatch(/export const encryptionKeysEcdhBatch = async \(requests: EcdhRequest\[\], key: KeySelector\)/);
+    expect(webpage).toContain('data: { requests, key },');
+    expect(webpage).toMatch(/export interface EcdhRequest \{\s*ephemeralPublicKeyHex: string;[\s\S]*?ref: string;\s*\}/);
     const inject = read('inject.ts');
-    expect(inject).toContain('viewingKeyEcdhBatch: (notes: ConfidentialNoteRef[], accountIndex?: number, generation?: number) =>');
-    expect(inject).toContain('confidentialViewingEcdhBatch(notes, accountIndex, generation)');
-    expect(inject).toMatch(/viewingKeyEcdh: async \(note: ConfidentialNoteRef, accountIndex\?: number, generation\?: number\) =>\s*\(await confidentialViewingEcdhBatch\(\[note\], accountIndex, generation\)\)\[0\]/);
+    expect(inject).toContain('ecdhBatch: (requests: EcdhRequest[], key: KeySelector) => encryptionKeysEcdhBatch(requests, key),');
   });
 
   it('background injects the chain resolver, the own-signed cache by ref, the ownership context and the network', () => {
@@ -353,7 +368,7 @@ describe('page and background wiring (source tripwires)', () => {
   it('O1: noteOwnership is null on mainnet, independently of the loggedWallet network gate', () => {
     const background = read('background.ts');
     const deps = background.slice(background.indexOf('function confidentialViewingDeps('), background.indexOf('function openPanelWhileGestureLive('));
-    const ownership = deps.slice(deps.indexOf('noteOwnership: () => {'), deps.indexOf('hasGrant:'));
+    const ownership = deps.slice(deps.indexOf('noteOwnership: () => {'), deps.indexOf('networkMagic:'));
     expect(ownership).toMatch(/if \(!context \|\| context\.network === Network\.MAINNET\) return null;/);
   });
 });

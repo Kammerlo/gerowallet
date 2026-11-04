@@ -596,7 +596,7 @@ export const Messaging = {
       // enough to reach sidePanel.open(); background enforces the whitelist
       // itself for these methods (see the signTx/signData/MIDNIGHT_METHOD.
       // signData/BITCOIN_METHOD.signPsbt(s)/signMessage handlers in
-      // background.ts). The confidential-viewing calls open a side-panel prompt
+      // background.ts). The encryption-keys calls open a side-panel prompt
       // the same way and are gated in background the same way.
       if (
         request.method === METHOD.enable ||
@@ -606,8 +606,9 @@ export const Messaging = {
         request.method === MIDNIGHT_METHOD.connect ||
         request.method === METHOD.signTx ||
         request.method === METHOD.signData ||
-        request.method === METHOD.confidentialViewingGetViewingKey ||
-        request.method === METHOD.confidentialViewingEcdhBatch ||
+        request.method === METHOD.encryptionKeysGetPublicKey ||
+        request.method === METHOD.encryptionKeysEcdh ||
+        request.method === METHOD.encryptionKeysEcdhBatch ||
         request.method === MIDNIGHT_METHOD.signData ||
         request.method === MIDNIGHT_METHOD.makeTransfer ||
         request.method === MIDNIGHT_METHOD.balanceUnsealedTransaction ||

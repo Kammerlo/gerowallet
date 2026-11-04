@@ -267,6 +267,8 @@ const V_LIMIT = 1n << 64n;
 
 /** A note-shaped datum, ciphertext not looked at (what scoping needs; see noteShape). */
 export interface NoteShape {
+  /** The datum's constructor index: the note's format (notes CIP §2). 0 is the only one Gero opens. */
+  constructorIndex: number;
   commitment: Uint8Array;
   /** Epk.y (32 bytes); 1 on an issued note. */
   ephemeralPublicKey: Uint8Array;
@@ -294,42 +296,55 @@ function validJubjubPoint(c: Uint8Array): boolean {
 }
 
 /**
- * Whether a datum has the shape of a confidential note, whatever its ciphertext: `Constr 0` (tag 121) of exactly three
- * byte strings (definite or chunked), C a 64-byte valid Jubjub point, Epk.y 32 bytes below p. Nothing may follow. Null
- * otherwise. This is all the viewing-key scoping needs (its contract ends at S.y), so a new note format needs no
- * change there.
+ * Whether a datum has the shape of a confidential note, whatever its format and ciphertext: `Constr k` of exactly
+ * three byte strings (definite or chunked), C a 64-byte valid Jubjub point, Epk.y 32 bytes below p. Nothing may
+ * follow. Null otherwise. `k` is read from any of Plutus's encodings of a constructor: tags 121–127 (0–6), 1280–1400
+ * (7–127) and the general tag 102 `[k, fields]`. This is all the viewing-key scoping needs (its contract ends at S.y),
+ * so a new note format needs no change there; the signing checks use it to tell a note they cannot read from a datum
+ * that is not a note (notes CIP §2: an unknown format is unreadable, never "not a note").
  */
 export function noteShape(datum: Uint8Array): NoteShape | null {
   try {
     const r = new CborReader(datum);
     const tag = r.head();
-    if (tag.major !== 6 || tag.arg !== 121) return null;
+    if (tag.major !== 6 || tag.arg === null) return null;
+    let constructorIndex: number;
+    let general: { next(): boolean } | null = null;
+    if (tag.arg >= 121 && tag.arg <= 127) constructorIndex = tag.arg - 121;
+    else if (tag.arg >= 1280 && tag.arg <= 1400) constructorIndex = tag.arg - 1280 + 7;
+    else if (tag.arg === 102) {
+      general = r.container(4);
+      if (!general.next()) return null;
+      constructorIndex = r.uint();
+      if (!general.next()) return null;
+    } else return null;
     const fields = r.container(4);
     const parts: Uint8Array[] = [];
     while (fields.next()) {
       if (parts.length === 3) return null;
       parts.push(r.byteString());
     }
+    if (general && general.next()) return null;
     if (parts.length !== 3 || !r.done()) return null;
     const [commitment, ephemeralPublicKey, ciphertext] = parts;
     if (commitment.length !== 64 || ephemeralPublicKey.length !== 32) return null;
     if (!validJubjubPoint(commitment)) return null;
     if (be(ephemeralPublicKey) >= FIELD_P) return null;
-    return { commitment, ephemeralPublicKey, ciphertext };
+    return { constructorIndex, commitment, ephemeralPublicKey, ciphertext };
   } catch {
     return null;
   }
 }
 
 /**
- * Whether a datum is a confidential note Gero can open: a {@link noteShape} whose ciphertext has a width the validator
- * enforces — 64 bytes (v2, both halves below p; every issued note's marker), or, for a transfer note, 8 bytes (v3) or
+ * Whether a datum is a confidential note Gero can open: a {@link noteShape} of format 0 whose ciphertext has a width
+ * the validator enforces — 64 bytes (v2, both halves below p; every issued note's marker), or, for a transfer note, 8 bytes (v3) or
  * 40 bytes with Ct1 below p (v3, a transfer's balancing note). An issue marker (Epk.y = 1) is a note only at 64 bytes.
  * Null otherwise.
  */
 export function classifyNote(datum: Uint8Array): ClassifiedNote | null {
   const shape = noteShape(datum);
-  if (!shape) return null;
+  if (!shape || shape.constructorIndex !== 0) return null;
   const ct = shape.ciphertext;
   const issued = be(shape.ephemeralPublicKey) === ISSUE_MARKER_Y;
   if (ct.length === 64) {

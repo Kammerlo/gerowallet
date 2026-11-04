@@ -1,0 +1,142 @@
+{
+  "$comment": "Conformance test vectors for the Web-Wallet Bridge - Encryption Keys CIP: purpose viewing, profile jubjub. The tag holds the placeholder cip????, so every value changes once the CIP is numbered.",
+  "tagFormat": "cip????/<purpose>/<algorithm>/net<networkId>/v1",
+  "jubjubSubgroupOrder": "6554484396890773809930967563523245729705921265872317281365359162392183254199",
+  "vectors": [
+    {
+      "note": "test networks (networkId 0), account 0, generation 0",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "account": 0,
+      "generation": 0,
+      "purpose": "viewing",
+      "algorithm": "jubjub",
+      "networkId": 0,
+      "path": "m/1852'/1815'/0'/6/0'",
+      "tag": "cip????/viewing/jubjub/net0/v1",
+      "keyMaterialHex": "581b3ea5d1bc94c15edd57efaa016e3ff6690deca59de77e885d806c720e6f5337237057ade652ac50c552372666bda938ec79daa7e8f1ce2b3944fdf3b47363",
+      "okmHex": "02a71788f680ef78b94d87ad567615825e30dbcdb52260a50356ed0f10c6283de5509fbf35388315c3f35202bfadf1ec2c94c280e2c5612ae372832347ad7b21",
+      "secretHex": "06ffd7f256562cf164d588c30be57dbe43e7649ea7eb1eac81d08d4f2ac02b88",
+      "secretIfLittleEndianHex": "00651214866f79c2e9ece3789a3ac1d072489611c11de2159ccdc6cce6fd8177",
+      "publicKeyHex": "1af10da99e3aa90549ab00a784071c013684e76c6905057f7d8c6688d58aa56a",
+      "peerSecretHex": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "peerPublicKeyHex": "1e982c7f7e3a308043f808a6238cf8b15484666229f431c870cf2b3a458d82b2",
+      "ecdhHex": "1d1af4d4815f2aeabec6802d637ea6e4eb090decf2a108f7c914cdf83166fe3b"
+    },
+    {
+      "note": "same, mainnet (networkId 1): the network changes the key",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "account": 0,
+      "generation": 0,
+      "purpose": "viewing",
+      "algorithm": "jubjub",
+      "networkId": 1,
+      "path": "m/1852'/1815'/0'/6/0'",
+      "tag": "cip????/viewing/jubjub/net1/v1",
+      "keyMaterialHex": "581b3ea5d1bc94c15edd57efaa016e3ff6690deca59de77e885d806c720e6f5337237057ade652ac50c552372666bda938ec79daa7e8f1ce2b3944fdf3b47363",
+      "okmHex": "4d8c6a7049852d64ad71684305ea37580ac4de6f806ff56d7bff9a42e7ed807b7ed2916e9ea9a1d48970dbea9c24921d91b1024f279f3322884ccf9698b1fc09",
+      "secretHex": "094784be5a769a3e908bbde35d39e09af4538496ac852b992e0b7868dc908bfc",
+      "secretIfLittleEndianHex": "06ef775c0d0c6af937dd5fc87992689c0973ec0c601e9a1a2ffbce116304f19f",
+      "publicKeyHex": "18761e32ffcb5d88702776d29251712e27f63dbbe020538fec2b39fd003b4923",
+      "peerSecretHex": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "peerPublicKeyHex": "1e982c7f7e3a308043f808a6238cf8b15484666229f431c870cf2b3a458d82b2",
+      "ecdhHex": "5c7a76f8d9e423338db7c0a4a8f9dc5d717eb134b6206697282980efc55a7c31"
+    },
+    {
+      "note": "same, generation 1",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "account": 0,
+      "generation": 1,
+      "purpose": "viewing",
+      "algorithm": "jubjub",
+      "networkId": 0,
+      "path": "m/1852'/1815'/0'/6/1'",
+      "tag": "cip????/viewing/jubjub/net0/v1",
+      "keyMaterialHex": "e8a569ab1dd46ec1c7f2f232b23e5b432fbded52989133922422f093730e6f53da734003dd6f0bea660a7ce242239638eb146377ace4043c4dc8388c196d0f0b",
+      "okmHex": "88f4a4dcd25bdc1d819b1c0c93b2aa4e75f27955afd45adad7a9953809c2471d3cb4cc46ca539eab91998bd778f714661a0765ea9243a46c93ccfddb83a4cfc7",
+      "secretHex": "05fc7fe8c3ca00261f2b696390bf301d6b4ab1561ef09bffdb1939768cc32f47",
+      "secretIfLittleEndianHex": "0d4386673dfa5b7143910543b69762dc6661b10019389531d8eaf17c89763f4b",
+      "publicKeyHex": "2c3050b28b90b7dc3f544ae35a40d15bb764e246bc94d6c12146efef79c4ecf0",
+      "peerSecretHex": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "peerPublicKeyHex": "1e982c7f7e3a308043f808a6238cf8b15484666229f431c870cf2b3a458d82b2",
+      "ecdhHex": "65eb4cc0db0b0a143b95c2f6b6586ed92b1fe59420246a1253610784d7fc6feb"
+    },
+    {
+      "note": "same, account 1",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "account": 1,
+      "generation": 0,
+      "purpose": "viewing",
+      "algorithm": "jubjub",
+      "networkId": 0,
+      "path": "m/1852'/1815'/1'/6/0'",
+      "tag": "cip????/viewing/jubjub/net0/v1",
+      "keyMaterialHex": "80c1ae8d956aded556342af4206f6cd5095bd9b9fd6e1e64866f7237770e6f53b9189f7e80e17947dc900031120d0f7832bda387f0390925d6314e4e1fa10c4f",
+      "okmHex": "4d097b8728641f17642aa6db6e8dd0c2391f60a3e6d32411c3158fe4a0dc503f3c05d8fca9f8f41ffd827615598b076f5a442c2ecaf47d93ab63293f4c4117ed",
+      "secretHex": "0d52e6a978b1138b268918514f89741ba29971803f65cde66446406fdce39f13",
+      "secretIfLittleEndianHex": "02773715945dceae859e38eabcf3024bc82e8d9ccd2d54e8ad667ab63b26f1e6",
+      "publicKeyHex": "04a45e1d98139fd85456db4360f1166b60ac95428a313fa46afd2a06310e8163",
+      "peerSecretHex": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "peerPublicKeyHex": "1e982c7f7e3a308043f808a6238cf8b15484666229f431c870cf2b3a458d82b2",
+      "ecdhHex": "5308fa9dc52b593b2be631be3ae78d2c97866d85a972e483c9622e96f0090740"
+    },
+    {
+      "note": "another mnemonic",
+      "mnemonic": "zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo wrong",
+      "account": 0,
+      "generation": 0,
+      "purpose": "viewing",
+      "algorithm": "jubjub",
+      "networkId": 0,
+      "path": "m/1852'/1815'/0'/6/0'",
+      "tag": "cip????/viewing/jubjub/net0/v1",
+      "keyMaterialHex": "2848dea6fc63689cecc627ee59465a8b549ae54265b77bad90a6cc961e7c14516fe31ff4fe5c2ace9436ce5a5bf3b1670795249dba75c8c1bf6aa066cd558743",
+      "okmHex": "2903a3fca2449dd10de7f560f7352420fc13e99bf54cbf1587cb17200c54aeea4dee5eef57a543cb1f6c69f13f1c258e25f0717258a6002f7f236dd68f3e781c",
+      "secretHex": "073a130f97f462ecc80e159c25e00b8fb4b703e872d2bfe61c521a256a979d5e",
+      "secretIfLittleEndianHex": "006726b067e7c3ab0263f5e6055681067b1fe782d7f711b3a3b53dc195330e6b",
+      "publicKeyHex": "1a43b9c51c54a371006a7a1d2132157944da46594f90332e3e49856017f64df7",
+      "peerSecretHex": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "peerPublicKeyHex": "1e982c7f7e3a308043f808a6238cf8b15484666229f431c870cf2b3a458d82b2",
+      "ecdhHex": "0748c64e8bde292cb5cf8048f7d6c19ea4fcb0127fd832952436ff04d2d8548f"
+    }
+  ],
+  "rejected": {
+    "jubjub": [
+      {
+        "publicKeyHex": "0000000000000000000000000000000000000000000000000000000000000001",
+        "reason": "identity"
+      },
+      {
+        "publicKeyHex": "73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000000",
+        "reason": "small order (0, -1)"
+      },
+      {
+        "publicKeyHex": "0000000000000000000000000000000000000000000000000000000000000000",
+        "reason": "small order 4"
+      },
+      {
+        "publicKeyHex": "4958bdb21966982e16a13035ad4d72669106ee90f384a4a1ff0d2068eff496dd",
+        "reason": "small order 8"
+      },
+      {
+        "publicKeyHex": "2a94e9a11036e51a1c98a7d25c54659ec2b6b5720c79b75d00f2df96100b6924",
+        "reason": "small order 8"
+      },
+      {
+        "publicKeyHex": "569b6a614bf26330a026a98f413b17421596e9a63ddd5d2733c078f0a62d6d57",
+        "reason": "mixed order"
+      },
+      {
+        "publicKeyHex": "73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001",
+        "reason": "not below p"
+      },
+      {
+        "publicKeyHex": "0000000000000000000000000000000000000000000000000000000000000002",
+        "reason": "not a curve point"
+      },
+      {
+        "publicKeyHex": "abcd",
+        "reason": "not 32 bytes"
+      }
+    ]
+  }
+}

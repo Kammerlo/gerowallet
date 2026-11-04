@@ -311,15 +311,20 @@ describe('Cip113RelaxedSign.holdFor', () => {
     holdOf(await broken.controller.holdFor({ password: PW, approvalId: r.approvalId, pendingId: r.pendingId }));
     expect(seen.at(-1)).toEqual([0]);
 
-    // The grant filter: this wallet, this exact origin, account 0.
+    // The grant filter: this wallet, this exact origin, the viewing key on account 0.
+    // Only the CIP-113 notes' key counts: a grant for another purpose or account opens no note.
+    const grant = (g: Record<string, unknown>) => ({ purpose: 'viewing', accountIndex: 0, grantedAt: 1, outputs: 0, ...g });
     const grants = [
-      { walletId: '7', origin: ORIGIN, accountIndex: 0, generation: 2, grantedAt: 1 },
-      { walletId: '7', origin: ORIGIN, accountIndex: 0, generation: 2, grantedAt: 2 },
-      { walletId: '7', origin: ORIGIN, accountIndex: 1, generation: 3, grantedAt: 1 },
-      { walletId: '8', origin: ORIGIN, accountIndex: 0, generation: 4, grantedAt: 1 },
-      { walletId: '7', origin: 'https://evil.example', accountIndex: 0, generation: 5, grantedAt: 1 },
-      { walletId: '7', origin: `${ORIGIN}:443`, accountIndex: 0, generation: 6, grantedAt: 1 },
-      { walletId: '7', origin: ORIGIN, accountIndex: 0, generation: 1, grantedAt: 1 },
+      grant({ walletId: '7', origin: ORIGIN, generation: 2 }),
+      grant({ walletId: '7', origin: ORIGIN, generation: 2, grantedAt: 2 }),
+      grant({ walletId: '7', origin: ORIGIN, generation: 3, purpose: 'msg-example' }), // another purpose
+      grant({ walletId: '7', origin: ORIGIN, generation: 7, accountIndex: 1 }), // another account
+      grant({ walletId: '8', origin: ORIGIN, generation: 4 }),
+      grant({ walletId: '7', origin: 'https://evil.example', generation: 5 }),
+      grant({ walletId: '7', origin: `${ORIGIN}:443`, generation: 6 }),
+      grant({ walletId: '7', origin: ORIGIN, generation: 1 }),
+      // the earlier prototype's shape opens no note either
+      { walletId: '7', origin: ORIGIN, suite: 'jubjub', label: 'cip113-cnote', index: 8, grantedAt: 1, outputs: 0 },
     ];
     expect(generationsFromGrants(grants, 7, ORIGIN)).toEqual([1, 2]);
   });

@@ -75,10 +75,11 @@ export const METHOD = {
   getAccountPub: 'getAccountPub',
   // cip 142
   getNetworkMagic: 'getNetworkMagic',
-  // Experimental confidential-viewing extension (api.experimental.confidentialViewing;
-  // no CIP number yet). The single-key ECDH is a batch of one at the page shim.
-  confidentialViewingGetViewingKey: 'confidentialViewing_getViewingKey',
-  confidentialViewingEcdhBatch: 'confidentialViewing_ecdhBatch',
+  // Experimental encryption-keys extension (api.experimental.encryptionKeys; the
+  // Web-Wallet Bridge - Encryption Keys CIP, no CIP number yet).
+  encryptionKeysGetPublicKey: 'encryptionKeys_getPublicKey',
+  encryptionKeysEcdh: 'encryptionKeys_ecdh',
+  encryptionKeysEcdhBatch: 'encryptionKeys_ecdhBatch',
 };
 
 export const APIError = {

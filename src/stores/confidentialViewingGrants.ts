@@ -1,33 +1,54 @@
 /**
- * Grants for the experimental CIP-30 confidential-viewing extension
- * (`src/chrome/confidentialViewing.ts`).
+ * Grants for the experimental CIP-30 encryption-keys extension (`src/chrome/confidentialViewing.ts`; the
+ * "Web-Wallet Bridge - Encryption Keys" CIP, Permission).
  *
- * A grant is the user's answer to "«origin» is asking to read the confidential amounts in
- * your account", and it is scoped to exactly one wallet, origin, account index and viewing
- * key generation. A different account or generation is a different question and needs its
- * own consent. A record missing any of the four fields authorizes nothing, so an
- * origin-only grant (the shape a looser design would store) never matches.
+ * A grant is the user's answer to the purpose's consent wording for «origin», and it is scoped to exactly one
+ * wallet, origin, purpose, account index and generation, as the CIP requires. Another purpose or generation is a
+ * different question and needs its own consent. A record missing any of these fields authorizes nothing. The grants
+ * of the earlier prototype (keyed by suite, label and index, under another storage key) are deleted once, at startup
+ * ({@link dropLegacyEncryptionKeyState}): their keys no longer exist.
  *
- * A grant is not a session: the wallet still needs the spending password for every call,
- * because the viewing key is derived from the root key and discarded each time.
+ * A grant counts the shared values it has released (`outputs`) and lapses after {@link GRANT_OUTPUT_LIMIT}:
+ * a static Diffie–Hellman oracle leaks at most about ½·log₂ q bits of the key after q outputs, so one grant is
+ * bounded at about 10 bits. Consenting again resets the count.
  *
- * Stored in chrome.storage.local rather than background memory, so it survives MV3 worker
- * restarts, and so the Connected dApps screen can list and revoke grants directly. The
- * background reads it on every request, so a revoke takes effect on the next call.
+ * A grant is not a session: the wallet still needs the spending password for every key agreement, because
+ * the key is derived from the root key and discarded each time.
+ *
+ * Stored in chrome.storage.local rather than background memory, so it survives MV3 worker restarts, and so
+ * the Connected dApps screen can list and revoke grants directly. The background reads it on every request,
+ * so a revoke takes effect on the next call.
  */
 
 export interface ConfidentialViewingGrantScope {
   walletId: string;
   origin: string;
+  purpose: string;
   accountIndex: number;
   generation: number;
 }
 
 export interface ConfidentialViewingGrant extends ConfidentialViewingGrantScope {
   grantedAt: number;
+  /** Shared values released under this grant since it was given. */
+  outputs: number;
 }
 
-export const CONFIDENTIAL_VIEWING_GRANTS_KEY = 'confidentialViewingGrants';
+/** After this many outputs a grant lapses and the next call asks for consent again (draft §4). */
+export const GRANT_OUTPUT_LIMIT = 2 ** 20;
+
+export const CONFIDENTIAL_VIEWING_GRANTS_KEY = 'encryptionKeyGrants';
+
+/** The storage keys of the earlier prototype's grants and public-key cache: derived under another tag, now dead. */
+export const LEGACY_ENCRYPTION_KEY_STORAGE_KEYS = ['confidentialViewingGrants', 'encryptionKeyCache'] as const;
+
+/** Deletes the earlier prototype's grants and cached public keys, once per startup (idempotent). Their keys were
+ * derived under another tag, so a grant would match nothing and a cached key would be a key nobody can use. */
+export async function dropLegacyEncryptionKeyState(
+  remove: (keys: string[]) => Promise<void> = (keys) => chrome.storage.local.remove(keys),
+): Promise<void> {
+  await remove([...LEGACY_ENCRYPTION_KEY_STORAGE_KEYS]);
+}
 
 /** Where the grant list lives. Injected so the rules can be tested without chrome. */
 export interface GrantStorage {
@@ -48,6 +69,7 @@ export function chromeGrantStorage(): GrantStorage {
 }
 
 const isIndex = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0;
+const isName = (v: unknown): v is string => typeof v === 'string' && /^[a-z0-9-]+$/.test(v);
 
 /** Every scope field present with its exact type; anything less is not a grant. */
 export function isGrant(value: unknown): value is ConfidentialViewingGrant {
@@ -55,14 +77,16 @@ export function isGrant(value: unknown): value is ConfidentialViewingGrant {
   const g = value as Record<string, unknown>;
   return typeof g['walletId'] === 'string' && g['walletId'] !== ''
     && typeof g['origin'] === 'string' && g['origin'] !== ''
+    && isName(g['purpose'])
     && isIndex(g['accountIndex'])
     && isIndex(g['generation'])
+    && isIndex(g['outputs'])
     && typeof g['grantedAt'] === 'number';
 }
 
 function sameScope(a: ConfidentialViewingGrantScope, b: ConfidentialViewingGrantScope): boolean {
   return a.walletId === b.walletId && a.origin === b.origin
-    && a.accountIndex === b.accountIndex && a.generation === b.generation;
+    && a.purpose === b.purpose && a.accountIndex === b.accountIndex && a.generation === b.generation;
 }
 
 export async function listGrants(storage: GrantStorage = chromeGrantStorage()): Promise<ConfidentialViewingGrant[]> {
@@ -75,8 +99,21 @@ export async function listGrants(storage: GrantStorage = chromeGrantStorage()): 
   }
 }
 
-export async function hasGrant(scope: ConfidentialViewingGrantScope, storage: GrantStorage = chromeGrantStorage()): Promise<boolean> {
-  return (await listGrants(storage)).some((g) => sameScope(g, scope));
+export async function getGrant(
+  scope: ConfidentialViewingGrantScope,
+  storage: GrantStorage = chromeGrantStorage(),
+): Promise<ConfidentialViewingGrant | null> {
+  return (await listGrants(storage)).find((g) => sameScope(g, scope)) ?? null;
+}
+
+/** Whether a grant exists for the scope and can still release `count` more outputs. */
+export async function hasGrant(
+  scope: ConfidentialViewingGrantScope,
+  storage: GrantStorage = chromeGrantStorage(),
+  count = 0,
+): Promise<boolean> {
+  const grant = await getGrant(scope, storage);
+  return !!grant && grant.outputs + count <= GRANT_OUTPUT_LIMIT;
 }
 
 /**
@@ -100,16 +137,35 @@ function withGrantsLock<T>(mutate: () => Promise<T>): Promise<T> {
   return run;
 }
 
+/** A consent: the scope's grant, new or replacing a lapsed one, with `outputs` released so far. */
 export async function addGrant(
   scope: ConfidentialViewingGrantScope,
   storage: GrantStorage = chromeGrantStorage(),
   now: () => number = Date.now,
+  outputs = 0,
+): Promise<void> {
+  await withGrantsLock(async () => {
+    const grants = (await listGrants(storage)).filter((g) => !sameScope(g, scope));
+    const { walletId, origin, purpose, accountIndex, generation } = scope;
+    await storage.write([...grants, { walletId, origin, purpose, accountIndex, generation, grantedAt: now(), outputs }]);
+  });
+}
+
+/**
+ * Counts `count` more outputs against the scope's grant. Throws when there is no grant or the write fails:
+ * the caller then releases nothing, so the limit holds even when storage does not.
+ */
+export async function recordOutputs(
+  scope: ConfidentialViewingGrantScope,
+  count: number,
+  storage: GrantStorage = chromeGrantStorage(),
 ): Promise<void> {
   await withGrantsLock(async () => {
     const grants = await listGrants(storage);
-    if (grants.some((g) => sameScope(g, scope))) return;
-    const { walletId, origin, accountIndex, generation } = scope;
-    await storage.write([...grants, { walletId, origin, accountIndex, generation, grantedAt: now() }]);
+    const at = grants.findIndex((g) => sameScope(g, scope));
+    if (at < 0) throw new Error('no grant to count against');
+    grants[at] = { ...grants[at], outputs: grants[at].outputs + count };
+    await storage.write(grants);
   });
 }
 
@@ -126,7 +182,7 @@ export async function revokeGrant(scope: ConfidentialViewingGrantScope, storage:
   await revokeWhere((g) => sameScope(g, scope), storage);
 }
 
-/** Disconnecting a dApp takes its confidential-viewing grants with it. */
+/** Disconnecting a dApp takes its encryption-key grants with it. */
 export async function revokeGrantsForOrigin(
   walletId: string,
   originMatches: (origin: string) => boolean,

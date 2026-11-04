@@ -5,11 +5,11 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import { ready } from '@cardano-sdk/crypto';
 import { resolvePrivateKey } from '@/shared/utils/resolver';
-import { withViewingScalarFor, viewingKeyInfo } from './confidentialViewing';
+import { withViewingScalarFor, encryptionKeyInfo, VIEWING_PURPOSE } from './confidentialViewing';
 import { beToBigint, bigintToBe32, publicKeyY } from './confidentialNoteCipher';
 import vectorsFile from './confidentialViewing.vectors.json';
 
-const { vectors } = vectorsFile as { vectors: { mnemonic: string; account: number; generation: number; viewingSkHex: string }[] };
+const { vectors, network } = vectorsFile as { network: number; vectors: { mnemonic: string; account: number; generation: number; viewingSkHex: string }[] };
 const v = vectors.find((x) => x.account === 0 && x.generation === 0) ?? vectors[0];
 
 beforeAll(async () => {
@@ -19,16 +19,16 @@ beforeAll(async () => {
 describe('withViewingScalarFor', () => {
   it('hands out the role-6 scalar the conformance vectors pin', () => {
     const root = resolvePrivateKey(v.mnemonic);
-    const hex = withViewingScalarFor(root, v.account, v.generation, (s) => Buffer.from(s).toString('hex'));
+    const hex = withViewingScalarFor(root, v.account, v.generation, network, (s) => Buffer.from(s).toString('hex'));
     expect(hex).toBe(v.viewingSkHex);
-    const info = viewingKeyInfo(root, v.account, v.generation);
-    const pk = withViewingScalarFor(root, v.account, v.generation, (s) => Buffer.from(bigintToBe32(publicKeyY(beToBigint(s)))).toString('hex'));
+    const info = encryptionKeyInfo(root, v.account, { purpose: VIEWING_PURPOSE, algorithm: 'jubjub', generation: v.generation, networkId: network });
+    const pk = withViewingScalarFor(root, v.account, v.generation, network, (s) => Buffer.from(bigintToBe32(publicKeyY(beToBigint(s)))).toString('hex'));
     expect(pk).toBe(info.publicKeyHex);
   });
 
   it('zeroes the scalar buffer after use returns', () => {
     let seen: Uint8Array | undefined;
-    withViewingScalarFor(resolvePrivateKey(v.mnemonic), 0, 0, (s) => {
+    withViewingScalarFor(resolvePrivateKey(v.mnemonic), 0, 0, network, (s) => {
       seen = s;
       expect(s.some((b) => b !== 0)).toBe(true);
     });
@@ -38,7 +38,7 @@ describe('withViewingScalarFor', () => {
 
   it('zeroes the scalar buffer when use throws, and rethrows', () => {
     let seen: Uint8Array | undefined;
-    expect(() => withViewingScalarFor(resolvePrivateKey(v.mnemonic), 0, 0, (s) => {
+    expect(() => withViewingScalarFor(resolvePrivateKey(v.mnemonic), 0, 0, network, (s) => {
       seen = s;
       throw new Error('boom');
     })).toThrow('boom');

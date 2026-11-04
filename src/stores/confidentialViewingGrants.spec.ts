@@ -1,7 +1,7 @@
 // src/stores/confidentialViewingGrants.spec.ts
 //
 // Who may read a user's confidential amounts. A grant is scoped to wallet + origin +
-// account + generation, revocable, and anything less specific authorizes nothing. The
+// purpose + account + generation (the CIP's Permission), revocable, and anything less specific authorizes nothing. The
 // second half drives the background request flow (confidentialViewingRequest.ts) with
 // the real grant store over in-memory storage and a real root key, stubbing only the
 // side-panel prompt and the password decryption.
@@ -16,8 +16,10 @@ import { resolvePrivateKey } from '@/shared/utils/resolver';
 import { APIError } from '@/chrome/config';
 import {
   addGrant,
-  hasGrant,
+  getGrant,
+  GRANT_OUTPUT_LIMIT,
   listGrants,
+  recordOutputs,
   revokeGrant,
   revokeGrantsForOrigin,
   type ConfidentialViewingGrant,
@@ -40,14 +42,20 @@ function memoryStorage(initial: unknown = undefined): GrantStorage & { value: un
 }
 
 const ORIGIN = 'https://cnote.example';
-const scope = { walletId: '7', origin: ORIGIN, accountIndex: 0, generation: 0 };
+const scope = { walletId: '7', origin: ORIGIN, purpose: 'viewing', accountIndex: 0, generation: 0 };
+// whether the scope has a usable grant: present and not lapsed (the old store's hasGrant)
+const hasGrant = async (s: typeof scope, storage: GrantStorage) => {
+  const g = await getGrant(s, storage);
+  return !!g && g.outputs <= GRANT_OUTPUT_LIMIT;
+};
 
-describe('confidential-viewing grants', () => {
-  it('matches only the exact wallet, origin, account and generation', async () => {
+describe('viewing grants', () => {
+  it('matches only the exact wallet, origin, purpose, account and generation', async () => {
     const storage = memoryStorage();
     await addGrant(scope, storage);
     expect(await hasGrant(scope, storage)).toBe(true);
     expect(await hasGrant({ ...scope, generation: 1 }, storage)).toBe(false);
+    expect(await hasGrant({ ...scope, purpose: 'msg-example' }, storage)).toBe(false);
     expect(await hasGrant({ ...scope, accountIndex: 1 }, storage)).toBe(false);
     expect(await hasGrant({ ...scope, walletId: '8' }, storage)).toBe(false);
     expect(await hasGrant({ ...scope, origin: 'https://cnote.example.evil.com' }, storage)).toBe(false);
@@ -58,9 +66,12 @@ describe('confidential-viewing grants', () => {
     const storage = memoryStorage([
       { origin: ORIGIN, grantedAt: 1 },
       { walletId: '7', origin: ORIGIN, grantedAt: 1 },
-      { walletId: '7', origin: ORIGIN, accountIndex: 0, grantedAt: 1 },
-      { walletId: 7, origin: ORIGIN, accountIndex: 0, generation: 0, grantedAt: 1 },
-      { walletId: '7', origin: ORIGIN, accountIndex: '0', generation: 0, grantedAt: 1 },
+      { walletId: '7', origin: ORIGIN, purpose: 'viewing', accountIndex: 0, grantedAt: 1, outputs: 0 },
+      { walletId: 7, origin: ORIGIN, purpose: 'viewing', accountIndex: 0, generation: 0, grantedAt: 1, outputs: 0 },
+      { walletId: '7', origin: ORIGIN, purpose: 'viewing', accountIndex: 0, generation: '0', grantedAt: 1, outputs: 0 },
+      // the earlier prototype's shape: suite, label and index instead of purpose, account and generation
+      { walletId: '7', origin: ORIGIN, suite: 'jubjub', label: 'cip113-cnote', index: 0, grantedAt: 1, outputs: 0 },
+      { walletId: '7', origin: ORIGIN, accountIndex: 0, generation: 0, grantedAt: 1 },
       ORIGIN,
     ]);
     expect(await hasGrant(scope, storage)).toBe(false);
@@ -71,7 +82,7 @@ describe('confidential-viewing grants', () => {
     const storage = memoryStorage();
     await addGrant(scope, storage, () => 42);
     const reread = memoryStorage(storage.value);
-    expect(await listGrants(reread)).toEqual([{ ...scope, grantedAt: 42 }]);
+    expect(await listGrants(reread)).toEqual([{ ...scope, grantedAt: 42, outputs: 0 }]);
   });
 
   it('adding the same scope twice keeps one record', async () => {
@@ -107,9 +118,11 @@ describe('confidential-viewing grants', () => {
   });
 });
 
-describe('confidential-viewing request flow', () => {
+describe('viewing request flow', () => {
   const MNEMONIC = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
-  const VIEW_PUB_GEN0 = '68f88716c7eda97e5762dad7165caaf268907c8e6fea6cb525357547fa37c800';
+  // viewing / jubjub / generation 0 of this mnemonic for networkId 0 (the harness wallet is on Preview)
+  const VIEW_PUB_GEN0 = '1af10da99e3aa90549ab00a784071c013684e76c6905057f7d8c6688d58aa56a';
+  const KEY_REQUEST = { purpose: 'viewing', algorithm: 'jubjub' };
   const hex = (b: Uint8Array) => Buffer.from(b).toString('hex');
   // A real Epk.y: the y (32 bytes big-endian) of the ephemeral key e·G.
   const E = hex(bigintToBe32(publicKeyY(ephemeralForTest(3))));
@@ -120,7 +133,9 @@ describe('confidential-viewing request flow', () => {
   const noteDatum = (e: string) => hex(noteDatumBytes(commitmentBytes(5n, 7n), Buffer.from(e, 'hex'), new Uint8Array(64).fill(9)));
   let producingCbor = '';
   let REF = '';
-  const note = (e: string) => ({ ephemeralPublicKeyHex: e, outRef: REF });
+  const note = (e: string) => ({ ephemeralPublicKeyHex: e, ref: REF });
+  const ecdhData = (requests: unknown[], extra: object = {}) => ({ requests, key: { ...KEY_REQUEST, ...extra } });
+  const getKey = (extra: object = {}) => ({ key: { ...KEY_REQUEST, ...extra } });
 
   beforeAll(async () => {
     await ready();
@@ -166,8 +181,12 @@ describe('confidential-viewing request flow', () => {
       isWhitelisted: (o) => state.whitelisted && o === ORIGIN,
       isLocked: () => state.locked,
       activeWallet: () => state.wallet,
-      hasGrant: (s) => hasGrant(s, storage),
-      addGrant: (s) => addGrant(s, storage),
+      networkMagic: () => 2,
+      getGrant: (s) => getGrant(s, storage),
+      addGrant: (s, outputs) => addGrant(s, storage, undefined, outputs),
+      recordOutputs: (s, count) => recordOutputs(s, count, storage),
+      cachedKey: async () => null,
+      cacheKey: async () => {},
       prompt,
       withRootKey: withRootKey as ConfidentialViewingDeps['withRootKey'],
       fetchTransactionsCbor: async (hashes) => hashes.filter((h) => REF.startsWith(h)).map((h) => ({ tx_hash: h, cbor: producingCbor })),
@@ -180,43 +199,47 @@ describe('confidential-viewing request flow', () => {
 
   it('first use shows the consent screen, then records a grant for that exact scope', async () => {
     const h = harness();
-    const reply = await runConfidentialViewingRequest('getViewingKey', ORIGIN, { generation: 0 }, undefined, h.deps);
-    expect(reply).toEqual({ data: expect.objectContaining({ publicKeyHex: VIEW_PUB_GEN0, path: "m/1852'/1815'/0'/6/0'" }) });
-    expect(h.prompt).toHaveBeenCalledWith(expect.objectContaining({ consent: true, website: ORIGIN, generation: 0 }));
+    const reply = await runConfidentialViewingRequest('getPublicKey', ORIGIN, getKey(), undefined, h.deps);
+    expect(reply).toEqual({ data: expect.objectContaining({ publicKeyHex: VIEW_PUB_GEN0, path: "m/1852'/1815'/0'/6/0'", generation: 0 }) });
+    expect(h.prompt).toHaveBeenCalledWith(expect.objectContaining({ consent: true, website: ORIGIN, purpose: 'viewing', algorithm: 'jubjub', generation: 0 }));
     expect(await listGrants(h.storage)).toEqual([expect.objectContaining(scope)]);
 
-    await runConfidentialViewingRequest('ecdhBatch', ORIGIN, { notes: [note(E)] }, undefined, h.deps);
-    expect(h.prompt).toHaveBeenLastCalledWith(expect.objectContaining({ consent: false, op: 'ecdhBatch', count: 1 }));
+    await runConfidentialViewingRequest('ecdhBatch', ORIGIN, ecdhData([note(E)]), undefined, h.deps);
+    expect(h.prompt).toHaveBeenLastCalledWith(expect.objectContaining({ consent: false, op: 'ecdh', count: 1 }));
   });
 
   it('a new generation is a new consent', async () => {
     const h = harness();
-    await runConfidentialViewingRequest('getViewingKey', ORIGIN, { generation: 0 }, undefined, h.deps);
-    await runConfidentialViewingRequest('getViewingKey', ORIGIN, { generation: 1 }, undefined, h.deps);
+    await runConfidentialViewingRequest('getPublicKey', ORIGIN, getKey(), undefined, h.deps);
+    await runConfidentialViewingRequest('getPublicKey', ORIGIN, getKey({ generation: 1 }), undefined, h.deps);
     expect(h.prompt).toHaveBeenLastCalledWith(expect.objectContaining({ consent: true, generation: 1 }));
   });
 
   it('a declined prompt is Refused and records nothing', async () => {
     const h = harness({ prompt: async () => { throw new Error('user_rejected'); } });
-    expect(await runConfidentialViewingRequest('getViewingKey', ORIGIN, {}, undefined, h.deps)).toEqual({ error: APIError.Refused });
+    expect(await runConfidentialViewingRequest('getPublicKey', ORIGIN, getKey(), undefined, h.deps)).toEqual({ error: APIError.Refused });
     expect(await listGrants(h.storage)).toEqual([]);
   });
 
   it('a revoked grant brings the consent screen back', async () => {
     const h = harness();
-    await runConfidentialViewingRequest('getViewingKey', ORIGIN, {}, undefined, h.deps);
+    await runConfidentialViewingRequest('getPublicKey', ORIGIN, getKey(), undefined, h.deps);
     await revokeGrant(scope, h.storage);
-    await runConfidentialViewingRequest('getViewingKey', ORIGIN, {}, undefined, h.deps);
+    await runConfidentialViewingRequest('getPublicKey', ORIGIN, getKey(), undefined, h.deps);
     expect(h.prompt).toHaveBeenLastCalledWith(expect.objectContaining({ consent: true }));
   });
 
   it('refuses a non-connected origin, a locked wallet and another account before prompting', async () => {
     const h = harness();
-    expect(await runConfidentialViewingRequest('getViewingKey', 'https://evil.example', {}, undefined, h.deps)).toEqual({ error: APIError.Refused });
+    expect(await runConfidentialViewingRequest('getPublicKey', 'https://evil.example', getKey(), undefined, h.deps)).toEqual({ error: APIError.Refused });
     h.state.locked = true;
-    expect(await runConfidentialViewingRequest('getViewingKey', ORIGIN, {}, undefined, h.deps)).toEqual({ error: APIError.Refused });
+    expect(await runConfidentialViewingRequest('getPublicKey', ORIGIN, getKey(), undefined, h.deps)).toEqual({ error: APIError.Refused });
     h.state.locked = false;
-    expect(await runConfidentialViewingRequest('getViewingKey', ORIGIN, { accountIndex: 1 }, undefined, h.deps)).toEqual({ error: APIError.Refused });
+    // The v1 "another account" request no longer exists (accountIndex is gone, the wallet is account 0): the
+    // closest equivalent is a request the wallet may not answer at all, here a mainnet wallet.
+    const mainnet = harness({ networkMagic: () => 764824073 });
+    expect(await runConfidentialViewingRequest('getPublicKey', ORIGIN, getKey(), undefined, mainnet.deps)).toEqual({ error: APIError.Refused });
+    expect(mainnet.prompt).not.toHaveBeenCalled();
     expect(h.prompt).not.toHaveBeenCalled();
   });
 
@@ -236,19 +259,19 @@ describe('confidential-viewing request flow', () => {
     ]) {
       const h = harness();
       h.state.wallet = wallet;
-      expect(await runConfidentialViewingRequest('getViewingKey', ORIGIN, {}, undefined, h.deps)).toEqual({ error: APIError.Refused });
+      expect(await runConfidentialViewingRequest('getPublicKey', ORIGIN, getKey(), undefined, h.deps)).toEqual({ error: APIError.Refused });
       expect(h.prompt).not.toHaveBeenCalled();
       expect(h.withRootKey).not.toHaveBeenCalled();
     }
   });
 
-  it('a malformed point or index is InvalidRequest, before any prompt or derivation', async () => {
+  it('a malformed point or generation is InvalidRequest, before any prompt or derivation', async () => {
     const h = harness();
     for (const data of [
-      { notes: [note(E), note('xyz')] },
-      { notes: [] },
-      { notes: [note(E)], generation: -1 },
-      { notes: [note(E)], accountIndex: 1.5 },
+      ecdhData([note(E), note('xyz')]),
+      ecdhData([]),
+      ecdhData([note(E)], { generation: -1 }),
+      ecdhData([note(E)], { generation: 1.5 }),
     ]) {
       expect(await runConfidentialViewingRequest('ecdhBatch', ORIGIN, data, undefined, h.deps)).toEqual({ error: APIError.InvalidRequest });
     }
@@ -257,7 +280,7 @@ describe('confidential-viewing request flow', () => {
 
   it('a small-order point fails the whole batch with InvalidRequest and records no grant', async () => {
     const h = harness();
-    const reply = await runConfidentialViewingRequest('ecdhBatch', ORIGIN, { notes: [note(E), note('00'.repeat(32))] }, undefined, h.deps);
+    const reply = await runConfidentialViewingRequest('ecdhBatch', ORIGIN, ecdhData([note(E), note('00'.repeat(32))]), undefined, h.deps);
     expect(reply).toEqual({ error: APIError.InvalidRequest });
     expect(await listGrants(h.storage)).toEqual([]);
   });
@@ -268,27 +291,27 @@ describe('confidential-viewing request flow', () => {
       h.state.wallet = { id: '8', chain: 'Cardano', type: 'Normal', encryptionMethod: 'password', network: 'Preview' };
       return { password: 'pw' };
     });
-    expect(await runConfidentialViewingRequest('getViewingKey', ORIGIN, {}, undefined, h.deps)).toEqual({ error: APIError.AccountChange });
+    expect(await runConfidentialViewingRequest('getPublicKey', ORIGIN, getKey(), undefined, h.deps)).toEqual({ error: APIError.AccountChange });
     const h2 = harness({ prompt: async () => { throw new Error(WALLET_CHANGED_DURING_REQUEST); } });
-    expect(await runConfidentialViewingRequest('getViewingKey', ORIGIN, {}, undefined, h2.deps)).toEqual({ error: APIError.AccountChange });
+    expect(await runConfidentialViewingRequest('getPublicKey', ORIGIN, getKey(), undefined, h2.deps)).toEqual({ error: APIError.AccountChange });
     expect(h.withRootKey).not.toHaveBeenCalled();
   });
 
   it('a site disconnected during the prompt is Refused', async () => {
     const h = harness();
     h.prompt.mockImplementationOnce(async () => { h.state.whitelisted = false; return { password: 'pw' }; });
-    expect(await runConfidentialViewingRequest('getViewingKey', ORIGIN, {}, undefined, h.deps)).toEqual({ error: APIError.Refused });
+    expect(await runConfidentialViewingRequest('getPublicKey', ORIGIN, getKey(), undefined, h.deps)).toEqual({ error: APIError.Refused });
     expect(h.withRootKey).not.toHaveBeenCalled();
   });
 
   it('a failed decryption is an internal error and records no grant', async () => {
     const h = harness({ prompt: async () => ({ password: 'wrong' }) });
-    expect(await runConfidentialViewingRequest('getViewingKey', ORIGIN, {}, undefined, h.deps)).toEqual({ error: APIError.InternalError });
+    expect(await runConfidentialViewingRequest('getPublicKey', ORIGIN, getKey(), undefined, h.deps)).toEqual({ error: APIError.InternalError });
     expect(await listGrants(h.storage)).toEqual([]);
   });
 
   it('an approval without a password is Refused', async () => {
     const h = harness({ prompt: async () => ({}) });
-    expect(await runConfidentialViewingRequest('getViewingKey', ORIGIN, {}, undefined, h.deps)).toEqual({ error: APIError.Refused });
+    expect(await runConfidentialViewingRequest('getPublicKey', ORIGIN, getKey(), undefined, h.deps)).toEqual({ error: APIError.Refused });
   });
 });

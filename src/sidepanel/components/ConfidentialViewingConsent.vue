@@ -10,19 +10,19 @@
       </div>
     </div>
 
-    <!-- Consent: labelled by effect, not a signature prompt (docs/cip30-extension.md §2 in the dApp repo). -->
+    <!-- Consent: labelled by effect, not a signature prompt (the Encryption Keys CIP's Permission). -->
     <template v-if="payload.consent">
-      <p class="white--text text-body-2 mb-2">{{ $t('confidentialViewing.consentLead', { origin: domain }) }}</p>
+      <p class="white--text text-body-2 mb-2">{{ $t('confidentialViewing.consentLead', { origin: domain, label: labelText }) }}</p>
       <p class="grey--text text-caption mb-2">{{ $t('confidentialViewing.consentWhy') }}</p>
     </template>
-    <p v-else-if="payload.op === 'getViewingKey'" class="white--text text-body-2 mb-2">
-      {{ $t('confidentialViewing.unlockKey', { origin: domain }) }}
+    <p v-else-if="payload.op === 'getPublicKey'" class="white--text text-body-2 mb-2">
+      {{ $t('confidentialViewing.unlockKey', { origin: domain, label: labelText }) }}
     </p>
     <p v-else class="white--text text-body-2 mb-2">
-      {{ $t('confidentialViewing.unlockAmounts', { origin: domain, count: payload.count }) }}
+      {{ $t('confidentialViewing.unlockAmounts', { origin: domain, count: payload.count, label: labelText }) }}
     </p>
     <p class="grey--text text-caption mb-3">
-      {{ $t('confidentialViewing.scope', { account: payload.accountIndex, generation: payload.generation }) }}
+      {{ $t('confidentialViewing.scope', { purpose: payload.purpose, algorithm: payload.algorithm, generation: payload.generation }) }}
     </p>
 
     <p class="grey--text text-caption mb-2">{{ $t('confidentialViewing.passwordHint') }}</p>
@@ -47,10 +47,10 @@
 
 <script setup lang="ts">
 /**
- * Side-panel prompt for `api.experimental.confidentialViewing` (src/chrome/confidentialViewing.ts).
+ * Side-panel prompt for `api.experimental.encryptionKeys` (src/chrome/confidentialViewing.ts).
  *
- * Two modes, chosen by the background: the consent screen when no grant exists yet for
- * this wallet, origin, account and generation, and a password prompt otherwise. The
+ * Two modes, chosen by the background: the consent screen when no usable grant exists for
+ * this wallet, origin, purpose, account and generation, and a password prompt otherwise. The
  * password is checked here first so a typo can be corrected in place, then handed back
  * on the request's own port; the background derives the viewing key, computes, and wipes.
  * This component never sees a key or a shared secret.
@@ -80,6 +80,8 @@ const error = ref('');
 
 // The host for https, the full origin with its scheme for anything else (consentOrigin.ts).
 const domain = computed(() => consentOriginLabel(props.payload.website));
+// The purpose's consent wording (only known purposes reach the prompt).
+const labelText = computed(() => props.payload.purposeName);
 
 watch(() => props.payload, () => {
   password.value = '';

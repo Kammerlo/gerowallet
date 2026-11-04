@@ -508,3 +508,41 @@ describe('panel helpers', () => {
     expect(cip113SignResponse({ phase: 'verified', holdId: HOLD, acknowledged: false })).toBeNull();
   });
 });
+
+describe('a note Gero cannot read is unreadable, never "not a note" (notes CIP §2, rules 5, 8 and 11)', () => {
+  /** A note of format `k` (Constr k), otherwise exactly the sealed format-0 note. */
+  const format = (k: 1 | 7, datumHex: string) => {
+    expect(datumHex.startsWith('d879')).toBe(true);
+    return `${k === 1 ? 'd87a' : 'd90500'}${datumHex.slice(4)}`;
+  };
+
+  it('an own output of a policy the user does not spend, holding a note of an unknown format, blocks (rule 11)', () => {
+    const s = transfer();
+    for (const k of [1, 7] as const) {
+      const payout = out(plbAddress(OWN_STAKE), [[unit(J, 1), 1n]], format(k, seal(9n, 4n, SK0)));
+      expect(verify({ ...s, outputs: [...s.outputs, payout] }), `format ${k}`).toEqual({ ok: false, blocked: 'change-unreadable' });
+    }
+  });
+
+  it('so does one whose format-0 ciphertext has a width Gero does not open', () => {
+    const s = transfer();
+    const odd = bytesToHex(noteDatumBytes(commitmentBytes(9n, 4n), bigintToBe32(publicKeyY(ephemeralForTest(7))), new Uint8Array(39)));
+    const payout = out(plbAddress(OWN_STAKE), [[unit(J, 1), 1n]], odd);
+    expect(verify({ ...s, outputs: [...s.outputs, payout] })).toEqual({ ok: false, blocked: 'change-unreadable' });
+  });
+
+  it('an own note being spent in an unknown format refuses (rules 5 and 8)', () => {
+    const s = transfer();
+    const unknown = produce([out(plbAddress(OWN_STAKE), [[unit(P, 9), 1n]], format(1, seal(5n, 6n, SK0)))], s.producing);
+    expect(verify({ ...s, inputs: [...s.inputs, unknown] })).toEqual({ ok: false, blocked: 'own-input-unreadable' });
+  });
+
+  it('a datum that is not note-shaped still leaves an unspent policy without a figure, unblocked', () => {
+    const s = transfer();
+    const plain = out(plbAddress(OWN_STAKE), [[unit(J, 1), 1n]], 'd87980');
+    expect(linesOf(verify({ ...s, outputs: [...s.outputs, plain] }))).toEqual([
+      { policyId: P, plbHash: PLB, delta: '-60' },
+      { policyId: J, plbHash: PLB, delta: null },
+    ]);
+  });
+});

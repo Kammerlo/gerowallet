@@ -17,9 +17,11 @@ import {
   signTx,
   submitTx,
   getNetworkMagic,
-  confidentialViewingGetViewingKey,
-  confidentialViewingEcdhBatch,
-  type ConfidentialNoteRef,
+  encryptionKeysGetPublicKey,
+  encryptionKeysEcdh,
+  encryptionKeysEcdhBatch,
+  type EcdhRequest,
+  type KeySelector,
 } from './webpage';
 import {
   btcRequestAccounts,
@@ -88,16 +90,12 @@ const geroCardanoProvider = {
         submitTx: (tx: string) => submitTx(tx),
         // Experimental, unnumbered: present on every enabled api, deliberately NOT
         // reported by getExtensions() (that list is for numbered CIPs). Each call asks
-        // for its own consent in the wallet; see src/chrome/confidentialViewing.ts.
+        // for its own consent in the wallet; see src/chrome/confidentialViewing.ts (encryption keys).
         experimental: {
-          confidentialViewing: {
-            getViewingKey: (accountIndex?: number, generation?: number) =>
-              confidentialViewingGetViewingKey(accountIndex, generation),
-            // v2 (ref-scoped): each note is { ephemeralPublicKeyHex, outRef: "<txId>#<index>" }.
-            viewingKeyEcdh: async (note: ConfidentialNoteRef, accountIndex?: number, generation?: number) =>
-              (await confidentialViewingEcdhBatch([note], accountIndex, generation))[0],
-            viewingKeyEcdhBatch: (notes: ConfidentialNoteRef[], accountIndex?: number, generation?: number) =>
-              confidentialViewingEcdhBatch(notes, accountIndex, generation),
+          encryptionKeys: {
+            getPublicKey: (key: KeySelector) => encryptionKeysGetPublicKey(key),
+            ecdh: (request: EcdhRequest, key: KeySelector) => encryptionKeysEcdh(request, key),
+            ecdhBatch: (requests: EcdhRequest[], key: KeySelector) => encryptionKeysEcdhBatch(requests, key),
           },
         },
       }

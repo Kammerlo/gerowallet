@@ -1,4 +1,4 @@
-// Deleting a wallet also removes its confidential-viewing grants (who may read its
+// Deleting a wallet also removes its viewing grants (who may read its
 // confidential amounts), and nobody else's. Same harness as deleteWalletLeftovers.spec.ts:
 // real (in-memory) IndexedDB and a chrome.storage.local stand-in.
 import 'fake-indexeddb/auto';
@@ -31,11 +31,11 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe('deleteWallet and confidential-viewing grants', () => {
+describe('deleteWallet and viewing grants', () => {
   it("removes the deleted wallet's grants and keeps every other wallet's", async () => {
     const id = await createNewWallet('Doomed', 'icon', Theme.GERO, MNEMONIC, PASSWORD, Blockchain.CARDANO, Network.PREVIEW);
     const other = String(id + 1000);
-    const grant = (walletId: string, origin: string) => ({ walletId, origin, accountIndex: 0, generation: 0, grantedAt: 1 });
+    const grant = (walletId: string, origin: string) => ({ walletId, origin, purpose: 'viewing', accountIndex: 0, generation: 0, grantedAt: 1, outputs: 0 });
     local[CONFIDENTIAL_VIEWING_GRANTS_KEY] = [
       grant(String(id), 'https://cnote.example'),
       grant(String(id), 'https://other.example'),

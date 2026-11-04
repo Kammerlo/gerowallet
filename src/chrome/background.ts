@@ -26,7 +26,8 @@ import { createCip113Verifier } from '@/chrome/cip113VerifiedSummary';
 import { approvalStillValid } from '@/chrome/approvalRelease';
 import { runConfidentialViewingRequest, type ConfidentialViewingDeps, type ConfidentialViewingOp } from '@/chrome/confidentialViewingRequest';
 import { runRevealRequest, type RevealReply } from '@/chrome/cip113RevealRequest';
-import { addGrant as addConfidentialViewingGrant, hasGrant as hasConfidentialViewingGrant, listGrants as listConfidentialViewingGrants } from '@/stores/confidentialViewingGrants';
+import { addGrant as addConfidentialViewingGrant, getGrant as getConfidentialViewingGrant, listGrants as listConfidentialViewingGrants, recordOutputs as recordConfidentialViewingOutputs, dropLegacyEncryptionKeyState } from '@/stores/confidentialViewingGrants';
+import { cacheEncryptionKey, cachedEncryptionKey } from '@/stores/encryptionKeyCache';
 import { authorizationStillHolds, sessionAuthorizesWallet } from '@/services/walletConnect/sessionBinding';
 import { embeddingSite } from '@/chrome/originBinding';
 import { installMoonpayFrameRule } from '@/chrome/moonpayFrameRule';
@@ -1516,11 +1517,15 @@ app.add(METHOD.signData, (request, sendResponse) => {
   }
 });
 
-// ── Experimental CIP-30 confidential-viewing extension ──────────────────────
-// api.experimental.confidentialViewing (confidentialViewing.ts). Every call shows a
-// side-panel prompt: the consent screen while no grant exists for this wallet, origin,
-// account and generation, a password prompt otherwise. The viewing key is derived from
-// the root key, used and wiped within the call; the page gets public data only.
+// ── Experimental CIP-30 encryption-keys extension ───────────────────────────
+// api.experimental.encryptionKeys (confidentialViewing.ts; the Web-Wallet Bridge - Encryption
+// Keys CIP). Every key agreement shows a side-panel prompt: the consent screen while no usable
+// grant exists for this wallet, origin, purpose, account and generation, a password prompt
+// otherwise. The key is derived from the root key for the wallet's own networkId, used and wiped
+// within the call; the page gets public data only. The earlier prototype's grants and cached
+// keys (another tag, so keys nobody holds any more) are deleted once per worker start.
+void dropLegacyEncryptionKeyState().catch(() => undefined);
+
 function confidentialViewingDeps(tabId: number | undefined, panelOpenAttempted: boolean): ConfidentialViewingDeps {
   return {
     isWhitelisted: (origin) => WalletStore.isWhitelisted(origin),
@@ -1550,8 +1555,21 @@ function confidentialViewingDeps(tabId: number | undefined, panelOpenAttempted: 
       if (!context || context.network === Network.MAINNET) return null;
       return { plbHashes: context.plbHashes, ownStakeKeyHash: context.ownStakeKeyHash, ownPaymentKeyHashes: context.ownPaymentKeyHashes };
     },
-    hasGrant: (scope) => hasConfidentialViewingGrant(scope),
-    addGrant: (scope) => addConfidentialViewingGrant(scope),
+    networkMagic: () => {
+      const wallet = WalletStore.state.loggedWallet as { chain?: string; network?: string } | null;
+      if (!wallet?.chain || !wallet.network) return null;
+      try {
+        const magic = networks.resolveNetworkMagic(wallet.chain, wallet.network);
+        return Number.isInteger(magic) ? magic : null;
+      } catch {
+        return null;
+      }
+    },
+    getGrant: (scope) => getConfidentialViewingGrant(scope),
+    addGrant: (scope, outputs) => addConfidentialViewingGrant(scope, undefined, undefined, outputs),
+    recordOutputs: (scope, count) => recordConfidentialViewingOutputs(scope, count),
+    cachedKey: (walletId, scope) => cachedEncryptionKey(walletId, scope),
+    cacheKey: (walletId, scope, info) => cacheEncryptionKey(walletId, scope, info),
     prompt: (payload) => {
       // Same routing as signTx: this tab's panel, else any open panel, else park behind
       // the toolbar badge until the user opens one (redeliverParkedRequests).
@@ -1605,26 +1623,22 @@ function answerConfidentialViewing(
     .then((reply) => sendResponse({ id: request.id, ...reply, target: TARGET, sender: SENDER.extension }));
 }
 
-app.add(METHOD.confidentialViewingGetViewingKey, async (request, sendResponse) => {
-  const panelOpenAttempted = openPanelWhileGestureLive(request);
-  await booted();
-  // Fast-pathed past the relay's whitelist pre-check (messaging.ts), so gate here.
-  if (!WalletStore.isWhitelisted(request.origin)) {
-    sendResponse({ id: request.id, error: APIError.Refused, target: TARGET, sender: SENDER.extension });
-    return;
-  }
-  answerConfidentialViewing('getViewingKey', request, sendResponse, panelOpenAttempted);
-});
+function addEncryptionKeysMethod(method: string, op: ConfidentialViewingOp): void {
+  app.add(method, async (request, sendResponse) => {
+    const panelOpenAttempted = openPanelWhileGestureLive(request);
+    await booted();
+    // Fast-pathed past the relay's whitelist pre-check (messaging.ts), so gate here.
+    if (!WalletStore.isWhitelisted(request.origin)) {
+      sendResponse({ id: request.id, error: APIError.Refused, target: TARGET, sender: SENDER.extension });
+      return;
+    }
+    answerConfidentialViewing(op, request, sendResponse, panelOpenAttempted);
+  });
+}
 
-app.add(METHOD.confidentialViewingEcdhBatch, async (request, sendResponse) => {
-  const panelOpenAttempted = openPanelWhileGestureLive(request);
-  await booted();
-  if (!WalletStore.isWhitelisted(request.origin)) {
-    sendResponse({ id: request.id, error: APIError.Refused, target: TARGET, sender: SENDER.extension });
-    return;
-  }
-  answerConfidentialViewing('ecdhBatch', request, sendResponse, panelOpenAttempted);
-});
+addEncryptionKeysMethod(METHOD.encryptionKeysGetPublicKey, 'getPublicKey');
+addEncryptionKeysMethod(METHOD.encryptionKeysEcdh, 'ecdh');
+addEncryptionKeysMethod(METHOD.encryptionKeysEcdhBatch, 'ecdhBatch');
 
 /**
  * CIP-113 preflight: refuse to sign a transaction spending one of this wallet's

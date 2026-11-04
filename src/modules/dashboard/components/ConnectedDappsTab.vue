@@ -27,7 +27,7 @@
       </v-card-text>
     </v-card>
 
-    <!-- Confidential-viewing grants (experimental CIP-30 extension) -->
+    <!-- Encryption-key grants (experimental CIP-30 extension) -->
     <v-card v-if="viewingGrants.length > 0" flat class="transparent mt-4">
       <v-card-title class="px-0 py-2 d-flex align-center">
         <v-icon size="18" class="mr-2">mdi-eye-lock-outline</v-icon>
@@ -35,11 +35,11 @@
       </v-card-title>
       <v-card-text class="px-0">
         <v-list dense class="transparent">
-          <v-list-item v-for="grant in viewingGrants" :key="`${grant.origin}|${grant.accountIndex}|${grant.generation}`" class="px-0">
+          <v-list-item v-for="grant in viewingGrants" :key="`${grant.origin}|${grant.purpose}|${grant.accountIndex}|${grant.generation}`" class="px-0">
             <v-list-item-content>
               <v-list-item-title>{{ grant.origin }}</v-list-item-title>
               <v-list-item-subtitle>
-                {{ $t('confidentialViewing.scope', { account: grant.accountIndex, generation: grant.generation }) }}
+                {{ $t('confidentialViewing.scope', { purpose: grant.purpose, algorithm: grantAlgorithms(grant.purpose), generation: grant.generation }) }}
               </v-list-item-subtitle>
             </v-list-item-content>
             <v-list-item-action>
@@ -204,6 +204,7 @@ import WalletStore, { walletStore } from '@/stores/walletStore';
 import { walletConnectState } from '@/stores/walletConnectStore';
 import { featureFlagsStore } from '@/stores/featureFlagsStore';
 import { Messaging } from '@/chrome/messaging';
+import { KNOWN_PURPOSES } from '@/chrome/confidentialViewing';
 import { MessageTypes } from '@/models/MessageTypes';
 import WalletConnectPairDialog from '@/modules/walletconnect/dialogs/WalletConnectPairDialog.vue';
 import Cip45PairDialog from '@/modules/cip45/dialogs/Cip45PairDialog.vue';
@@ -274,6 +275,8 @@ const remove = () => {
 // Confidential-viewing grants: read from chrome.storage.local, which the background
 // also reads on every request, so a revoke here applies to the next call.
 const viewingGrants = ref<ConfidentialViewingGrant[]>([]);
+// A grant names its purpose; the algorithms are the purpose's own (KNOWN_PURPOSES).
+const grantAlgorithms = (purpose: string) => (KNOWN_PURPOSES[purpose]?.algorithms ?? []).join('/');
 
 async function loadViewingGrants() {
   const walletId = loggedWallet.value?.id;

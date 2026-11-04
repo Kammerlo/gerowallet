@@ -55,7 +55,8 @@ import { encryptWithPassword } from '@/shared/utils/crypto';
 import { CIP113_SIGN_REFUSAL_MESSAGE } from './config';
 import { Cip113SignAuthorizations, setCip113HeldTxGuard, type Cip113SignEvidence } from './cip113SignGate';
 import { ownSignedOutputsScope, recordOwnSignedTx } from './ownSignedOutputs';
-import { viewingKeyInfo, viewingScalarFromKeyMaterial } from './confidentialViewing';
+import { encryptionKeyInfo, encryptionNetworkIdFor, VIEWING_PURPOSE, viewingScalarFromKeyMaterial } from './confidentialViewing';
+import networks from '@/utils/networks';
 import { beToBigint, bigintToBe32, publicKeyY } from './confidentialNoteCipher';
 import {
   Cip113HoldNotSigned,
@@ -68,6 +69,8 @@ import { Blockchain, Network, type Keys } from '@/models/types';
 import vectorsFile from './confidentialViewing.vectors.json';
 
 const MNEMONIC = vectorsFile.vectors[0].mnemonic;
+// The hold path derives for the wallet's own network (bootWallet defaults to Preview), never the vectors' network 1.
+const WALLET_NETWORK_ID = encryptionNetworkIdFor(networks.resolveNetworkMagic(Blockchain.CARDANO, Network.PREVIEW));
 const PW = 'correct horse battery staple';
 const H = 0x80000000;
 const PLB = '35622813d81ba2d6e068c7d52f6fdad5aa2a5d84b212ec3e28716c16';
@@ -379,7 +382,7 @@ describe('WalletBg.signHoldPath', () => {
       }
       return false;
     })).rejects.toBeInstanceOf(Cip113HoldNotSigned);
-    expect(publics).toEqual([0, 1, 3].map((g) => viewingKeyInfo(root, 0, g).publicKeyHex));
+    expect(publics).toEqual([0, 1, 3].map((g) => encryptionKeyInfo(root, 0, { purpose: VIEWING_PURPOSE, algorithm: 'jubjub', generation: g, networkId: WALLET_NETWORK_ID }).publicKeyHex));
     expect(() => keys!.viewingKey(0)).toThrow();
     // Generations are non-negative integers only.
     await bg.signHoldPath(PW, transfer(), async (k) => {
@@ -451,7 +454,7 @@ describe('WalletBg.signHoldPath', () => {
       const secrets = [PW, root.hex(), account.hex(), MNEMONIC];
       for (const generation of [0, 1]) {
         const material = new Uint8Array(account.derive([6, H + generation]).toRawKey().bytes());
-        secrets.push(Buffer.from(viewingScalarFromKeyMaterial(material)).toString('hex'));
+        secrets.push(Buffer.from(viewingScalarFromKeyMaterial(material, WALLET_NETWORK_ID)).toString('hex'));
       }
       const seen = JSON.stringify([sinks, replies], (_k, v) => (typeof v === 'bigint' ? v.toString() : v));
       for (const secret of secrets) expect(seen).not.toContain(secret);

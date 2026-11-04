@@ -1,8 +1,8 @@
 // src/chrome/confidentialViewing.spec.ts
 //
-// The confidential-viewing key is only useful if it is byte-identical to what the dApp
-// derives from the same mnemonic, so the vectors are the dApp's own (v2: a Jubjub scalar
-// and PK.y per account, generation 0; cip-113-private-rwa-tokens `frontend/src/lib/cip1852.vectors.json`,
+// The viewing key is only useful if it is byte-identical to what the dApp
+// derives from the same mnemonic, so the vectors are the dApp's own (a Jubjub scalar
+// and PK.y per account, key index 0, on the file's network; cip-113-private-rwa-tokens `frontend/src/lib/cip1852.vectors.json`,
 // verified there against @cardano-sdk/crypto), copied verbatim. The root key comes from Gero's own
 // `resolvePrivateKey`, the function that produced every stored software-wallet root key.
 import { describe, it, expect, beforeAll } from 'vitest';
@@ -24,7 +24,9 @@ interface Vector {
   viewingSkHex: string;
 }
 
-const { vectors, dst } = vectorsFile as { dst: string; vectors: Vector[] };
+const { vectors, dst, network } = vectorsFile as { dst: string; network: number; vectors: Vector[] };
+/** What the file's vectors are derived for: the CIP-113 notes' key (viewing, jubjub) for the file's networkId. */
+const scopeOf = (generation: number): cv.KeyScope => ({ purpose: cv.VIEWING_PURPOSE, algorithm: 'jubjub', generation, networkId: network });
 
 const hex = (b: Uint8Array) => Buffer.from(b).toString('hex');
 const y32 = (y: bigint) => hex(bigintToBe32(y));
@@ -39,18 +41,20 @@ beforeAll(async () => {
 });
 
 describe('confidential viewing key — dApp conformance vectors', () => {
-  it('uses the same domain-separation tag as the dApp', () => {
-    expect(cv.VIEWING_KEY_DST).toBe(dst);
-    expect(dst).toBe('cip1233-poc/viewing-key/jubjub-v1');
+  it('uses the same domain-separation tag as the dApp, the CIP\'s, typed here from the CIP', () => {
+    expect(cv.encryptionKeyInfoString(cv.VIEWING_PURPOSE, 'jubjub', network)).toBe(dst);
+    expect(dst).toBe('cip????/viewing/jubjub/net0/v1');
+    expect(cv.encryptionKeyInfoString('viewing', 'jubjub', 1)).toBe('cip????/viewing/jubjub/net1/v1');
   });
 
   for (const v of vectors) {
     it(`reproduces: ${v.note} (account ${v.account}, generation ${v.generation})`, () => {
       const root = resolvePrivateKey(v.mnemonic);
-      const info = cv.viewingKeyInfo(root, v.account, v.generation);
+      const info = cv.encryptionKeyInfo(root, v.account, scopeOf(v.generation));
       expect(info).toEqual({
-        publicKeyHex: v.viewingPubKeyHex,
+        purpose: 'viewing',
         algorithm: 'jubjub',
+        publicKeyHex: v.viewingPubKeyHex,
         accountIndex: v.account,
         generation: v.generation,
         path: v.path,
@@ -60,7 +64,7 @@ describe('confidential viewing key — dApp conformance vectors', () => {
 
   it('maps the pinned key material to the pinned scalar and public key (scalar mapping alone)', () => {
     for (const v of vectors) {
-      const scalar = cv.viewingScalarFromKeyMaterial(Buffer.from(v.keyMaterialHex, 'hex'));
+      const scalar = cv.viewingScalarFromKeyMaterial(Buffer.from(v.keyMaterialHex, 'hex'), network);
       expect(scalar).toHaveLength(32);
       expect(hex(scalar)).toBe(v.viewingSkHex);
       expect(y32(publicKeyY(beToBigint(scalar)))).toBe(v.viewingPubKeyHex);
@@ -68,15 +72,15 @@ describe('confidential viewing key — dApp conformance vectors', () => {
   });
 });
 
-describe('viewingKeyEcdhBatch', () => {
+describe('encryptionKeyEcdh', () => {
   const v = vectors[0];
   const root = () => resolvePrivateKey(v.mnemonic);
-  const scalar = () => cv.viewingScalarFromKeyMaterial(Buffer.from(v.keyMaterialHex, 'hex'));
+  const scalar = () => cv.viewingScalarFromKeyMaterial(Buffer.from(v.keyMaterialHex, 'hex'), network);
 
   it('returns S.y = y(sk_view · Epk), which the sender reproduces from its ephemeral secret', () => {
     const e = ephemeralForTest(7);
     const epk = epkYHex(7);
-    const [shared] = cv.viewingKeyEcdhBatch(root(), 0, 0, [cv.parseEphemeralPublicKey(epk)]);
+    const [shared] = cv.encryptionKeyEcdh(root(), 0, scopeOf(0), [cv.parseEphemeralPublicKey(epk)]);
     // The sender computes y(e · PK) from the published PK.y.
     const senderS = pointFromY(BigInt(`0x${v.viewingPubKeyHex}`))!.multiply(e).toAffine().y;
     expect(shared).toBe(y32(senderS));
@@ -85,37 +89,37 @@ describe('viewingKeyEcdhBatch', () => {
 
   it('answers in request order', () => {
     const Es = [1, 2, 3].map(epkYHex);
-    const out = cv.viewingKeyEcdhBatch(root(), 0, 0, Es.map((e) => cv.parseEphemeralPublicKey(e)));
+    const out = cv.encryptionKeyEcdh(root(), 0, scopeOf(0), Es.map((e) => cv.parseEphemeralPublicKey(e)));
     expect(out).toEqual(Es.map((e) => y32(sharedSecretY(beToBigint(scalar()), BigInt(`0x${e}`))!)));
     expect(new Set(out).size).toBe(3);
   });
 
   for (const point of SMALL_ORDER) {
     it(`rejects the small-order point ${point.slice(0, 8)}…`, () => {
-      expect(() => cv.viewingKeyEcdhBatch(root(), 0, 0, [cv.parseEphemeralPublicKey(point)]))
+      expect(() => cv.encryptionKeyEcdh(root(), 0, scopeOf(0), [cv.parseEphemeralPublicKey(point)]))
         .toThrow(expect.objectContaining({ kind: 'InvalidRequest' }));
     });
   }
 
   it('rejects a y with no curve point', () => {
-    expect(cv.viewingKeyEcdhBatch(root(), 0, 0, [cv.parseEphemeralPublicKey(epkYHex(4))])).toHaveLength(1); // control
-    expect(() => cv.viewingKeyEcdhBatch(root(), 0, 0, [cv.parseEphemeralPublicKey(NO_CURVE_POINT)]))
+    expect(cv.encryptionKeyEcdh(root(), 0, scopeOf(0), [cv.parseEphemeralPublicKey(epkYHex(4))])).toHaveLength(1); // control
+    expect(() => cv.encryptionKeyEcdh(root(), 0, scopeOf(0), [cv.parseEphemeralPublicKey(NO_CURVE_POINT)]))
       .toThrow(expect.objectContaining({ kind: 'InvalidRequest' }));
   });
 
   it('fails the whole batch when one entry is small-order (all or nothing)', () => {
     const good = cv.parseEphemeralPublicKey(epkYHex(9));
-    expect(cv.viewingKeyEcdhBatch(root(), 0, 0, [good, good])).toHaveLength(2); // control
+    expect(cv.encryptionKeyEcdh(root(), 0, scopeOf(0), [good, good])).toHaveLength(2); // control
     const batch = [good, cv.parseEphemeralPublicKey(SMALL_ORDER[2]), good];
     let result: string[] | undefined;
-    expect(() => { result = cv.viewingKeyEcdhBatch(root(), 0, 0, batch); })
+    expect(() => { result = cv.encryptionKeyEcdh(root(), 0, scopeOf(0), batch); })
       .toThrow(expect.objectContaining({ kind: 'InvalidRequest' }));
     expect(result).toBeUndefined();
   });
 
   it('never exposes the scalar or the key material', () => {
-    const info = cv.viewingKeyInfo(root(), 0, 0);
-    const outputs = JSON.stringify([info, cv.viewingKeyEcdhBatch(root(), 0, 0, [cv.parseEphemeralPublicKey(epkYHex(5))])]);
+    const info = cv.encryptionKeyInfo(root(), 0, scopeOf(0));
+    const outputs = JSON.stringify([info, cv.encryptionKeyEcdh(root(), 0, scopeOf(0), [cv.parseEphemeralPublicKey(epkYHex(5))])]);
     expect(outputs).not.toContain(hex(scalar()));
     expect(outputs).not.toContain(v.keyMaterialHex);
     expect(outputs).not.toContain(v.keyMaterialHex.slice(0, 64));
@@ -130,6 +134,12 @@ describe('input validation', () => {
     for (const bad of [undefined, 42, '', 'zz'.repeat(32), 'ab'.repeat(31), 'ab'.repeat(33)]) {
       expect(() => cv.parseEphemeralPublicKey(bad)).toThrow(expect.objectContaining({ kind: 'InvalidRequest' }));
     }
+  });
+
+  it('rejects uppercase hex: the CIP\'s HexString is lowercase', () => {
+    const lower = epkYHex(1);
+    expect(() => cv.parseEphemeralPublicKey(lower)).not.toThrow(); // control
+    expect(() => cv.parseEphemeralPublicKey(lower.toUpperCase())).toThrow(expect.objectContaining({ kind: 'InvalidRequest' }));
   });
 
   it('rejects non-canonical encodings (y ≥ p)', () => {

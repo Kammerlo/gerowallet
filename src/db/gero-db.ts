@@ -6,6 +6,7 @@ import { bech32, bech32m } from 'bech32';
 import { clearDbCache } from '@/db/wallet-db';
 import { deleteStoreCacheScope } from '@/utils/storeCache';
 import { revokeGrantsForWallet } from '@/stores/confidentialViewingGrants';
+import { forgetEncryptionKeysForWallet } from '@/stores/encryptionKeyCache';
 import { clearOwnSignedOutputs } from '@/chrome/ownSignedOutputs';
 import { withoutViewingKey } from '@/chains/midnight/midnightRecordScrub';
 import { sealKeySecret, sealTextSecret } from '@/shared/utils/secretWriters';
@@ -728,7 +729,7 @@ export async function deleteWallet(walletId: number|string) {
  * Wallet data kept outside the `wallets` row and the `wallet-{id}` database,
  * removed with the wallet so deleting it leaves nothing of it on this device:
  * the encrypted Strike API key (`strike_keys_{id}` in chrome.storage.local), its
- * confidential-viewing grants (`confidentialViewingGrants`, same store), and
+ * encryption-key grants (`confidentialViewingGrants`, same store), and
  * the wallet's cached display state (transactions, UTxOs, tokens) in the
  * `gero-store-cache` IndexedDB, and the bodies of transactions it signed recently
  * (`ownSignedTx:{id}:…` in chrome.storage.session). Best effort: a failure here
@@ -739,6 +740,7 @@ async function deleteWalletLeftovers(walletId: number): Promise<void> {
   if (typeof chrome !== 'undefined' && chrome.storage?.local) {
     await chrome.storage.local.remove(`strike_keys_${walletId}`).catch(() => undefined);
     await revokeGrantsForWallet(String(walletId)).catch(() => undefined);
+    await forgetEncryptionKeysForWallet(String(walletId)).catch(() => undefined);
   }
   if (typeof chrome !== 'undefined' && chrome.storage?.session) {
     await clearOwnSignedOutputs(walletId).catch(() => undefined);

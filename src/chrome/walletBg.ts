@@ -51,7 +51,7 @@ import {
 } from '@/chrome/serialization';
 import { cip113HeldTxGuard, cip113RelaxationRefusal, type Cip113SignContext } from '@/chrome/cip113SignGate';
 import { lookupOwnSignedOutputs, ownSignedOutputsScope, withOwnSignedOutputs } from '@/chrome/ownSignedOutputs';
-import { ROLE_CONFIDENTIAL_VIEWING, viewingScalarFromKeyMaterial, withViewingScalarFor } from '@/chrome/confidentialViewing';
+import { encryptionNetworkIdFor, ROLE_CONFIDENTIAL_VIEWING, viewingScalarFromKeyMaterial, withViewingScalarFor } from '@/chrome/confidentialViewing';
 import { Cip113HoldNotSigned, type HoldPathAuthorize, type HoldPathKeys } from '@/chrome/cip113RelaxedSign';
 import { readCachedUtxoRows, serializeUtxoRows, type CachedUtxoRow } from '@/chrome/utxoCache';
 import { SecretPurpose, decryptPrivateKey, encryptWithPassword, isLegacyNestedKey } from '@/shared/utils/crypto';
@@ -1484,7 +1484,7 @@ export class WalletBg {
   }
 
   /**
-   * Root key for one confidential-viewing call (`confidentialViewingRequest.ts`), password
+   * Root key for one encryption-keys call (`confidentialViewingRequest.ts`), password
    * wallets only. The derived viewing scalar is wiped inside `use`; the root key object is
    * dropped when this returns and is never cached on the instance.
    */
@@ -1498,13 +1498,23 @@ export class WalletBg {
   }
 
   /**
-   * The dashboard's Reveal: open this wallet's notes with its own viewing key (account 0, generation 0) and return the
-   * per-unit aggregates only. The scalar is wiped by withViewingScalarFor; nothing is cached on the instance.
+   * The networkId the wallet's encryption keys are derived for (the Encryption Keys CIP's tag): this wallet's own
+   * network, never a page's. Throws for mainnet and for a network without an allowed magic, so nothing derives a key
+   * there; Preprod and Preview give 0.
+   */
+  encryptionNetworkId(): number {
+    return encryptionNetworkIdFor(networks.resolveNetworkMagic(this.chain, this.network));
+  }
+
+  /**
+   * The dashboard's Reveal: open this wallet's notes with its own viewing key (account 0, index 0, this wallet's network)
+   * and return the per-unit aggregates only. The scalar is wiped by withViewingScalarFor; nothing is cached on the instance.
    */
   async revealConfidentialAmounts(password: string): Promise<Record<string, NoteUnitTally>> {
     const holdings = noteHoldings(this.programmableUtxos);
+    const networkId = this.encryptionNetworkId();
     return this.withConfidentialViewingRoot(password, (rootKey) =>
-      withViewingScalarFor(rootKey, 0, 0, (scalar) => tallyNotes(holdings, scalar)));
+      withViewingScalarFor(rootKey, 0, 0, networkId, (scalar) => tallyNotes(holdings, scalar)));
   }
 
   /** Set once this session's stored secrets are known to be fully `gpw2`, so later signs skip the check. */
@@ -2290,7 +2300,7 @@ export class WalletBg {
           }
           const material = new Uint8Array(accountPrivateKey.derive([ROLE_CONFIDENTIAL_VIEWING, HARDENED + generation]).toRawKey().bytes());
           try {
-            return viewingScalarFromKeyMaterial(material);
+            return viewingScalarFromKeyMaterial(material, this.encryptionNetworkId());
           } finally {
             material.fill(0);
           }

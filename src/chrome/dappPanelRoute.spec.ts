@@ -3,7 +3,7 @@
 // Prompts that usually arrive without a live user gesture must still reach the user:
 //  - a relaxed CIP-113 signTx (the dApp proves for seconds before calling it) is parked
 //    behind the toolbar badge when no panel is open, instead of the popup that refuses it;
-//  - a confidential-viewing prompt tries to open the panel before its first await, falls
+//  - a viewing prompt tries to open the panel before its first await, falls
 //    back to any open panel, and otherwise parks.
 // The routing rule is pure (dappPanelRoute.ts); its wiring in background.ts is pinned by
 // source tripwires, the same way dappHandlerWhitelist.spec.ts pins the whitelist gates.
@@ -63,9 +63,11 @@ describe('background.ts wiring', () => {
     expect(source).toMatch(/\.finally\(\(\) => \{ workerHasBooted = true; resolveBooted\(\); \}\)/);
   });
 
-  it('confidential-viewing handlers open the panel before their first await', () => {
-    for (const method of ['METHOD.confidentialViewingGetViewingKey', 'METHOD.confidentialViewingEcdhBatch']) {
-      const handler = between(`app.add(${method},`, '\n});');
+  it('viewing handlers open the panel before their first await', () => {
+    // One registration function serves every encryption-keys method; all three can prompt and are registered through it.
+    for (const method of ['METHOD.encryptionKeysGetPublicKey', 'METHOD.encryptionKeysEcdh', 'METHOD.encryptionKeysEcdhBatch']) {
+      expect(source, method).toContain(`addEncryptionKeysMethod(${method},`);
+      const handler = between('function addEncryptionKeysMethod(', '\n}');
       const open = handler.indexOf('openPanelWhileGestureLive(request)');
       const firstAwait = handler.indexOf('await ');
       expect(open, method).toBeGreaterThan(-1);
@@ -77,7 +79,7 @@ describe('background.ts wiring', () => {
     expect(opener).not.toContain('await');
   });
 
-  it('the confidential-viewing prompt falls back to any open panel, then parks', () => {
+  it('the viewing prompt falls back to any open panel, then parks', () => {
     const prompt = between('    prompt: (payload) => {', '    withRootKey:');
     expect(prompt).toContain('parkWhenClosed: true');
     expect(prompt).toContain("sendToMiniGero('confidentialViewing', payload, route.tabId)");

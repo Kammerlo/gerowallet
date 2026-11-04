@@ -24,6 +24,7 @@
  * No secret is logged, stored or returned (inv. 19): the password goes to WalletBg only,
  * the viewing keys are zeroed in `finally`, and panel errors are a fixed vocabulary.
  */
+import { VIEWING_PURPOSE } from '@/chrome/confidentialViewing';
 import { Cardano, Serialization } from '@cardano-sdk/core';
 import { APIError, CIP113_SIGN_REFUSAL_MESSAGE } from '@/chrome/config';
 import type { Cip113SignAuthorizations, Cip113SignEvidence } from '@/chrome/cip113SignGate';
@@ -176,14 +177,17 @@ function viewingGenerations(granted: readonly unknown[]): number[] {
 }
 
 /**
- * Generations of the confidential-viewing grants for this wallet and exact origin, on
+ * Generations of the viewing grants for this wallet and exact origin, on
  * account 0 (the only account a Gero wallet has). Unsorted duplicates are fine.
  */
 export function generationsFromGrants(grants: readonly unknown[], walletId: number, origin: string): number[] {
   const out = new Set<number>();
   for (const g of grants) {
-    const grant = g as { walletId?: unknown; origin?: unknown; accountIndex?: unknown; generation?: unknown } | null;
-    if (!grant || grant.walletId !== String(walletId) || grant.origin !== origin || grant.accountIndex !== 0) continue;
+    // Only the CIP-113 notes' key (viewing, account 0) counts; a grant for any other purpose or account
+    // opens no note.
+    const grant = g as { walletId?: unknown; origin?: unknown; purpose?: unknown; accountIndex?: unknown; generation?: unknown } | null;
+    if (!grant || grant.walletId !== String(walletId) || grant.origin !== origin) continue;
+    if (grant.purpose !== VIEWING_PURPOSE || grant.accountIndex !== 0) continue;
     if (isIndex(grant.generation)) out.add(grant.generation);
   }
   return [...out].sort((a, b) => a - b);

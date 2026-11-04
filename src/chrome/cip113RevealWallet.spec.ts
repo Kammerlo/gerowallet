@@ -1,8 +1,8 @@
 // src/chrome/cip113RevealWallet.spec.ts
 //
 // WalletBg.revealConfidentialAmounts end to end on a real password wallet (fake-indexeddb, the real Preview deployment
-// constants): the notes it opens are the ones the last sync installed, with the account-0 / generation-0 viewing key the
-// conformance vectors pin; a note sealed to account 1's key is unreadable; a wrong password throws the wrong-password
+// constants): the notes it opens are the ones the last sync installed, with the account-0 / index-0 viewing key (the
+// conformance vectors' key material, mapped for the wallet's own network, Preview); a note sealed to account 1's key is unreadable; a wrong password throws the wrong-password
 // error. Stubs as in cip113SignRelaxation.spec.ts.
 import 'fake-indexeddb/auto';
 import { describe, it, expect, beforeAll, vi } from 'vitest';
@@ -21,6 +21,8 @@ import { encryptWithPassword } from '@/shared/utils/crypto';
 import { CIP113_BASE_PREVIEW } from '@/utils/cip113Deployments';
 import { Blockchain, ERROR, Network } from '@/models/types';
 import { beToBigint, publicKeyY } from './confidentialNoteCipher';
+import { encryptionNetworkIdFor, viewingScalarFromKeyMaterial } from './confidentialViewing';
+import networks from '@/utils/networks';
 import { ephemeralForTest, hexOf, sealV3ForTest } from './testing/cip113NoteFixtures';
 import vectorsFile from './confidentialViewing.vectors.json';
 
@@ -36,11 +38,13 @@ import vectorsFile from './confidentialViewing.vectors.json';
   runtime: {},
 };
 
-type Vector = { mnemonic: string; account: number; generation: number; viewingSkHex: string };
+type Vector = { mnemonic: string; account: number; generation: number; keyMaterialHex: string; viewingSkHex: string };
 const vectors = (vectorsFile as { vectors: Vector[] }).vectors;
 const ACCOUNT0 = vectors.find((v) => v.account === 0 && v.generation === 0)!;
 const ACCOUNT1 = vectors.find((v) => v.mnemonic === ACCOUNT0.mnemonic && v.account === 1)!;
-const pkYOf = (v: Vector) => publicKeyY(beToBigint(Buffer.from(v.viewingSkHex, 'hex')));
+// The wallet derives for its own network (Preview, networkId 0): map the pinned key material for it.
+const WALLET_NETWORK_ID = encryptionNetworkIdFor(networks.resolveNetworkMagic(Blockchain.CARDANO, Network.PREVIEW));
+const pkYOf = (v: Vector) => publicKeyY(beToBigint(viewingScalarFromKeyMaterial(Buffer.from(v.keyMaterialHex, 'hex'), WALLET_NETWORK_ID)));
 
 const PW = 'correct horse battery staple';
 const H = 0x80000000;
@@ -82,7 +86,7 @@ beforeAll(async () => {
 });
 
 describe('WalletBg.revealConfidentialAmounts', () => {
-  it('opens the synced notes with the account-0 / generation-0 viewing key', async () => {
+  it('opens the synced notes with the account-0 / index-0 viewing key', async () => {
     await bg.applyUtxos([utxo(1, sealedTo(100n, pkYOf(ACCOUNT0), 1)), utxo(2, sealedTo(250n, pkYOf(ACCOUNT0), 2))], false);
     const amounts = await bg.revealConfidentialAmounts(PW);
     expect(amounts[NOTE]).toMatchObject({ total: '350', opened: 2, unreadable: 0 });
@@ -101,5 +105,22 @@ describe('WalletBg.revealConfidentialAmounts', () => {
 
   it('throws the wrong-password error for a wrong password', async () => {
     await expect(bg.revealConfidentialAmounts('nope')).rejects.toBe(ERROR.wrongPassword);
+  });
+
+  it('refuses on mainnet before anything is decrypted: no key is derived for mainnet', async () => {
+    const mainnet = new WalletBg({
+      id: 992_002,
+      name: 'reveal-wallet-mainnet',
+      chain: Blockchain.CARDANO,
+      network: Network.MAINNET,
+      type: 'Normal',
+      publicKey: (bg as unknown as { publicKey: string }).publicKey,
+      encryptionMethod: 'password',
+      encryptedPrivateKey: encryptWithPassword(PW, resolvePrivateKey(ACCOUNT0.mnemonic).hex()),
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any -- test fixture stands in for the persisted Wallet record
+    } as any);
+    const decrypt = vi.spyOn(mainnet, 'withConfidentialViewingRoot');
+    await expect(mainnet.revealConfidentialAmounts(PW)).rejects.toThrow(/not available on this network/);
+    expect(decrypt).not.toHaveBeenCalled();
   });
 });

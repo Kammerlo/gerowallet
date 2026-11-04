@@ -908,7 +908,7 @@
         </template>
       </div>
 
-      <!-- Cardano: experimental confidential-viewing extension (consent, or unlock) -->
+      <!-- Cardano: experimental encryption-keys extension (consent, or unlock) -->
       <ConfidentialViewingConsent
         v-else-if="currentRequest.method === 'confidentialViewing'"
         :payload="currentRequest.payload"
