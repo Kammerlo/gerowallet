@@ -5,7 +5,7 @@ import { StorePersister } from '@/utils/storePersistence';
 import storeMessaging from '@/services/storeMessaging.service';
 import backgroundStoreMessaging from '@/chrome/storeMessagingBg';
 import { addConnectedDapp, removeDapp, setWalletConfiguration } from '@/db/wallet-db';
-import { revokeGrantsForOrigin } from '@/stores/confidentialViewingGrants';
+import { revokeGrantsForOrigin } from '@/services/cip9001/encryptionKeyGrants';
 import LoadingState from '@/stores/loading';
 import priceService from '@/stores/priceStore';
 import { Contact, Keys } from '@/models/types';

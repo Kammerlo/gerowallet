@@ -453,7 +453,7 @@ import { useCurrencyConverter } from '@/shared/composables/useCurrencyConverter'
 import { useTranslation } from '@/shared/composables/useTranslation';
 import type { MarketToken } from '@/modules/market/composables/useMarketData';
 import { walletStore } from '@/stores/walletStore';
-import ConfidentialRevealDialog from '@/sidepanel/components/ConfidentialRevealDialog.vue';
+import ConfidentialRevealDialog from '@/modules/cip9002/components/ConfidentialRevealDialog.vue';
 import { useNativeCurrency } from '@/modules/market/composables/useNativeCurrency';
 import { Blockchain } from '@/models/types';
 import networks from '@/utils/networks';

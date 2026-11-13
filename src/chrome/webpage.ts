@@ -53,6 +53,15 @@ export const signTx = async (tx: string, partialSign: boolean = false): Promise<
   return result['data'];
 };
 
+/** `api.cip9002.signTx`: signTx under the CIP-113 notes' signing rules (example CIP number 9002). */
+export const cip9002SignTx = async (tx: string, partialSign: boolean = false): Promise<string> => {
+  const result = await Messaging.sendToContent({
+    method: METHOD.cip9002SignTx,
+    data: { tx, partialSign, userGesture: navigator.userActivation?.isActive },
+  });
+  return result['data'];
+};
+
 // Experimental encryption-keys extension (the Web-Wallet Bridge - Encryption Keys CIP). The page only ever receives
 // public keys and shared values; every secret stays in the background. Arguments are passed through as given: the
 // background validates them. The key is always derived for the wallet's own network.

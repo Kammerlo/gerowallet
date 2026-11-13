@@ -908,7 +908,7 @@
         </template>
       </div>
 
-      <!-- Cardano: experimental encryption-keys extension (consent, or unlock) -->
+      <!-- Cardano: encryption-keys extension, CIP-30 extension 9001 (consent, or unlock) -->
       <ConfidentialViewingConsent
         v-else-if="currentRequest.method === 'confidentialViewing'"
         :payload="currentRequest.payload"
@@ -1104,10 +1104,10 @@ import { HexBlob } from '@cardano-sdk/util';
 import { useDAppOverlay, type DAppRequest } from '../composables/useDAppOverlay';
 import { useChainContext } from '../composables/useChainContext';
 import BottomSheet from './BottomSheet.vue';
-import ConfidentialViewingConsent from './ConfidentialViewingConsent.vue';
-import Cip113SignSummary from './Cip113SignSummary.vue';
-import { cip113NeedsAcknowledgement, type Cip113OutgoingDestination, type Cip113SignSummary as Cip113SignSummaryData } from '@/chrome/cip113SignGate';
-import { cip113SignResponse, type Cip113PanelPhase } from '@/chrome/cip113VerifiedSummary';
+import ConfidentialViewingConsent from '@/modules/cip9001/components/ConfidentialViewingConsent.vue';
+import Cip113SignSummary from '@/modules/cip9002/components/Cip113SignSummary.vue';
+import { cip113NeedsAcknowledgement, type Cip113OutgoingDestination, type Cip113SignSummary as Cip113SignSummaryData } from '@/services/cip9002/cip113SignGate';
+import { cip113SignResponse, type Cip113PanelPhase } from '@/services/cip9002/cip113VerifiedSummary';
 import TransactionDetailsCard, {
   type TxDetailsOutput,
   type TxDetailsWithdrawal,

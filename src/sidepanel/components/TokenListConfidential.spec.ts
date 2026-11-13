@@ -22,7 +22,7 @@ vi.mock('@/stores/midnightStore', () => ({ midnightStore: {} }));
 vi.mock('@/chains/midnight/midnightTokenBalances', () => ({ midnightTokenBalances: () => [] }));
 vi.mock('@/chains/midnight/midnightTokenRegistry', () => ({ midnightTokenMeta: () => null }));
 vi.mock('@/assets/svg/midnight.svg', () => ({ default: '' }));
-vi.mock('./ConfidentialRevealDialog.vue', () => ({
+vi.mock('@/modules/cip9002/components/ConfidentialRevealDialog.vue', () => ({
   default: { name: 'ConfidentialRevealDialog', props: ['value'], render(h: (tag: string, data: object) => unknown) { return h('div', { class: (this as { value?: boolean }).value ? 'reveal-dialog open' : 'reveal-dialog' }); } },
 }));
 
@@ -30,7 +30,7 @@ vi.mock('./ConfidentialRevealDialog.vue', () => ({
 import TokenList from './TokenList.vue';
 import { Messaging } from '@/chrome/messaging';
 import { walletStore } from '@/stores/walletStore';
-import { applyReveal, beginReveal, clearReveal } from '@/shared/composables/useConfidentialReveal';
+import { applyReveal, beginReveal, clearReveal } from '@/modules/cip9002/composables/useConfidentialReveal';
 import us from '@/plugins/i18n/us';
 
 const UNIT = 'aa'.repeat(28) + '6e6f7465';

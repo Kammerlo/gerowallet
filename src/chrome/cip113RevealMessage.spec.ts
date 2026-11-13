@@ -6,7 +6,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { runRevealRequest, type RevealWallet } from './cip113RevealRequest';
+import { runRevealRequest, type RevealWallet } from '../services/cip9002/cip113RevealRequest';
 import { CONTENT_SCRIPT_OPTIONS_METHODS, EXTENSION_PAGE_ONLY_METHODS, isOptionsSenderAllowed, type OwnExtension } from './senderTrust';
 import { MessageTypes } from '@/models/MessageTypes';
 import { METHOD } from './config';

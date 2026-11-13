@@ -49,10 +49,10 @@ import {
   submitTx as submitTxFn,
   toStakeAddress,
 } from '@/chrome/serialization';
-import { cip113HeldTxGuard, cip113RelaxationRefusal, type Cip113SignContext } from '@/chrome/cip113SignGate';
-import { lookupOwnSignedOutputs, ownSignedOutputsScope, withOwnSignedOutputs } from '@/chrome/ownSignedOutputs';
-import { encryptionNetworkIdFor, ROLE_CONFIDENTIAL_VIEWING, viewingScalarFromKeyMaterial, withViewingScalarFor } from '@/chrome/confidentialViewing';
-import { Cip113HoldNotSigned, type HoldPathAuthorize, type HoldPathKeys } from '@/chrome/cip113RelaxedSign';
+import { cip113HeldTxGuard, cip113RelaxationRefusal, type Cip113SignContext } from '@/services/cip9002/cip113SignGate';
+import { lookupOwnSignedOutputs, ownSignedOutputsScope, withOwnSignedOutputs } from '@/services/cip9002/ownSignedOutputs';
+import { encryptionNetworkIdFor, ROLE_CONFIDENTIAL_VIEWING, viewingScalarFromKeyMaterial, withViewingScalarFor } from '@/services/cip9001/encryptionKeys';
+import { Cip113HoldNotSigned, type HoldPathAuthorize, type HoldPathKeys } from '@/services/cip9002/cip113RelaxedSign';
 import { readCachedUtxoRows, serializeUtxoRows, type CachedUtxoRow } from '@/chrome/utxoCache';
 import { SecretPurpose, decryptPrivateKey, encryptWithPassword, isLegacyNestedKey } from '@/shared/utils/crypto';
 import { refreshEnvelopeV2Flag } from '@/shared/utils/envelopeV2Flag';
@@ -106,7 +106,7 @@ import {
   prepareMidnightPrivateSession,
 } from '@/chains/midnight/midnightPrivateSyncSession';
 import { resolveDappProvingTarget } from '@/chains/midnight/midnightProvingTarget';
-import { confidentialSummary, noteHoldings, tallyNotes, type NoteUnitTally } from '@/chrome/cip113RevealAmounts';
+import { confidentialSummary, noteHoldings, tallyNotes, type NoteUnitTally } from '@/services/cip9002/cip113RevealAmounts';
 import { balanceDappTransaction } from '@/chains/midnight/midnightDappBalancer';
 import { midnightKeystore, schnorrHex, validateMidnightSigningSegments } from '@/chains/midnight/midnightLedger';
 import {
@@ -1484,7 +1484,7 @@ export class WalletBg {
   }
 
   /**
-   * Root key for one encryption-keys call (`confidentialViewingRequest.ts`), password
+   * Root key for one encryption-keys call (`services/cip9001/encryptionKeysRequest.ts`), password
    * wallets only. The derived viewing scalar is wiped inside `use`; the root key object is
    * dropped when this returns and is never cached on the instance.
    */

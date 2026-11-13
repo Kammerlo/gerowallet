@@ -5,9 +5,9 @@ import { Blockchain, CoinTypes, Currency, HARDENED, Wallet, WalletType, WalletTy
 import { bech32, bech32m } from 'bech32';
 import { clearDbCache } from '@/db/wallet-db';
 import { deleteStoreCacheScope } from '@/utils/storeCache';
-import { revokeGrantsForWallet } from '@/stores/confidentialViewingGrants';
-import { forgetEncryptionKeysForWallet } from '@/stores/encryptionKeyCache';
-import { clearOwnSignedOutputs } from '@/chrome/ownSignedOutputs';
+import { revokeGrantsForWallet } from '@/services/cip9001/encryptionKeyGrants';
+import { forgetEncryptionKeysForWallet } from '@/services/cip9001/encryptionKeyCache';
+import { clearOwnSignedOutputs } from '@/services/cip9002/ownSignedOutputs';
 import { withoutViewingKey } from '@/chains/midnight/midnightRecordScrub';
 import { sealKeySecret, sealTextSecret } from '@/shared/utils/secretWriters';
 import { SecretPurpose } from '@/shared/utils/secretEnvelope';

@@ -31,8 +31,8 @@ import { resolvePrivateKey } from '@/shared/utils/resolver';
 import { encryptWithPassword } from '@/shared/utils/crypto';
 import { CoseLabel } from '@/shared/utils/converter';
 import { Blockchain, Network, type Keys } from '@/models/types';
-import vectorsFile from './confidentialViewing.vectors.json';
-import { lookupOwnSignedOutputs, ownSignedOutputsScope, recordOwnSignedTx, withOwnSignedOutputs, type SessionStore } from './ownSignedOutputs';
+import vectorsFile from '../services/cip9001/confidentialViewing.vectors.json';
+import { lookupOwnSignedOutputs, ownSignedOutputsScope, recordOwnSignedTx, withOwnSignedOutputs, type SessionStore } from '../services/cip9002/ownSignedOutputs';
 
 const MNEMONIC = vectorsFile.vectors[0].mnemonic;
 const EXPECTED_STAKE_CRED = vectorsFile.vectors[0].stakeCredHex;

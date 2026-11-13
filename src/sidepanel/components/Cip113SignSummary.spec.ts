@@ -53,7 +53,7 @@ vi.mock('../composables/useDAppOverlay', async () => {
 });
 
 // @ts-ignore — tsconfig has no `*.vue` module shim (see SupportAuthPrompt.spec.ts).
-import Cip113SignSummary from './Cip113SignSummary.vue';
+import Cip113SignSummary from '@/modules/cip9002/components/Cip113SignSummary.vue';
 import { Messaging } from '@/chrome/messaging';
 import { MessageTypes } from '@/models/MessageTypes';
 import { CIP113_SIGN_REFUSAL_MESSAGE } from '@/chrome/config';

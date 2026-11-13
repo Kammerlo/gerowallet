@@ -92,10 +92,17 @@ describe('consent wiring tripwires', () => {
     return src.slice(start, next < 0 ? undefined : next);
   };
   const bg = read('chrome/background.ts');
+  // signTx's body is handleCip30SignTx, which the base signTx and cip9002_signTx both run.
+  const signTxEntry = () => {
+    const start = bg.indexOf('async function handleCip30SignTx(');
+    expect(start).toBeGreaterThan(-1);
+    const next = bg.indexOf('\napp.add', start + 10);
+    return bg.slice(start, next < 0 ? undefined : next);
+  };
 
   it('signData and signTx build the prompt from explicit fields, never a spread of page data', () => {
     for (const name of ['METHOD.signData', 'METHOD.signTx']) {
-      const body = handler(bg, name);
+      const body = name === 'METHOD.signTx' ? signTxEntry() : handler(bg, name);
       expect(body).not.toMatch(/\{\s*\.\.\.request\.data/);
       expect(body).toContain('guardedSignReply(request, sendResponse)');
     }
@@ -110,7 +117,7 @@ describe('consent wiring tripwires', () => {
   });
 
   it('the signTx popup path asks the popup policy instead of force-closing other prompts', () => {
-    const body = handler(bg, 'METHOD.signTx');
+    const body = signTxEntry();
     expect(body).toContain('decideSignTxPopup(');
   });
 

@@ -15,6 +15,7 @@ import {
   isEnabled,
   signData,
   signTx,
+  cip9002SignTx,
   submitTx,
   getNetworkMagic,
   encryptionKeysGetPublicKey,
@@ -88,16 +89,6 @@ const geroCardanoProvider = {
         signData: (address: CardanoCore.PaymentAddress | CardanoCore.RewardAccount | string, payload: string) => signData(address, payload),
         signTx: (tx: string, partialSign: boolean) => signTx(tx, partialSign),
         submitTx: (tx: string) => submitTx(tx),
-        // Experimental, unnumbered: present on every enabled api, deliberately NOT
-        // reported by getExtensions() (that list is for numbered CIPs). Each call asks
-        // for its own consent in the wallet; see src/chrome/confidentialViewing.ts (encryption keys).
-        experimental: {
-          encryptionKeys: {
-            getPublicKey: (key: KeySelector) => encryptionKeysGetPublicKey(key),
-            ecdh: (request: EcdhRequest, key: KeySelector) => encryptionKeysEcdh(request, key),
-            ecdhBatch: (requests: EcdhRequest[], key: KeySelector) => encryptionKeysEcdhBatch(requests, key),
-          },
-        },
       }
       // The only path by which an extension namespace reaches the api. Attaching
       // and reporting are the same statement, so the drift that caused this bug
@@ -125,6 +116,19 @@ const geroCardanoProvider = {
       attachExtension(142, {
         getNetworkMagic: () => getNetworkMagic()
       });
+      // Example numbers until the CIPs are numbered (the CIPs name them as provisional).
+      // 9001: the Web-Wallet Bridge - Encryption Keys CIP. Each call asks for its own
+      // consent in the wallet (src/services/cip9001/encryptionKeysRequest.ts).
+      attachExtension(9001, {
+        getPublicKey: (key: KeySelector) => encryptionKeysGetPublicKey(key),
+        ecdh: (request: EcdhRequest, key: KeySelector) => encryptionKeysEcdh(request, key),
+        ecdhBatch: (requests: EcdhRequest[], key: KeySelector) => encryptionKeysEcdhBatch(requests, key),
+      });
+      // 9002: the CIP-113 confidential notes profile — signTx under the notes' signing
+      // rules. The base signTx (and cip95.signTx) refuse note spends.
+      attachExtension(9002, {
+        signTx: (tx: string, partialSign: boolean) => cip9002SignTx(tx, partialSign),
+      });
 
       return cip30
     }
@@ -141,7 +145,9 @@ const geroCardanoProvider = {
   supportedExtensions: [
     { cip: 95 },
     { cip: 104 },
-    { cip: 142 }
+    { cip: 142 },
+    { cip: 9001 },
+    { cip: 9002 }
   ],
   icon: GERO_CARDANO_ICON,
 };

@@ -19,16 +19,15 @@ import { resolvePrivateKey } from '@/shared/utils/resolver';
 import { APIError } from '@/chrome/config';
 import { Network } from '@/models/types';
 import networks from '@/utils/networks';
-import { commitmentBytes } from './cip113NoteOpening';
-import { bigintToBe32, publicKeyY } from './confidentialNoteCipher';
-import { ephemeralForTest, noteDatumBytes } from './testing/cip113NoteFixtures';
-import { encryptionKeyEcdh, parseEphemeralPublicKey, VIEWING_PURPOSE } from './confidentialViewing';
+import { bigintToBe32, publicKeyY } from '../services/cip9002/confidentialNoteCipher';
+import { ephemeralForTest, sealV3WithSecretForTest } from '../services/cip9002/testing/cip113NoteFixtures';
+import { encryptionKeyEcdh, parseEphemeralPublicKey, VIEWING_PURPOSE } from '../services/cip9001/encryptionKeys';
 import {
   runConfidentialViewingRequest,
   type ActiveWallet,
   type ConfidentialViewingDeps,
-  type NoteOwnership,
-} from './confidentialViewingRequest';
+} from '../services/cip9001/encryptionKeysRequest';
+import { viewingPurpose, type NoteOwnership, type ViewingScopeDeps } from '../services/cip9002/viewingPurpose';
 
 const MNEMONIC = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
 const ORIGIN = 'https://cnote.example';
@@ -49,8 +48,12 @@ const E1 = E(3);
 const E2 = E(4);
 const E3 = E(5);
 
-/** A note datum with ephemeral key `eHex` (the ciphertext contents do not matter before the prompt). */
-const noteDatum = (eHex: string) => hex(noteDatumBytes(commitmentBytes(5n, 7n), Buffer.from(eHex, 'hex'), new Uint8Array(64).fill(9)));
+/** A note datum with ephemeral key `eHex`, sealed to the answer this wallet gives for it (memoized by Epk). */
+const answers = new Map<string, bigint>();
+const noteDatum = (eHex: string) => {
+  if (!answers.has(eHex)) answers.set(eHex, BigInt('0x' + secretsFor(eHex)[0]));
+  return hex(sealV3WithSecretForTest(5n, answers.get(eHex)!, Buffer.from(eHex, 'hex'), null).datum);
+};
 
 function address(payment: { hash: string; script: boolean }, stake?: string): string {
   const pay = { hash: Hash28ByteBase16(payment.hash), type: payment.script ? Cardano.CredentialType.ScriptHash : Cardano.CredentialType.KeyHash };
@@ -89,8 +92,8 @@ function chain(...txs: Cardano.Tx[]) {
 const OWNERSHIP: NoteOwnership = { plbHashes: new Set([PLB]), ownStakeKeyHash: OWN_STAKE, ownPaymentKeyHashes: new Set([OWN_PAYMENT]) };
 
 interface HarnessOptions {
-  fetch?: ConfidentialViewingDeps['fetchTransactionsCbor'];
-  ownSigned?: ConfidentialViewingDeps['ownSignedOutputs'];
+  fetch?: ViewingScopeDeps['fetchTransactionsCbor'];
+  ownSigned?: ViewingScopeDeps['ownSignedOutputs'];
   ownership?: NoteOwnership | null;
   wallet?: ActiveWallet | null;
 }
@@ -122,9 +125,11 @@ function harness(o: HarnessOptions = {}) {
     cacheKey: async () => undefined,
     prompt,
     withRootKey: withRootKey as ConfidentialViewingDeps['withRootKey'],
-    fetchTransactionsCbor,
-    ownSignedOutputs: o.ownSigned ?? (async () => ({ outputs: new Map(), bodies: new Map() })),
-    noteOwnership: () => (o.ownership === undefined ? OWNERSHIP : o.ownership),
+    purpose: (name) => (name === VIEWING_PURPOSE ? viewingPurpose({
+      fetchTransactionsCbor,
+      ownSignedOutputs: o.ownSigned ?? (async () => ({ outputs: new Map(), bodies: new Map() })),
+      noteOwnership: () => (o.ownership === undefined ? OWNERSHIP : o.ownership),
+    }) : null),
   };
   const ecdh = (requests: unknown, extra: Record<string, unknown> = {}) =>
     runConfidentialViewingRequest('ecdhBatch', ORIGIN, { requests, key: { ...KEY_REQUEST, ...extra } }, undefined, deps);

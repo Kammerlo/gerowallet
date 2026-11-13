@@ -75,11 +75,13 @@ export const METHOD = {
   getAccountPub: 'getAccountPub',
   // cip 142
   getNetworkMagic: 'getNetworkMagic',
-  // Experimental encryption-keys extension (api.experimental.encryptionKeys; the
-  // Web-Wallet Bridge - Encryption Keys CIP, no CIP number yet).
+  // cip 9001 (example number): the Web-Wallet Bridge - Encryption Keys CIP, api.cip9001
   encryptionKeysGetPublicKey: 'encryptionKeys_getPublicKey',
   encryptionKeysEcdh: 'encryptionKeys_ecdh',
   encryptionKeysEcdhBatch: 'encryptionKeys_ecdhBatch',
+  // cip 9002 (example number): the CIP-113 confidential notes profile, api.cip9002.signTx — signTx with the notes'
+  // signing rules; the base signTx refuses note spends (background.ts handleCip30SignTx).
+  cip9002SignTx: 'cip9002_signTx',
 };
 
 export const APIError = {

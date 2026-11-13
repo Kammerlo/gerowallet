@@ -50,15 +50,15 @@ describe('CIP113_SIGN_HOLD message', () => {
 });
 
 describe('the relaxed signTx closure', () => {
-  const entry = between('app.add(METHOD.signTx,', '\napp.add(');
+  const entry = between('async function handleCip30SignTx(', '\napp.add(');
 
   it('grants the approval with the evidence the entry decision retained', () => {
     expect(entry).toContain('cip113SignAuthorizations.grant(decision.txId, cip113Context.walletId, request.origin, decision.evidence)');
   });
 
   it('both reply sites route a relaxed response through release(), and capture the pending id', () => {
-    const deliver = between('const handleMiniGeroSignTx = () => {', '\n  };', source.indexOf('app.add(METHOD.signTx,'));
-    const park = between('const parkRelaxedSignTx = (parkTabId: number) => {', '\n  };', source.indexOf('app.add(METHOD.signTx,'));
+    const deliver = between('const handleMiniGeroSignTx = () => {', '\n  };', source.indexOf('async function handleCip30SignTx('));
+    const park = between('const parkRelaxedSignTx = (parkTabId: number) => {', '\n  };', source.indexOf('async function handleCip30SignTx('));
     for (const site of [deliver, park]) {
       expect(site).toMatch(/const pending = sendToMiniGero\('signTx', signTxPayload, \w+\);\s*cip113PendingId = miniGeroRequestId\(pending\);/);
       expect(site).toMatch(/cip113Relaxed\s*\?\s*cip113RelaxedSign\.release\(cip113HoldIdOf\(response\), cip113ReleaseBinding\(\)\)/);
@@ -71,8 +71,8 @@ describe('the relaxed signTx closure', () => {
   });
 
   it('panel data (response.data) is used only in the non-relaxed arm of each reply site', () => {
-    const deliver = between('const handleMiniGeroSignTx = () => {', '\n  };', source.indexOf('app.add(METHOD.signTx,'));
-    const park = between('const parkRelaxedSignTx = (parkTabId: number) => {', '\n  };', source.indexOf('app.add(METHOD.signTx,'));
+    const deliver = between('const handleMiniGeroSignTx = () => {', '\n  };', source.indexOf('async function handleCip30SignTx('));
+    const park = between('const parkRelaxedSignTx = (parkTabId: number) => {', '\n  };', source.indexOf('async function handleCip30SignTx('));
     for (const site of [deliver, park]) {
       // Exactly one use, and it sits after the relaxed arm, in the `:` branch.
       expect(site.split('response.data').length - 1).toBe(1);

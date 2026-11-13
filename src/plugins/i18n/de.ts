@@ -5802,7 +5802,7 @@ export default {
   'realfi.gettingStarted.retryAvailability': 'Erneut prüfen',
   'realfi.gettingStarted.usdrfSwapPending': 'Der Tausch von USDCx gegen USDrf ist in Gero noch nicht verfügbar. Du kannst USDrf in der RealFi-App erhalten.',
   'confidentialViewing.consentTitle': 'Zugriff auf verschlüsselte Daten erlauben',
-  'confidentialViewing.consentLead': '{origin} möchte Daten lesen, die für {label} an dich verschlüsselt sind. Die Seite kann damit keine Mittel bewegen. Du kannst das jederzeit widerrufen.',
+  'confidentialViewing.consentLead': '{origin} möchte Daten lesen, die für {label} an dich verschlüsselt sind. Die Seite kann damit keine Mittel bewegen. Wenn diese Wallet einen Token ausgibt oder früher ausgegeben hat, kann die Seite auch die Beträge lesen, die andere Inhaber darin erhalten haben. Du kannst das jederzeit widerrufen.',
   'confidentialViewing.consentWhy': 'Diese Daten sind on-chain an einen Schlüssel verschlüsselt, den Gero aus deiner Wiederherstellungsphrase ableitet. Der Schlüssel verlässt Gero nie; die Seite erhält nur, was sie zum Öffnen der Daten braucht.',
   'confidentialViewing.unlockTitle': 'Verschlüsselte Daten',
   'confidentialViewing.unlockKey': '{origin} fragt nach deinem öffentlichen Verschlüsselungsschlüssel für {label}.',

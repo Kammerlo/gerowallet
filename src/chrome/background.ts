@@ -19,15 +19,17 @@ import { isOwnExtensionPageSender, ownExtension, panelMaySettleRequest } from '@
 import { isConnectApproval } from '@/chrome/connectApproval';
 import { decideSignTxPopup } from '@/chrome/signTxPopupPolicy';
 import { chooseDappPanelRoute } from '@/chrome/dappPanelRoute';
-import { Cip113SignAuthorizations, cip113ApprovalConsumer, decideCip113SignEntry, setCip113HeldTxGuard, type Cip113SignSummary } from '@/chrome/cip113SignGate';
-import { lookupOwnSignedEvidence, lookupOwnSignedOutputs, ownSignedOutputsScope, recordOwnSignedTx, withOwnSignedOutputs } from '@/chrome/ownSignedOutputs';
-import { Cip113RelaxedSign, cip113ReleaseAnswer, generationsFromGrants, type Cip113ReleaseResult, type Verifier } from '@/chrome/cip113RelaxedSign';
-import { createCip113Verifier } from '@/chrome/cip113VerifiedSummary';
+import { Cip113SignAuthorizations, cip113ApprovalConsumer, decideCip113SignEntry, cip113EntryOutcome, setCip113HeldTxGuard, type Cip113SignSummary } from '@/services/cip9002/cip113SignGate';
+import { lookupOwnSignedEvidence, lookupOwnSignedOutputs, ownSignedOutputsScope, recordOwnSignedTx, withOwnSignedOutputs } from '@/services/cip9002/ownSignedOutputs';
+import { Cip113RelaxedSign, cip113ReleaseAnswer, generationsFromGrants, type Cip113ReleaseResult, type Verifier } from '@/services/cip9002/cip113RelaxedSign';
+import { createCip113Verifier } from '@/services/cip9002/cip113VerifiedSummary';
 import { approvalStillValid } from '@/chrome/approvalRelease';
-import { runConfidentialViewingRequest, type ConfidentialViewingDeps, type ConfidentialViewingOp } from '@/chrome/confidentialViewingRequest';
-import { runRevealRequest, type RevealReply } from '@/chrome/cip113RevealRequest';
-import { addGrant as addConfidentialViewingGrant, getGrant as getConfidentialViewingGrant, listGrants as listConfidentialViewingGrants, recordOutputs as recordConfidentialViewingOutputs, dropLegacyEncryptionKeyState } from '@/stores/confidentialViewingGrants';
-import { cacheEncryptionKey, cachedEncryptionKey } from '@/stores/encryptionKeyCache';
+import { runConfidentialViewingRequest, type ConfidentialViewingDeps, type ConfidentialViewingOp } from '@/services/cip9001/encryptionKeysRequest';
+import type { ViewingScopeDeps } from '@/services/cip9002/viewingPurpose';
+import { encryptionKeyPurposes, purposeFrom } from '@/chrome/encryptionKeyPurposes';
+import { runRevealRequest, type RevealReply } from '@/services/cip9002/cip113RevealRequest';
+import { addGrant as addConfidentialViewingGrant, getGrant as getConfidentialViewingGrant, listGrants as listConfidentialViewingGrants, recordOutputs as recordConfidentialViewingOutputs, dropLegacyEncryptionKeyState } from '@/services/cip9001/encryptionKeyGrants';
+import { cacheEncryptionKey, cachedEncryptionKey } from '@/services/cip9001/encryptionKeyCache';
 import { authorizationStillHolds, sessionAuthorizesWallet } from '@/services/walletConnect/sessionBinding';
 import { embeddingSite } from '@/chrome/originBinding';
 import { installMoonpayFrameRule } from '@/chrome/moonpayFrameRule';
@@ -754,6 +756,8 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 let lastFullscreenTabId = -1;
 
 const app = Messaging.createBackgroundController();
+type DappRequest = Parameters<Parameters<typeof app.add>[1]>[0];
+type DappSendResponse = Parameters<Parameters<typeof app.add>[1]>[1];
 const cip45Authorization = new Cip45AuthorizationRegistry();
 // Invalidate in the authoritative context, synchronously, including A -> logout -> A.
 watch(() => [walletStore.loggedWallet?.id, walletStore.loggedWallet?.chain,
@@ -1518,7 +1522,7 @@ app.add(METHOD.signData, (request, sendResponse) => {
 });
 
 // ── Experimental CIP-30 encryption-keys extension ───────────────────────────
-// api.experimental.encryptionKeys (confidentialViewing.ts; the Web-Wallet Bridge - Encryption
+// api.cip9001 (services/cip9001/encryptionKeys.ts; the Web-Wallet Bridge - Encryption
 // Keys CIP). Every key agreement shows a side-panel prompt: the consent screen while no usable
 // grant exists for this wallet, origin, purpose, account and generation, a password prompt
 // otherwise. The key is derived from the root key for the wallet's own networkId, used and wiped
@@ -1527,7 +1531,7 @@ app.add(METHOD.signData, (request, sendResponse) => {
 void dropLegacyEncryptionKeyState().catch(() => undefined);
 
 function confidentialViewingDeps(tabId: number | undefined, panelOpenAttempted: boolean): ConfidentialViewingDeps {
-  return {
+  const deps: ConfidentialViewingDeps & ViewingScopeDeps = {
     isWhitelisted: (origin) => WalletStore.isWhitelisted(origin),
     isLocked: () => walletStore.isLocked,
     activeWallet: () => {
@@ -1536,8 +1540,8 @@ function confidentialViewingDeps(tabId: number | undefined, panelOpenAttempted: 
       if (!wallet || wallet.id === undefined || wallet.id === null) return null;
       return { id: String(wallet.id), chain: wallet.chain, type: wallet.type, encryptionMethod: wallet.encryptionMethod, network: wallet.network };
     },
-    // Ref-scoped ECDH (confidentialViewingRequest.ts): refs resolve from this wallet's own
-    // signed bodies first, then from hash-checked chain CBOR; ownership is the sign gate's.
+    // Ref-scoped ECDH (the `viewing` purpose, services/cip9002/viewingPurpose.ts): refs resolve from this wallet's
+    // own signed bodies first, then from hash-checked chain CBOR; ownership is the sign gate's.
     fetchTransactionsCbor: async (hashes) => {
       const wallet = walletManager.getWallet();
       if (!wallet) return null;
@@ -1594,7 +1598,10 @@ function confidentialViewingDeps(tabId: number | undefined, panelOpenAttempted: 
       if (!wallet) throw new Error('Wallet instance not available');
       return wallet.withConfidentialViewingRoot(password, use);
     },
+    // The purposes this wallet answers, with their scope reading the three fields above.
+    purpose: (name) => purposeFrom(encryptionKeyPurposes(deps), name),
   };
+  return deps;
 }
 
 /**
@@ -1827,7 +1834,12 @@ app.addToOptions(MessageTypes.CIP113_REVEAL_AMOUNTS, async (request, sendRespons
   sendResponse({ id: request.id, data: reply, target: TARGET, sender: SENDER.extension });
 });
 
-app.add(METHOD.signTx, async (request, sendResponse) => {
+/**
+ * The CIP-30 signTx entry, shared by the base `api.signTx` and `api.cip9002.signTx` (the CIP-113 notes' extension,
+ * example CIP number 9002). Only the latter may take the relaxed CIP-113 path; the flag is bound at registration below,
+ * never read from the request. For a transaction that spends no programmable input both behave the same.
+ */
+async function handleCip30SignTx(request: DappRequest, sendResponse: DappSendResponse, opts: { allowCip113Relaxed: boolean }) {
   // Same consent re-check as signData before the witness set is released.
   const signTxReply = guardedSignReply(request, sendResponse);
   // Same fast-path/whitelist split as signData above. Use ONLY the relay-set
@@ -1892,12 +1904,14 @@ app.add(METHOD.signTx, async (request, sendResponse) => {
         return scope ? lookupOwnSignedEvidence(scope, inputs) : Promise.resolve(new Map());
       },
     });
-    if (decision.kind === 'refuse') {
-      debugLog(`CIP-113: refusing to sign (${decision.reason})`);
-      const info = decision.reason === 'unresolved-input' ? CIP113_UNVERIFIED_INPUTS_MESSAGE : CIP113_SIGN_REFUSAL_MESSAGE;
+    // The base signTx never relaxes: what the relaxed path would allow is refused there as a CIP-113 spend.
+    const outcome = cip113EntryOutcome(decision, opts.allowCip113Relaxed);
+    if (outcome.kind === 'refuse') {
+      debugLog(`CIP-113: refusing to sign (${outcome.reason})`);
+      const info = outcome.reason === 'unresolved-input' ? CIP113_UNVERIFIED_INPUTS_MESSAGE : CIP113_SIGN_REFUSAL_MESSAGE;
       return signTxReply({ error: { code: APIError.Refused.code, info } });
     }
-    if (decision.kind === 'relaxed') {
+    if (outcome.kind === 'relaxed' && decision.kind === 'relaxed') {
       // With the evidence, so only the hold path can spend it (cip113RelaxedSign.ts).
       const approvalId = cip113SignAuthorizations.grant(decision.txId, cip113Context.walletId, request.origin, decision.evidence);
       cip113Relaxed = { txId: decision.txId, walletId: cip113Context.walletId, approvalId, summary: decision.summary };
@@ -2072,7 +2086,10 @@ app.add(METHOD.signTx, async (request, sendResponse) => {
     // InternalError without a tab, and its popup fallback refuses a relaxed request.
     openSidePanelForSignTx();
   }
-});
+}
+
+app.add(METHOD.signTx, (request, sendResponse) => handleCip30SignTx(request, sendResponse, { allowCip113Relaxed: false }));
+app.add(METHOD.cip9002SignTx, (request, sendResponse) => handleCip30SignTx(request, sendResponse, { allowCip113Relaxed: true }));
 
 app.add(METHOD.submitTx, async (request, sendResponse) => {
   // Server-side whitelist gate (defense-in-depth): the content relay pre-checks

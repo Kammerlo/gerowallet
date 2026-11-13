@@ -42,7 +42,7 @@ describe('background.ts wiring', () => {
   };
 
   it('signTx parks a relaxed CIP-113 request when no panel is open, instead of the refusing popup', () => {
-    const entry = between('app.add(METHOD.signTx,', '\napp.add(');
+    const entry = between('async function handleCip30SignTx(', '\napp.add(');
     expect(entry).toMatch(/parkWhenClosed: cip113Relaxed !== null/);
     expect(entry).toMatch(/route\.kind === 'park'\) \{\s*parkRelaxedSignTx\(route\.tabId\);/);
     const park = between('const parkRelaxedSignTx = (parkTabId: number) => {', '};');
@@ -52,7 +52,7 @@ describe('background.ts wiring', () => {
   });
 
   it('signTx on a worker still booting waits for the wallet, after the whitelist and with the panel opened first', () => {
-    const entry = between('app.add(METHOD.signTx,', '\napp.add(');
+    const entry = between('async function handleCip30SignTx(', '\napp.add(');
     const whitelist = entry.indexOf('WalletStore.isWhitelisted(request.origin)');
     const boot = entry.indexOf('if (!workerHasBooted) {');
     const context = entry.indexOf('cip113SignContext');

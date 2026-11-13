@@ -103,7 +103,7 @@ describe('CIP-30 getExtensions()', () => {
 
 describe('CIP-30 supportedExtensions', () => {
   it('advertises the extensions enable() can attach, and not CIP-30 itself', () => {
-    expect(provider.supportedExtensions.map(e => e.cip).sort((a, b) => a - b)).toEqual([95, 104, 142]);
+    expect(provider.supportedExtensions.map(e => e.cip).sort((a, b) => a - b)).toEqual([95, 104, 142, 9001, 9002]);
   });
 
   it('attaches every extension it advertises', async () => {

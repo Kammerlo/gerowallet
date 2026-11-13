@@ -605,6 +605,7 @@ export const Messaging = {
         request.method === BITCOIN_METHOD.isEnabled ||
         request.method === MIDNIGHT_METHOD.connect ||
         request.method === METHOD.signTx ||
+        request.method === METHOD.cip9002SignTx ||
         request.method === METHOD.signData ||
         request.method === METHOD.encryptionKeysGetPublicKey ||
         request.method === METHOD.encryptionKeysEcdh ||

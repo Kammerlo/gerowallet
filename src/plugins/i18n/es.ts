@@ -5678,7 +5678,7 @@ export default {
   'realfi.gettingStarted.retryAvailability': 'Volver a comprobar',
   'realfi.gettingStarted.usdrfSwapPending': 'El cambio de USDCx por USDrf en Gero aún no está disponible. Puedes obtener USDrf en la app de RealFi.',
   'confidentialViewing.consentTitle': 'Permitir acceso a datos cifrados',
-  'confidentialViewing.consentLead': '{origin} solicita leer datos cifrados para ti en {label}. No podrá mover fondos. Puedes revocarlo en cualquier momento.',
+  'confidentialViewing.consentLead': '{origin} solicita leer datos cifrados para ti en {label}. No podrá mover fondos. Si esta billetera emite un token, o lo emitió antes, el sitio también puede leer los montos que otros titulares recibieron en él. Puedes revocarlo en cualquier momento.',
   'confidentialViewing.consentWhy': 'Estos datos están cifrados en la cadena con una clave que Gero deriva de tu frase de recuperación. La clave nunca sale de Gero; el sitio solo recibe lo necesario para abrir los datos.',
   'confidentialViewing.unlockTitle': 'Datos cifrados',
   'confidentialViewing.unlockKey': '{origin} solicita tu clave pública de cifrado para {label}.',

@@ -20,11 +20,11 @@ import { resolvePrivateKey } from '@/shared/utils/resolver';
 import { encryptWithPassword } from '@/shared/utils/crypto';
 import { CIP113_BASE_PREVIEW } from '@/utils/cip113Deployments';
 import { Blockchain, ERROR, Network } from '@/models/types';
-import { beToBigint, publicKeyY } from './confidentialNoteCipher';
-import { encryptionNetworkIdFor, viewingScalarFromKeyMaterial } from './confidentialViewing';
+import { beToBigint, publicKeyY } from '../services/cip9002/confidentialNoteCipher';
+import { encryptionNetworkIdFor, viewingScalarFromKeyMaterial } from '../services/cip9001/encryptionKeys';
 import networks from '@/utils/networks';
-import { ephemeralForTest, hexOf, sealV3ForTest } from './testing/cip113NoteFixtures';
-import vectorsFile from './confidentialViewing.vectors.json';
+import { ephemeralForTest, hexOf, sealV3ForTest } from '../services/cip9002/testing/cip113NoteFixtures';
+import vectorsFile from '../services/cip9001/confidentialViewing.vectors.json';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- minimal stand-in for the chrome namespace
 (globalThis as any).chrome = {

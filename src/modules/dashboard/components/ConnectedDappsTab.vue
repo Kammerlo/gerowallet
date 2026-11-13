@@ -27,7 +27,7 @@
       </v-card-text>
     </v-card>
 
-    <!-- Encryption-key grants (experimental CIP-30 extension) -->
+    <!-- Encryption-key grants (CIP-30 extension 9001, an example number) -->
     <v-card v-if="viewingGrants.length > 0" flat class="transparent mt-4">
       <v-card-title class="px-0 py-2 d-flex align-center">
         <v-icon size="18" class="mr-2">mdi-eye-lock-outline</v-icon>
@@ -204,7 +204,7 @@ import WalletStore, { walletStore } from '@/stores/walletStore';
 import { walletConnectState } from '@/stores/walletConnectStore';
 import { featureFlagsStore } from '@/stores/featureFlagsStore';
 import { Messaging } from '@/chrome/messaging';
-import { KNOWN_PURPOSES } from '@/chrome/confidentialViewing';
+import { PURPOSE_INFO } from '@/chrome/encryptionKeyPurposeInfo';
 import { MessageTypes } from '@/models/MessageTypes';
 import WalletConnectPairDialog from '@/modules/walletconnect/dialogs/WalletConnectPairDialog.vue';
 import Cip45PairDialog from '@/modules/cip45/dialogs/Cip45PairDialog.vue';
@@ -218,7 +218,7 @@ import {
   listGrants,
   revokeGrant,
   type ConfidentialViewingGrant,
-} from '@/stores/confidentialViewingGrants';
+} from '@/services/cip9001/encryptionKeyGrants';
 
 const { t } = useTranslation();
 
@@ -275,8 +275,9 @@ const remove = () => {
 // Confidential-viewing grants: read from chrome.storage.local, which the background
 // also reads on every request, so a revoke here applies to the next call.
 const viewingGrants = ref<ConfidentialViewingGrant[]>([]);
-// A grant names its purpose; the algorithms are the purpose's own (KNOWN_PURPOSES).
-const grantAlgorithms = (purpose: string) => (KNOWN_PURPOSES[purpose]?.algorithms ?? []).join('/');
+// A grant names its purpose; the algorithms are the purpose's own (PURPOSE_INFO).
+const grantAlgorithms = (purpose: string) =>
+  (Object.prototype.hasOwnProperty.call(PURPOSE_INFO, purpose) ? PURPOSE_INFO[purpose].algorithms : []).join('/');
 
 async function loadViewingGrants() {
   const walletId = loggedWallet.value?.id;

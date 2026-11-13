@@ -54,11 +54,11 @@ import {
   cip113RelaxationRefusal,
   decideCip113SignEntry,
   type Cip113SignContext,
-} from './cip113SignGate';
-import { lookupOwnSignedOutputs, ownSignedOutputsScope, recordOwnSignedTx } from './ownSignedOutputs';
+} from '../services/cip9002/cip113SignGate';
+import { lookupOwnSignedOutputs, ownSignedOutputsScope, recordOwnSignedTx } from '../services/cip9002/ownSignedOutputs';
 import { CIP113_ALLOWED_NETWORKS, CIP113_BASE_MAINNET } from '@/utils/cip113Deployments';
 import { Blockchain, ChainDerivations, Network, type Keys } from '@/models/types';
-import vectorsFile from './confidentialViewing.vectors.json';
+import vectorsFile from '../services/cip9001/confidentialViewing.vectors.json';
 
 const MNEMONIC = vectorsFile.vectors[0].mnemonic;
 const PW = 'correct horse battery staple';
@@ -729,7 +729,7 @@ describe('background.ts CIP-113 refusal paths', () => {
   });
 
   it('popupFallbackRefuses a relaxed request; the disabled path is the old preflight verbatim', () => {
-    const entry = between('app.add(METHOD.signTx,', '\napp.add(');
+    const entry = between('async function handleCip30SignTx(', '\napp.add(');
     expect(between('const openPopupForSignTx = async () => {', 'const requestCopy'))
       .toMatch(/if \(cip113Relaxed\)[\s\S]*CIP113_SIGN_REFUSAL_MESSAGE/);
     expect(entry).toMatch(/if \(!cip113Context \|\| !cip113Wallet\) \{\s*const programmableRefusal = refusalForProgrammableInputs\(request\.data\?\.tx\);/);
@@ -841,7 +841,7 @@ describe('background.ts own signed outputs wiring', () => {
   };
 
   it('the CIP-30 entry resolves from this wallet\'s cache, scoped by its own CIP-113 context', () => {
-    const entry = between('app.add(METHOD.signTx,', '\napp.add(');
+    const entry = between('async function handleCip30SignTx(', '\napp.add(');
     expect(entry).toMatch(/const decision = await decideCip113SignEntry\(request\.data\?\.tx, cip113Context, \{[\s\S]*ownSignedOutputs: \(inputs\) => \{\s*const scope = ownSignedOutputsScope\(cip113Context\);/);
   });
 

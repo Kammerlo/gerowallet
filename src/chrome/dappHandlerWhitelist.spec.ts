@@ -13,7 +13,7 @@ import { join } from 'node:path';
  * shared gates below), or is added to EXEMPT with a reason.
  */
 
-const SHARED_GATES = ['isWhitelisted(', 'requireMidnightProvingOrigin(', 'handleMidnightDappProving('];
+const SHARED_GATES = ['isWhitelisted(', 'requireMidnightProvingOrigin(', 'handleMidnightDappProving(', 'handleCip30SignTx('];
 
 const EXEMPT: Record<string, string> = {
   'METHOD.popupLogin': 'only opens the wallet UI; returns no wallet data',

@@ -27,8 +27,8 @@ import { useMarketData, type MarketToken } from '@/modules/market/composables/us
 import { useCurrencyConverter } from '@/shared/composables/useCurrencyConverter';
 import { useNativeCurrency } from '@/modules/market/composables/useNativeCurrency';
 import { isRealFiAsset } from '@/modules/realfi/assets';
-import { canDeriveConfidentialViewingKey } from '@/chrome/confidentialViewingRequest';
-import { revealedFor } from '@/shared/composables/useConfidentialReveal';
+import { canDeriveConfidentialViewingKey } from '@/services/cip9001/encryptionKeysRequest';
+import { revealedFor } from '@/modules/cip9002/composables/useConfidentialReveal';
 import { formatUnits } from '@/shared/utils/formatUnits';
 
 export function useHoldingsValuation() {

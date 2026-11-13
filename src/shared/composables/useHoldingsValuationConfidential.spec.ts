@@ -27,7 +27,7 @@ vi.mock('@/stores/tokenMetadataStore', () => ({ tokenMetadataStore: { tokens: {}
 
 import { walletStore } from '@/stores/walletStore';
 import { useHoldingsValuation } from './useHoldingsValuation';
-import { applyReveal, beginReveal, clearReveal } from './useConfidentialReveal';
+import { applyReveal, beginReveal, clearReveal } from '@/modules/cip9002/composables/useConfidentialReveal';
 
 const UNIT = 'aa'.repeat(28) + '6e6f7465';
 const BIG = '18446744073709551615';

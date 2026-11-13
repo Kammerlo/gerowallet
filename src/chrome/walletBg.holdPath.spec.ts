@@ -53,20 +53,20 @@ import { getAddress, getPaymentKeyExternal, getPaymentKeyInternal, getStakeKey }
 import { resolvePrivateKey } from '@/shared/utils/resolver';
 import { encryptWithPassword } from '@/shared/utils/crypto';
 import { CIP113_SIGN_REFUSAL_MESSAGE } from './config';
-import { Cip113SignAuthorizations, setCip113HeldTxGuard, type Cip113SignEvidence } from './cip113SignGate';
-import { ownSignedOutputsScope, recordOwnSignedTx } from './ownSignedOutputs';
-import { encryptionKeyInfo, encryptionNetworkIdFor, VIEWING_PURPOSE, viewingScalarFromKeyMaterial } from './confidentialViewing';
+import { Cip113SignAuthorizations, setCip113HeldTxGuard, type Cip113SignEvidence } from '../services/cip9002/cip113SignGate';
+import { ownSignedOutputsScope, recordOwnSignedTx } from '../services/cip9002/ownSignedOutputs';
+import { encryptionKeyInfo, encryptionNetworkIdFor, VIEWING_PURPOSE, viewingScalarFromKeyMaterial } from '../services/cip9001/encryptionKeys';
 import networks from '@/utils/networks';
-import { beToBigint, bigintToBe32, publicKeyY } from './confidentialNoteCipher';
+import { beToBigint, bigintToBe32, publicKeyY } from '../services/cip9002/confidentialNoteCipher';
 import {
   Cip113HoldNotSigned,
   Cip113RelaxedSign,
   type HoldPathKeys,
   type RelaxedSignDeps,
-} from './cip113RelaxedSign';
+} from '../services/cip9002/cip113RelaxedSign';
 import { CIP113_BASE_MAINNET } from '@/utils/cip113Deployments';
 import { Blockchain, Network, type Keys } from '@/models/types';
-import vectorsFile from './confidentialViewing.vectors.json';
+import vectorsFile from '../services/cip9001/confidentialViewing.vectors.json';
 
 const MNEMONIC = vectorsFile.vectors[0].mnemonic;
 // The hold path derives for the wallet's own network (bootWallet defaults to Preview), never the vectors' network 1.

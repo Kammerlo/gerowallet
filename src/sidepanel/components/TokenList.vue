@@ -181,10 +181,10 @@
 <script setup lang="ts">
 import { computed, ref, toRefs } from 'vue';
 import { programmableTooltipKey } from '@/shared/utils/programmableTokenDisplay';
-import { canDeriveConfidentialViewingKey } from '@/chrome/confidentialViewingRequest';
-import { revealedFor } from '@/shared/composables/useConfidentialReveal';
+import { canDeriveConfidentialViewingKey } from '@/services/cip9001/encryptionKeysRequest';
+import { revealedFor } from '@/modules/cip9002/composables/useConfidentialReveal';
 import { formatUnits } from '@/shared/utils/formatUnits';
-import ConfidentialRevealDialog from './ConfidentialRevealDialog.vue';
+import ConfidentialRevealDialog from '@/modules/cip9002/components/ConfidentialRevealDialog.vue';
 import { tokenRowKey } from '@/shared/utils/tokenRowKey';
 import { walletStore } from '@/stores/walletStore';
 import { priceStore } from '@/stores/priceStore';

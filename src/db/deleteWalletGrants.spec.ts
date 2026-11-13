@@ -5,7 +5,7 @@ import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Blockchain, Network, Theme } from '@/models/types';
 import { createNewWallet, deleteWallet } from '@/db/gero-db';
-import { CONFIDENTIAL_VIEWING_GRANTS_KEY, listGrants } from '@/stores/confidentialViewingGrants';
+import { CONFIDENTIAL_VIEWING_GRANTS_KEY, listGrants } from '@/services/cip9001/encryptionKeyGrants';
 
 // Fixed test vector, never used to hold funds.
 const MNEMONIC = 'test walk nut penalty hip pave soap entry language right filter choice';

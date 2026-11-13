@@ -195,7 +195,6 @@ export type CollateralParams = {
 };
 
 export type WalletInstance = {
-  experimental: ExperimentalFeatures;
   getBalance(): Promise<string>;
   // The extensions enabled for this instance (CIP-30 api.getExtensions). Decided
   // per enable() call, so it is not the same list as supportedExtensions.
