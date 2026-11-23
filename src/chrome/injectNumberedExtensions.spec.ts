@@ -42,7 +42,7 @@ describe('the numbered extensions 9001 and 9002', () => {
   it('attaches and reports 9001 only when asked, with the three encryption-keys calls', async () => {
     const api = await provider.enable({ extensions: [{ cip: 9001 }] });
     expect(await reported(api)).toEqual([9001]);
-    expect(Object.keys(ns(api, 9001) ?? {}).sort()).toEqual(['ecdh', 'ecdhBatch', 'getPublicKey']);
+    expect(Object.keys(ns(api, 9001) ?? {}).sort()).toEqual(['ecdh', 'ecdhBatch', 'getPoolProvingKey', 'getPublicKey']);
     expect(ns(api, 9002)).toBeUndefined();
     await ns(api, 9001)!['ecdhBatch']([{ ephemeralPublicKeyHex: 'aa', ref: 'r' }], { purpose: 'viewing', algorithm: 'jubjub' });
     expect(webpage.encryptionKeysEcdhBatch).toHaveBeenCalled();
@@ -51,7 +51,7 @@ describe('the numbered extensions 9001 and 9002', () => {
   it('attaches and reports 9002 only when asked; its signTx is its own method, not the base one', async () => {
     const api = await provider.enable({ extensions: [{ cip: 9002 }] });
     expect(await reported(api)).toEqual([9002]);
-    expect(Object.keys(ns(api, 9002) ?? {})).toEqual(['signTx']);
+    expect(Object.keys(ns(api, 9002) ?? {})).toEqual(['signTx', 'signPoolSpend']);
     expect(ns(api, 9001)).toBeUndefined();
     vi.mocked(webpage.signTx).mockClear();
     expect(await ns(api, 9002)!['signTx']('84a0', true)).toBe('notes-witnesses');

@@ -4,7 +4,7 @@ export interface DAppRequest {
   type: 'dapp-request';
   method: 'enable' | 'signTx' | 'signData' | 'midnight_connect' | 'midnight_signData' | 'midnight_makeTransfer'
     | 'midnight_balanceUnsealedTransaction' | 'midnight_privateBalanceAccess' | 'midnight_provingServer'
-    | 'btcSignPsbt' | 'btcSignMessage' | 'wcSessionProposal' | 'confidentialViewing';
+    | 'btcSignPsbt' | 'btcSignMessage' | 'wcSessionProposal' | 'confidentialViewing' | 'pool';
   requestId: string;
   payload: unknown;
 }
@@ -21,7 +21,7 @@ type DAppResponseData = unknown;
 const VALID_METHODS = new Set([
   'enable', 'signTx', 'signData', 'midnight_connect', 'midnight_signData',
   'midnight_makeTransfer', 'midnight_balanceUnsealedTransaction', 'midnight_privateBalanceAccess', 'midnight_provingServer',
-  'btcSignPsbt', 'btcSignMessage', 'wcSessionProposal', 'confidentialViewing',
+  'btcSignPsbt', 'btcSignMessage', 'wcSessionProposal', 'confidentialViewing', 'pool',
 ]);
 
 const isVisible = ref(false);

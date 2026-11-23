@@ -610,6 +610,8 @@ export const Messaging = {
         request.method === METHOD.encryptionKeysGetPublicKey ||
         request.method === METHOD.encryptionKeysEcdh ||
         request.method === METHOD.encryptionKeysEcdhBatch ||
+        request.method === METHOD.cip9001GetPoolProvingKey ||
+        request.method === METHOD.cip9002SignPoolSpend ||
         request.method === MIDNIGHT_METHOD.signData ||
         request.method === MIDNIGHT_METHOD.makeTransfer ||
         request.method === MIDNIGHT_METHOD.balanceUnsealedTransaction ||

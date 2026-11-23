@@ -117,3 +117,12 @@ export const CIP113_BASE_PREVIEW: readonly string[] = [
  * of being pre-filtered by payment key, and `classifyUtxoAddress` filters client-side.
  */
 export const CIP113_ALLOWED_NETWORKS: readonly string[] = [Network.MAINNET, Network.PREPROD, Network.PREVIEW];
+
+/**
+ * Networks where the shielded pool (experimental; dApp plan cip-113-private-rwa-tokens
+ * docs/plans/2026-11-13-shielded-pool-experimental.md, WP-89) may run: every pool API (`cip9001.getPoolProvingKey`,
+ * `cip9002.signPoolSpend`) refuses anywhere else, and the Enter check (poolEnter.ts) runs nowhere else. A separate,
+ * narrower list than CIP113_ALLOWED_NETWORKS on purpose: enabling the pool on another network is its own reviewed
+ * one-line change here. Mainnet is refused independently of this list (poolKeys.ts#isPoolNetwork).
+ */
+export const CIP113_POOL_NETWORKS: readonly string[] = [Network.PREPROD];

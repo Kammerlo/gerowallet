@@ -111,6 +111,40 @@ export const encryptionKeysEcdhBatch = async (requests: EcdhRequest[], key: KeyS
   return result.data;
 };
 
+// The shielded pool (experimental, Preprod only). The page gets the proving key (ak, nk, ivk, owner, pkEnc) and
+// signatures, never the spending key; the background checks every argument (services/cip9002/poolRequest.ts).
+export interface PoolProvingKey {
+  akX: string;
+  akY: string;
+  nk: string;
+  ivk: string;
+  owner: string;
+  pkEncX: string;
+  pkEncY: string;
+}
+
+export interface PoolSignature {
+  rX: string;
+  rY: string;
+  s: string;
+}
+
+export const cip9001GetPoolProvingKey = async (key: { accountIndex?: number; generation?: number } = {}): Promise<PoolProvingKey> => {
+  const result = (await Messaging.sendToContent({
+    method: METHOD.cip9001GetPoolProvingKey,
+    data: { ...key },
+  })) as ContentReply<PoolProvingKey>;
+  return result.data;
+};
+
+export const cip9002SignPoolSpend = async (statement: unknown): Promise<PoolSignature> => {
+  const result = (await Messaging.sendToContent({
+    method: METHOD.cip9002SignPoolSpend,
+    data: { statement },
+  })) as ContentReply<PoolSignature>;
+  return result.data;
+};
+
 export const getAddress = async (): Promise<string[]> => {
   const result = await Messaging.sendToContent({
     method: METHOD.getAddress,

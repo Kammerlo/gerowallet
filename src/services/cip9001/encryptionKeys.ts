@@ -232,8 +232,10 @@ export function viewingScalarFromKeyMaterial(keyMaterial: Uint8Array, networkId:
   return encryptionScalarFromKeyMaterial(keyMaterial, VIEWING_PURPOSE, 'jubjub', networkId);
 }
 
-/** Role-6 key material at `account'/6/generation'`, handed to `use` and zeroed afterwards. */
-function withKeyMaterial<T>(rootKey: Bip32PrivateKey, accountIndex: number, generation: number, use: (keyMaterial: Uint8Array) => T): T {
+/** Role-6 key material at `account'/6/generation'`, handed to `use` and zeroed afterwards. Exported for keys a profile
+ * derives from the same material under its own HKDF info (the shielded pool's keys, services/cip9002/poolKeys.ts); `use`
+ * must be synchronous and must not keep the material. */
+export function withKeyMaterial<T>(rootKey: Bip32PrivateKey, accountIndex: number, generation: number, use: (keyMaterial: Uint8Array) => T): T {
   const accountKey = rootKey.derive([HARDENED + PURPOSE_1852, HARDENED + COIN_TYPE_1815, HARDENED + accountIndex]);
   const key = accountKey.derive([ROLE_CONFIDENTIAL_VIEWING, HARDENED + generation]);
   const keyMaterial = new Uint8Array(key.toRawKey().bytes());

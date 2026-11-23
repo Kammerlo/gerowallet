@@ -35,6 +35,7 @@ import { blake2bHex } from 'blakejs';
 import { addressCredentials, type Cip113SignContext, type Cip113SignEvidence, type ProducingTxBytes } from '@/services/cip9002/cip113SignGate';
 import { classifyNote, extractInlineDatum, noteShape, openNote, type ClassifiedNote } from '@/services/cip9002/cip113NoteOpening';
 import type { SkView, Verifier, VerifierResult } from '@/services/cip9002/cip113RelaxedSign';
+import { poolEntryRefusal, type ResolvedHolding } from '@/services/cip9002/poolEnter';
 
 export const CIP113_BLOCK_REASONS = [
   'context-unavailable',
@@ -43,6 +44,8 @@ export const CIP113_BLOCK_REASONS = [
   'input-unverifiable',
   'own-input-unreadable',
   'change-unreadable',
+  // The shielded pool (poolEnter.ts): an Enter whose pool note is not this wallet's own, of its entry note's value.
+  'pool-entry-unverified',
 ] as const;
 export type Cip113BlockReason = (typeof CIP113_BLOCK_REASONS)[number];
 
@@ -132,9 +135,16 @@ function skipItem(b: Uint8Array, pos: number, depth = 0): number {
     }
     throw new Error('cbor');
   }
+  // An integer's argument is its value, not a length: any 1-8 byte uint is well formed, including one of 2^53 or more
+  // (a shielded-pool Enter redeemer's 64-bit ct0), which a JS number cannot hold, so it is skipped, never converted.
+  if (major === 0 || major === 1) {
+    if (info < 24) return pos;
+    const width = info === 24 ? 1 : info === 25 ? 2 : info === 26 ? 4 : info === 27 ? 8 : -1;
+    if (width < 0 || pos + width > b.length) throw new Error('cbor');
+    return pos + width;
+  }
   const { value, next } = argument(b, pos, info);
   pos = next;
-  if (major === 0 || major === 1) return pos;
   if (major === 2 || major === 3) {
     if (pos + value > b.length) throw new Error('cbor');
     return pos + value;
@@ -301,9 +311,11 @@ export function verifyCip113Transfer(
     const tally = new Map<string, Tally>();
     /** Policies an own input of this transaction held as a note. */
     const spentNotePolicies = new Set<string>();
+    const resolvedInputs: ResolvedHolding[] = [];
     for (const input of request.body.inputs) {
       const holding = fromProducing(producing.get(String(input.txId)) ?? producing.get(String(input.txId).toLowerCase()), input);
       if (!holding) return blocked('input-unverifiable');
+      resolvedInputs.push(holding);
       const plb = ownPlb(String(holding.output.address), ctx);
       if (!plb) continue;
       for (const policy of account(holding, plb, -1n, keys, tally, 'own-input-unreadable', new Set())) spentNotePolicies.add(policy);
@@ -318,6 +330,10 @@ export function verifyCip113Transfer(
       };
       account(holding, plb, 1n, keys, tally, 'change-unreadable', spentNotePolicies);
     });
+
+    // The shielded pool's Enter (review finding 2): the pool note must be this wallet's own, of the entry note's value.
+    const poolRefusal = poolEntryRefusal(request, resolvedInputs, ctx, keys);
+    if (poolRefusal) return blocked(poolRefusal);
 
     const lines: Cip113VerifiedLine[] = [...tally.values()]
       .sort((a, b) => (a.policyId === b.policyId ? (a.plbHash < b.plbHash ? -1 : 1) : a.policyId < b.policyId ? -1 : 1))
@@ -409,6 +425,7 @@ const BLOCK_KEYS: Record<Cip113BlockReason | 'generic', string> = {
   'input-unverifiable': 'cip113Sign.blocked.inputUnverifiable',
   'own-input-unreadable': 'cip113Sign.blocked.ownInputUnreadable',
   'change-unreadable': 'cip113Sign.blocked.changeUnreadable',
+  'pool-entry-unverified': 'cip113Sign.blocked.poolEntryUnverified',
   generic: 'cip113Sign.blocked.generic',
 };
 

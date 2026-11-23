@@ -52,6 +52,7 @@ import {
 import { cip113HeldTxGuard, cip113RelaxationRefusal, type Cip113SignContext } from '@/services/cip9002/cip113SignGate';
 import { lookupOwnSignedOutputs, ownSignedOutputsScope, withOwnSignedOutputs } from '@/services/cip9002/ownSignedOutputs';
 import { encryptionNetworkIdFor, ROLE_CONFIDENTIAL_VIEWING, viewingScalarFromKeyMaterial, withViewingScalarFor } from '@/services/cip9001/encryptionKeys';
+import { poolKeysFromSecrets, poolSecretsFromKeyMaterial } from '@/services/cip9002/poolKeys';
 import { Cip113HoldNotSigned, type HoldPathAuthorize, type HoldPathKeys } from '@/services/cip9002/cip113RelaxedSign';
 import { readCachedUtxoRows, serializeUtxoRows, type CachedUtxoRow } from '@/chrome/utxoCache';
 import { SecretPurpose, decryptPrivateKey, encryptWithPassword, isLegacyNestedKey } from '@/shared/utils/crypto';
@@ -2301,6 +2302,22 @@ export class WalletBg {
           const material = new Uint8Array(accountPrivateKey.derive([ROLE_CONFIDENTIAL_VIEWING, HARDENED + generation]).toRawKey().bytes());
           try {
             return viewingScalarFromKeyMaterial(material, this.encryptionNetworkId());
+          } finally {
+            material.fill(0);
+          }
+        },
+        // The shielded pool's (owner, ivk) from the same role-6 material (poolKeys.ts), for the Enter check
+        // (poolEnter.ts). ask is derived to compute ak and dropped here; it is never handed out.
+        poolKeys: (generation: number) => {
+          if (!open) throw new Error('CIP-113: pool keys are closed');
+          if (!Number.isInteger(generation) || generation < 0 || generation >= HARDENED) {
+            throw new Error('CIP-113: invalid pool key generation');
+          }
+          const material = new Uint8Array(accountPrivateKey.derive([ROLE_CONFIDENTIAL_VIEWING, HARDENED + generation]).toRawKey().bytes());
+          try {
+            const { ask, nk } = poolSecretsFromKeyMaterial(material, this.encryptionNetworkId());
+            const { owner, ivk } = poolKeysFromSecrets(ask, nk);
+            return { owner, ivk };
           } finally {
             material.fill(0);
           }

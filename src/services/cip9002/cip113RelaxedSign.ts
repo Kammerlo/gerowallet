@@ -48,6 +48,8 @@ export interface SkView {
   generation: number;
   /** Jubjub viewing scalar (32 bytes, big-endian). Zeroed by the controller once the verifier returns. */
   key: Uint8Array;
+  /** The shielded pool's keys of this generation (owner, ivk; never ask), when the key provider has them (poolEnter.ts). */
+  pool?: { owner: bigint; ivk: bigint };
 }
 
 export type VerifierResult<S = unknown> = { ok: true; summary: S } | { ok: false; blocked: string };
@@ -59,6 +61,8 @@ export type Verifier<S = unknown> = (evidence: Cip113SignEvidence, skViews: read
 export interface HoldPathKeys {
   /** A fresh copy of the role-6 viewing scalar for `generation` (account 0). The caller wipes it. */
   viewingKey(generation: number): Uint8Array;
+  /** The shielded pool's (owner, ivk) for `generation` (account 0), from the same role-6 material; never ask. */
+  poolKeys?(generation: number): { owner: bigint; ivk: bigint };
 }
 
 /** Runs after decryption; true means "sign now", false means "sign nothing". */
@@ -299,7 +303,12 @@ export class Cip113RelaxedSign {
         // 5-7. Viewing keys for every generation, verified, then wiped whatever happens.
         const skViews: SkView[] = [];
         try {
-          for (const generation of generations) skViews.push({ generation, key: keys.viewingKey(generation) });
+          for (const generation of generations) {
+            // In the wipe list first, so a throw from poolKeys() cannot leave this scalar unwiped.
+            const view: SkView = { generation, key: keys.viewingKey(generation) };
+            skViews.push(view);
+            if (keys.poolKeys) view.pool = keys.poolKeys(generation);
+          }
           decision = this.deps.verifier(consumed.evidence, skViews);
         } finally {
           for (const view of skViews) view.key.fill(0);

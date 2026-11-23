@@ -25,6 +25,7 @@ import { Cip113RelaxedSign, cip113ReleaseAnswer, generationsFromGrants, type Cip
 import { createCip113Verifier } from '@/services/cip9002/cip113VerifiedSummary';
 import { approvalStillValid } from '@/chrome/approvalRelease';
 import { runConfidentialViewingRequest, type ConfidentialViewingDeps, type ConfidentialViewingOp } from '@/services/cip9001/encryptionKeysRequest';
+import { runPoolProvingKeyRequest, runPoolSpendRequest, type PoolRequestDeps } from '@/services/cip9002/poolRequest';
 import type { ViewingScopeDeps } from '@/services/cip9002/viewingPurpose';
 import { encryptionKeyPurposes, purposeFrom } from '@/chrome/encryptionKeyPurposes';
 import { runRevealRequest, type RevealReply } from '@/services/cip9002/cip113RevealRequest';
@@ -1646,6 +1647,63 @@ function addEncryptionKeysMethod(method: string, op: ConfidentialViewingOp): voi
 addEncryptionKeysMethod(METHOD.encryptionKeysGetPublicKey, 'getPublicKey');
 addEncryptionKeysMethod(METHOD.encryptionKeysEcdh, 'ecdh');
 addEncryptionKeysMethod(METHOD.encryptionKeysEcdhBatch, 'ecdhBatch');
+
+// ── Shielded pool (experimental, Preprod only) ──────────────────────────────
+// api.cip9001.getPoolProvingKey and api.cip9002.signPoolSpend (services/cip9002/poolRequest.ts): the pool keys come
+// from the viewing key's role-6 material under their own HKDF info; ask stays in the root-key closure. The proving key
+// needs the per-origin `pool` consent with the password; a spend needs that grant, the password, Gero's own checks of
+// the statement (recipients' Joins from Gero's own provider) and the user's confirmation of the verified summary.
+function poolRequestDeps(tabId: number | undefined, panelOpenAttempted: boolean): PoolRequestDeps {
+  const viewing = confidentialViewingDeps(tabId, panelOpenAttempted) as ConfidentialViewingDeps & ViewingScopeDeps;
+  return {
+    isWhitelisted: viewing.isWhitelisted,
+    isLocked: viewing.isLocked,
+    activeWallet: viewing.activeWallet,
+    networkMagic: viewing.networkMagic,
+    getGrant: viewing.getGrant,
+    addGrant: viewing.addGrant,
+    withRootKey: viewing.withRootKey,
+    fetchTransactionsCbor: viewing.fetchTransactionsCbor,
+    network: () => {
+      const wallet = WalletStore.state.loggedWallet as { network?: string } | null;
+      return typeof wallet?.network === 'string' ? wallet.network : null;
+    },
+    ownStakeKeyHash: () => walletManager.getWallet()?.cip113SignContext?.()?.ownStakeKeyHash ?? null,
+    prompt: (payload) => {
+      // The same routing as the encryption-keys prompt.
+      const route = chooseDappPanelRoute({
+        tabId,
+        hasTabPort: typeof tabId === 'number' && miniGeroPorts.has(tabId),
+        anyPort: miniGeroPorts.size > 0,
+        parkWhenClosed: true,
+      });
+      if (route.kind === 'deliver') return sendToMiniGero('pool', payload, route.tabId).then((response) => response.data);
+      if (route.kind !== 'park') return Promise.reject(new Error('No tab context for this request'));
+      const pending = sendToMiniGero('pool', payload, route.tabId);
+      if (!panelOpenAttempted) void openSidebar(route.tabId, 'sidepanel/index.html').catch(() => undefined);
+      return pending.then((response) => response.data);
+    },
+  };
+}
+
+function addPoolMethod(method: string, run: typeof runPoolProvingKeyRequest | typeof runPoolSpendRequest): void {
+  app.add(method, async (request, sendResponse) => {
+    const panelOpenAttempted = openPanelWhileGestureLive(request);
+    await booted();
+    // Fast-pathed past the relay's whitelist pre-check (messaging.ts), so gate here.
+    if (!WalletStore.isWhitelisted(request.origin)) {
+      sendResponse({ id: request.id, error: APIError.Refused, target: TARGET, sender: SENDER.extension });
+      return;
+    }
+    const tab = request.send?.tab;
+    (run(request.origin, request.data, tab?.favIconUrl, poolRequestDeps(tab?.id, panelOpenAttempted)) as Promise<unknown>)
+      .catch(() => ({ error: APIError.InternalError }))
+      .then((reply) => sendResponse({ id: request.id, ...(reply as object), target: TARGET, sender: SENDER.extension }));
+  });
+}
+
+addPoolMethod(METHOD.cip9001GetPoolProvingKey, runPoolProvingKeyRequest);
+addPoolMethod(METHOD.cip9002SignPoolSpend, runPoolSpendRequest);
 
 /**
  * CIP-113 preflight: refuse to sign a transaction spending one of this wallet's

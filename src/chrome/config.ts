@@ -82,6 +82,10 @@ export const METHOD = {
   // cip 9002 (example number): the CIP-113 confidential notes profile, api.cip9002.signTx — signTx with the notes'
   // signing rules; the base signTx refuses note spends (background.ts handleCip30SignTx).
   cip9002SignTx: 'cip9002_signTx',
+  // The shielded pool (experimental, Preprod only; services/cip9002/poolRequest.ts): api.cip9001.getPoolProvingKey
+  // and api.cip9002.signPoolSpend.
+  cip9001GetPoolProvingKey: 'cip9001_getPoolProvingKey',
+  cip9002SignPoolSpend: 'cip9002_signPoolSpend',
 };
 
 export const APIError = {

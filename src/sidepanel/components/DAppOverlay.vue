@@ -916,6 +916,14 @@
         @reject="reject()"
       />
 
+      <!-- Cardano: the shielded pool (experimental): proving-key consent, spend unlock, verified summary -->
+      <PoolPrompt
+        v-else-if="currentRequest.method === 'pool'"
+        :payload="currentRequest.payload"
+        @approve="approve"
+        @reject="reject()"
+      />
+
       <!-- Midnight: a dapp proof found no proof server -->
       <div v-else-if="currentRequest.method === 'midnight_provingServer'" class="dapp-sign-data">
         <div class="dapp-identity mb-4">
@@ -1105,6 +1113,7 @@ import { useDAppOverlay, type DAppRequest } from '../composables/useDAppOverlay'
 import { useChainContext } from '../composables/useChainContext';
 import BottomSheet from './BottomSheet.vue';
 import ConfidentialViewingConsent from '@/modules/cip9001/components/ConfidentialViewingConsent.vue';
+import PoolPrompt from '@/modules/cip9002/components/PoolPrompt.vue';
 import Cip113SignSummary from '@/modules/cip9002/components/Cip113SignSummary.vue';
 import { cip113NeedsAcknowledgement, type Cip113OutgoingDestination, type Cip113SignSummary as Cip113SignSummaryData } from '@/services/cip9002/cip113SignGate';
 import { cip113SignResponse, type Cip113PanelPhase } from '@/services/cip9002/cip113VerifiedSummary';
@@ -1184,6 +1193,7 @@ function queuedItemMethod(item: DAppRequest): string {
     midnight_balanceUnsealedTransaction: 'miniGero.balanceRequest',
     wcSessionProposal: 'miniGero.connectRequest',
     confidentialViewing: 'confidentialViewing.unlockTitle',
+    pool: 'pool.title',
   };
   return methodKeys[item.method] ? t(methodKeys[item.method]) : item.method;
 }
