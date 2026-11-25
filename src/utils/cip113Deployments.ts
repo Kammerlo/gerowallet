@@ -119,6 +119,27 @@ export const CIP113_BASE_PREVIEW: readonly string[] = [
 export const CIP113_ALLOWED_NETWORKS: readonly string[] = [Network.MAINNET, Network.PREPROD, Network.PREVIEW];
 
 /**
+ * CIP-113 registry-node NFT policy (`registry_node_cs`), per network: the policy of the one NFT each registered token's
+ * registry node carries, named by the token's policy id. Only the pool label reads it (poolLabel.ts): a reference input
+ * carrying (this policy, the entry note's policy) is the token's own registry node, whose datum names the token's
+ * GlobalState currency symbol (field 6, `global_state_cs`). A wrong value here lets a forged node name a pool, so treat a
+ * change like one to the PLB hashes above.
+ *
+ * Same source and bootstrap as the PLB hashes above (cardano-foundation/cip113-programmable-tokens v0.0.1, the
+ * platform's `protocol-bootstraps-<network>.json`; the registry's mint and spend validators share this one hash). The
+ * dApp pins the same values (cip-113-private-rwa-tokens `Cip113Deployments.java`, `preprod-v0.0.1`, `preview-v0.0.1`).
+ *  - Preprod: bootstrap tx `f4118e53…c896` (the registry is its output #1).
+ *  - Preview: bootstrap tx `8e9668a6…00f9`.
+ *  - Mainnet: ABSENT on purpose. The value is not recorded anywhere this file's provenance covers, so the pool label never
+ *    shows there (fail closed); mainnet signing is refused anyway (cip113SignGate.ts).
+ * A network missing here never shows the label. Format as above: 56 lowercase hex characters; anything else is ignored.
+ */
+export const CIP113_REGISTRY_NODE_POLICY: Readonly<Record<string, string>> = Object.freeze({
+  [Network.PREPROD]: '3083d387537f9318b6ff5aeab7de5f5629d26495319b8fafd409222a',
+  [Network.PREVIEW]: 'e5b339ef5b16d6c460759aca1d60e5e045a6f01da4a11b4ee0fec09a',
+});
+
+/**
  * Networks where the shielded pool (experimental; dApp plan cip-113-private-rwa-tokens
  * docs/plans/2026-11-13-shielded-pool-experimental.md, WP-89) may run: every pool API (`cip9001.getPoolProvingKey`,
  * `cip9002.signPoolSpend`) refuses anywhere else, and the Enter check (poolEnter.ts) runs nowhere else. A separate,

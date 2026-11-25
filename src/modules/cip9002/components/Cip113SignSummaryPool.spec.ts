@@ -76,6 +76,8 @@ describe('Cip113SignSummary: no shielded pool wording', () => {
   });
 
   it('has no wording keys for a pool direction in the locale', () => {
-    expect(Object.keys(dict).filter((k) => /^cip113Sign\.pool/.test(k))).toEqual([]);
+    // Production path WP-119 (approved test-change category G3, logged in docs/work/wp-119-gero.md): the one allowed
+    // key is the verified pool-of-token label, shown only after verification (Cip113SignSummaryPoolLabel.spec.ts).
+    expect(Object.keys(dict).filter((k) => /^cip113Sign\.pool/.test(k))).toEqual(['cip113Sign.poolOfToken']);
   });
 });

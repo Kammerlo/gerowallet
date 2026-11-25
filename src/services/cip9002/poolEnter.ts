@@ -1,9 +1,10 @@
 /**
  * The shielded pool's Enter, checked before Gero signs it (experimental; dApp plan
  * docs/plans/2026-11-13-shielded-pool-experimental.md; review finding 2). pool_shield carries no owner signature, so
- * a site could make the user's entry note someone else's pool note. A refusal rule only: Gero shows no "shielded pool"
- * wording anywhere (nothing ties a script to the token's real pool, so such wording could be faked by any always-
- * succeeds script; the summary keeps its neutral wording for a script owner). Whenever a transaction has a PLB output
+ * a site could make the user's entry note someone else's pool note. A refusal rule only: by itself it names no pool
+ * (any always-succeeds script could pass it, so the summary keeps its neutral wording for a script owner). The pool
+ * label ("the pool of token X") is poolLabel.ts's, which requires this rule AND the token's own registry node and
+ * GlobalState naming the core (production path, WP-119). Whenever a transaction has a PLB output
  * owned by a script that withdraws in the same transaction, on a pool network, Gero signs only when:
  *  (i)   exactly one such script (the core) withdraws, and its OWN withdrawal redeemer, bound by the ledger's index rule
  *        (poolTx.ts), is `Enter` (Constr 2 []);
@@ -64,6 +65,30 @@ function poolCores(request: Cardano.Tx, ctx: Cip113SignContext, withdrawnScripts
     if (plb?.stake?.type === 'script' && withdrawnScripts.has(plb.stake.hash)) cores.add(plb.stake.hash);
   }
   return cores;
+}
+
+/**
+ * The parts of an Enter the pool label (poolLabel.ts) names: the core (the one withdrawing script that owns a PLB output,
+ * whose own redeemer is `Enter`) and the one PLB input that is not the vault (the entry note). Null for anything else.
+ * Shape only: whether the Enter is acceptable is `poolEntryRefusal`'s answer, which the label requires as well.
+ */
+export function poolEnterParts(
+  request: Cardano.Tx,
+  inputs: readonly ResolvedHolding[],
+  ctx: Cip113SignContext,
+): { core: string; entry: ResolvedHolding } | null {
+  const withdrawn = ledgerWithdrawals(request);
+  if (!withdrawn) return null;
+  const cores = poolCores(request, ctx, new Set(withdrawn.filter((w) => w.type === 'script').map((w) => w.hash)));
+  if (cores.size !== 1) return null;
+  const [core] = [...cores];
+  const rs = withdrawalRedeemers(request);
+  if (!rs || !isUnitConstr(ownWithdrawalRedeemer(rs, core) ?? undefined, 2n)) return null;
+  const entries = inputs.filter((holding) => {
+    const plb = plbOf(String(holding.output.address), ctx);
+    return plb !== null && !(plb.stake?.type === 'script' && plb.stake.hash === core);
+  });
+  return entries.length === 1 ? { core, entry: entries[0] } : null;
 }
 
 export type PoolEntryRefusal = 'pool-entry-unverified';

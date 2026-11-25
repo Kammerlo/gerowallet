@@ -5927,6 +5927,7 @@ export default {
   'cip113Sign.walletChange': 'Change to your ADA',
   'cip113Sign.fee': 'Network fee',
   'cip113Sign.ada': '{ada} ADA',
+  'cip113Sign.poolOfToken': 'Your note goes into the shielded pool of token {policy} (pool {core}): the pool this token\'s own settings name.',
   'cip113Sign.inputsTitle': 'Programmable UTxOs spent',
   'cip113Sign.outputsTitle': 'Programmable outputs by owner',
   'cip113Sign.outputCount': '{count} output(s)',

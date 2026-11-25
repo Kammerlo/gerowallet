@@ -21,6 +21,9 @@
  * never opened and never reported. Own notes in format 1 (with an issuer box, `classifyNote`'s v4) are verified exactly
  * as format 0, with the wallet's own keys; the box plays no part in it, and Gero never opens through it here.
  *
+ * A shielded-pool Enter the chain ties to the token's own pool (poolLabel.ts: its registry node and GlobalState, read
+ * from the hash-checked `evidence.references`) adds `pool` to the summary; anything less leaves it out (neutral wording).
+ *
  * `blocked` is a fixed, secret-free vocabulary (CIP113_BLOCK_REASONS): no amount, no
  * blinding, no key and no error text ever reaches the panel through it. Synchronous and
  * pure; the caller (WP-3) owns the keys and wipes them.
@@ -36,6 +39,7 @@ import { addressCredentials, type Cip113SignContext, type Cip113SignEvidence, ty
 import { classifyNote, extractInlineDatum, noteShape, openNote, type ClassifiedNote } from '@/services/cip9002/cip113NoteOpening';
 import type { SkView, Verifier, VerifierResult } from '@/services/cip9002/cip113RelaxedSign';
 import { poolEntryRefusal, type ResolvedHolding } from '@/services/cip9002/poolEnter';
+import { poolEnterLabel, type PoolLabel } from '@/services/cip9002/poolLabel';
 
 export const CIP113_BLOCK_REASONS = [
   'context-unavailable',
@@ -65,6 +69,12 @@ export interface Cip113VerifiedLine {
 
 export interface Cip113VerifiedSummary {
   lines: Cip113VerifiedLine[];
+  /**
+   * Present only on a shielded-pool Enter that poolLabel.ts ties to the token's own pool (its registry node and
+   * GlobalState name the core): the panel may then say the note goes into the pool of token `policyId`. Absent means
+   * the neutral wording.
+   */
+  pool?: PoolLabel;
 }
 
 type Result = VerifierResult<Cip113VerifiedSummary>;
@@ -334,6 +344,11 @@ export function verifyCip113Transfer(
     // The shielded pool's Enter (review finding 2): the pool note must be this wallet's own, of the entry note's value.
     const poolRefusal = poolEntryRefusal(request, resolvedInputs, ctx, keys);
     if (poolRefusal) return blocked(poolRefusal);
+    // The pool label (WP-119), from the reference inputs' hash-checked bytes; any doubt keeps the neutral wording.
+    const references = evidence.references instanceof Map ? evidence.references : new Map<string, ProducingTxBytes>();
+    const referenceHoldings = (request.body.referenceInputs ?? []).map((input) =>
+      fromProducing(references.get(String(input.txId)) ?? references.get(String(input.txId).toLowerCase()), input));
+    const pool = poolEnterLabel(request, resolvedInputs, referenceHoldings, ctx, keys);
 
     const lines: Cip113VerifiedLine[] = [...tally.values()]
       .sort((a, b) => (a.policyId === b.policyId ? (a.plbHash < b.plbHash ? -1 : 1) : a.policyId < b.policyId ? -1 : 1))
@@ -342,7 +357,7 @@ export function verifyCip113Transfer(
         if (t.countable && t.delta > 0n && !spentNotePolicies.has(t.policyId)) line.newToYou = true;
         return line;
       });
-    return { ok: true, summary: { lines } };
+    return { ok: true, summary: { lines, ...(pool ? { pool } : {}) } };
   } catch (e) {
     if (e instanceof Blocked) return blocked(e.reason);
     // Anything unexpected is a refusal, with a fixed reason (never the error text).
@@ -384,7 +399,16 @@ const HOLD_ID = /^[0-9a-f]{32}$/;
 /** A verified summary exactly as this verifier builds it, or null. */
 export function parseCip113VerifiedSummary(value: unknown): Cip113VerifiedSummary | null {
   const lines = (value as { lines?: unknown } | null)?.lines;
-  if (!Array.isArray(lines) || Object.keys(value as object).length !== 1) return null;
+  if (!Array.isArray(lines)) return null;
+  const keys = Object.keys(value as object).sort().join(',');
+  if (keys !== 'lines' && keys !== 'lines,pool') return null;
+  let pool: PoolLabel | undefined;
+  if (keys === 'lines,pool') {
+    const p = (value as { pool?: unknown }).pool as { policyId?: unknown; core?: unknown } | null;
+    if (!p || typeof p !== 'object' || Object.keys(p).sort().join(',') !== 'core,policyId') return null;
+    if (typeof p.policyId !== 'string' || !HEX56.test(p.policyId) || typeof p.core !== 'string' || !HEX56.test(p.core)) return null;
+    pool = { policyId: p.policyId, core: p.core };
+  }
   const out: Cip113VerifiedLine[] = [];
   for (const line of lines) {
     const l = line as { policyId?: unknown; plbHash?: unknown; delta?: unknown; newToYou?: unknown } | null;
@@ -393,7 +417,7 @@ export function parseCip113VerifiedSummary(value: unknown): Cip113VerifiedSummar
     if (l.newToYou !== undefined && l.newToYou !== true) return null;
     out.push({ policyId: l.policyId, plbHash: l.plbHash, delta: l.delta as string | null, ...(l.newToYou === true ? { newToYou: true as const } : {}) });
   }
-  return { lines: out };
+  return { lines: out, ...(pool ? { pool } : {}) };
 }
 
 /**

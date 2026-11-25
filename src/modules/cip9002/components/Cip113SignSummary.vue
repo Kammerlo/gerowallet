@@ -80,6 +80,9 @@
 
       <template v-else-if="phase === 'verified' && verified">
         <h5 class="white--text text-body-2 font-weight-bold mb-1">{{ $t('cip113Sign.verifiedTitle') }}</h5>
+        <!-- The pool label (WP-119): only when the background tied the core to the token's own pool (poolLabel.ts),
+             with the full policy id, never a truncated one. Absent means today's neutral wording. -->
+        <div v-if="poolText" class="white--text text-body-2 cip113-policy-text cip113-pool-label mb-1">{{ poolText }}</div>
         <div v-for="line in verified.lines" :key="'v' + line.policyId + line.plbHash" class="cip113-verified-line mb-1">
           <!-- The full policy id (wrapped), never a truncated one a lookalike could match. -->
           <div class="white--text text-body-2 cip113-policy-text">{{ lineText(line) }}</div>
@@ -126,7 +129,7 @@
  * its fixed reason, or an ended request; the parent enables Sign only once `verified`.
  * Nothing here is persisted, and all of it is dropped when the component goes away.
  */
-import { onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, getCurrentInstance, onBeforeUnmount, onMounted, ref } from 'vue';
 import type { Cip113Owner, Cip113SignSummary } from '@/services/cip9002/cip113SignGate';
 import {
   cip113BlockedMessageKey,
@@ -151,6 +154,7 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useTranslation();
+const instance = getCurrentInstance();
 
 const phase = ref<Cip113PanelPhase>('locked');
 const password = ref('');
@@ -227,6 +231,26 @@ onBeforeUnmount(() => {
   try { chrome.runtime.onMessage.removeListener(onRuntimeMessage); } catch { /* no runtime */ }
   password.value = '';
   verified.value = null;
+});
+
+/** The verified pool label's i18n key (production path, WP-119). */
+const POOL_LABEL_KEY = 'cip113Sign.poolOfToken';
+
+/**
+ * The pool label's sentence, or null. Null unless verification succeeded with a pool label, and unless the locale has
+ * the wording (a missing key must never be shown as the raw key: no label then, the neutral wording stays).
+ */
+const poolText = computed<string | null>(() => {
+  const pool = phase.value === 'verified' ? verified.value?.pool : undefined;
+  if (!pool) return null;
+  const proxy = instance?.proxy as unknown as { $te?: (key: string) => boolean } | undefined;
+  let known = false;
+  try {
+    known = typeof proxy?.$te === 'function' && proxy.$te(POOL_LABEL_KEY) === true;
+  } catch {
+    known = false;
+  }
+  return known ? t(POOL_LABEL_KEY, { policy: pool.policyId, core: short(pool.core) }) : null;
 });
 
 function lineText(line: Cip113VerifiedLine): string {

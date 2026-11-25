@@ -5820,6 +5820,7 @@ export default {
   'cip113Sign.walletChange': 'Änderung deines ADA-Guthabens',
   'cip113Sign.fee': 'Netzwerkgebühr',
   'cip113Sign.ada': '{ada} ADA',
+  'cip113Sign.poolOfToken': 'Deine Note geht in den abgeschirmten Pool des Tokens {policy} (Pool {core}): den Pool, den die Einstellungen dieses Tokens selbst nennen.',
   'cip113Sign.inputsTitle': 'Ausgegebene programmierbare UTxOs',
   'cip113Sign.outputsTitle': 'Programmierbare Ausgaben nach Eigentümer',
   'cip113Sign.outputCount': '{count} Ausgabe(n)',

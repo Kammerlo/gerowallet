@@ -34,7 +34,8 @@
  */
 import { Cardano, Serialization } from '@cardano-sdk/core';
 import { Network } from '@/models/types';
-import { CIP113_ALLOWED_NETWORKS } from '@/utils/cip113Deployments';
+import { CIP113_ALLOWED_NETWORKS, CIP113_REGISTRY_NODE_POLICY } from '@/utils/cip113Deployments';
+import { isPoolNetwork } from '@/services/cip9002/poolKeys';
 
 /** What the gate needs to know about the signing wallet. Built by `WalletBg.cip113SignContext()`. */
 export interface Cip113SignContext {
@@ -153,6 +154,12 @@ export interface ProducingTxBytes {
 export interface Cip113SignEvidence {
   requestTxCbor: string;
   producing: ReadonlyMap<string, ProducingTxBytes>;
+  /**
+   * Producing bytes of the request's REFERENCE inputs, by transaction id, resolved the same way (hash-checked). Only
+   * for a shielded-pool Enter on a pool network (`wantsReferenceEvidence`), where the pool label reads them
+   * (poolLabel.ts); absent otherwise, or when they could not be resolved: the label then never shows.
+   */
+  references?: ReadonlyMap<string, ProducingTxBytes>;
 }
 
 export interface ResolvedInputs {
@@ -585,13 +592,45 @@ export async function decideCip113SignEntry(
 
   const refusal = cip113RelaxationRefusal(tx, ctx);
   if (refusal) return { kind: 'refuse', reason: refusal };
+  // The pool label's evidence (poolLabel.ts): the reference inputs, resolved like the inputs. Optional: a reference
+  // input that cannot be resolved costs only the label, never the request.
+  let references: ReadonlyMap<string, ProducingTxBytes> | undefined;
+  if (wantsReferenceEvidence(tx, ctx)) {
+    try {
+      references = (await resolveInputsWithEvidence(tx.body.referenceInputs ?? [], deps.fetchTransactionsCbor, cached, cachedBodies))?.producing;
+    } catch {
+      references = undefined;
+    }
+  }
   return {
     kind: 'relaxed',
     txId: String(tx.id),
     summary: buildCip113SignSummary(tx, resolved, ctx),
-    // The request's own bytes, and the producing bytes every input was resolved from.
-    evidence: { requestTxCbor: txCbor, producing: resolution.producing },
+    // The request's own bytes, and the producing bytes every input (and, for a pool Enter, every reference input) was
+    // resolved from.
+    evidence: { requestTxCbor: txCbor, producing: resolution.producing, ...(references ? { references } : {}) },
   };
+}
+
+/**
+ * Whether the entry resolves the reference inputs for the pool label: a pool network (never mainnet) with a registry
+ * constant, a transaction with reference inputs, and a PLB output owned by a script that withdraws in it (the shape of a
+ * pool Enter, poolEnter.ts). Keeps every other request's entry exactly as it was (no extra fetch).
+ */
+function wantsReferenceEvidence(tx: Cardano.Tx, ctx: Cip113SignContext): boolean {
+  if (ctx.network === Network.MAINNET || !isPoolNetwork(ctx.network)) return false;
+  if (!Object.prototype.hasOwnProperty.call(CIP113_REGISTRY_NODE_POLICY, ctx.network)) return false;
+  if ((tx.body.referenceInputs?.length ?? 0) === 0) return false;
+  const withdrawing = new Set<string>();
+  for (const w of tx.body.withdrawals ?? []) {
+    const cred = rewardAccountCredential(w.stakeAddress);
+    if (cred?.type === Cardano.CredentialType.ScriptHash) withdrawing.add(String(cred.hash).toLowerCase());
+  }
+  return tx.body.outputs.some((out) => {
+    const creds = addressCredentials(String(out.address));
+    return plbHashOf(creds, ctx.plbHashes) !== null && creds?.stake?.type === Cardano.CredentialType.ScriptHash
+      && withdrawing.has(String(creds.stake.hash).toLowerCase());
+  });
 }
 
 // ── Approval binding ───────────────────────────────────────────────────────
