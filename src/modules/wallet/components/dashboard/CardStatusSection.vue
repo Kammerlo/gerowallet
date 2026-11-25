@@ -21,7 +21,7 @@
         <GButton tier="secondary" @click="emit('manage')">{{ t('card.cardControls') }}</GButton>
         <v-btn
           icon
-          outlined
+          variant="outlined"
           class="card-balance__eye"
           :loading="detailsLoading"
           :aria-label="showCardDetails ? t('card.hideCardDetails') : t('card.showCardDetails')"
@@ -47,6 +47,7 @@
       :card="card"
       :view="tracker"
       :expires-at="expiresAt"
+      :sent-payment="sentPayment"
       @pay="emit('complete-payment')"
       @order-new="emit('open-order-card-flow')"
       @activated="emit('activated', $event)"
@@ -61,8 +62,8 @@
         {{ t('card.enjoyZeroFeesUntil') }}
       </CardChip>
       <ul class="card-order__checks">
-        <li><v-icon small>mdi-check</v-icon>{{ t('card.zeroMonthlyFees') }}</li>
-        <li><v-icon small>mdi-check</v-icon>{{ t('card.zeroAdaEurFees') }}</li>
+        <li><v-icon size="small">mdi-check</v-icon>{{ t('card.zeroMonthlyFees') }}</li>
+        <li><v-icon size="small">mdi-check</v-icon>{{ t('card.zeroAdaEurFees') }}</li>
       </ul>
       <GButton tier="primary" @click="emit('open-order-card-flow')">{{ t('card.orderNewCard') }}</GButton>
     </section>
@@ -74,6 +75,7 @@ import { computed } from 'vue';
 import type { CardInfo } from '@/models/card';
 import { useTranslation } from '@/shared/composables/useTranslation';
 import type { OrderTrackerView } from '@/modules/wallet/utils/cardOrderTracker';
+import type { SentFeePayment } from '@/modules/wallet/utils/cardFeePayments';
 import { adaFigure, cardMoney } from '@/modules/wallet/utils/cardFormat';
 import GButton from '@/shared/components/GButton/GButton.vue';
 import IsoScene from '@/shared/components/iso/IsoScene.vue';
@@ -85,6 +87,8 @@ const props = withDefaults(defineProps<{
   card?: CardInfo;
   tracker?: OrderTrackerView;
   expiresAt?: string;
+  /** A delivery fee this wallet already sent for the order, while Zione has not confirmed it. */
+  sentPayment?: SentFeePayment;
   canOrder?: boolean;
   showCardDetails?: boolean;
   detailsLoading?: boolean;
@@ -96,6 +100,7 @@ const props = withDefaults(defineProps<{
   card: undefined,
   tracker: undefined,
   expiresAt: undefined,
+  sentPayment: undefined,
   canOrder: false,
   showCardDetails: false,
   detailsLoading: false,

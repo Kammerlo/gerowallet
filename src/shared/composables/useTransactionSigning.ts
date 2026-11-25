@@ -1,7 +1,9 @@
 import { Cardano, Serialization } from '@cardano-sdk/core';
-import { Ref, ComputedRef, toRefs, ref, computed } from 'vue';
+import { passwordCheckFailure } from '@/shared/utils/passwordCheck';
+import { Ref, ComputedRef, toRefs, ref, computed, watch, getCurrentScope, onScopeDispose, getCurrentInstance, provide } from 'vue';
+import { authorizationScopeKey } from './authorizationScope';
 import { serializeCardanoJsSdkTx } from '@/chrome/cardanoJsSdkCbor';
-import { CIP113_SIGN_REFUSAL_MESSAGE } from '@/chrome/config';
+import { CIP113_SIGN_REFUSAL_MESSAGE, MARKED_TO_FAIL_SIGN_REFUSAL_MESSAGE, SUBMIT_API_ENDPOINT_PREFIX, TX_SUBMIT_UNCONFIRMED_MESSAGE } from '@/chrome/config';
 import { BackgroundResponse, Messaging, SignTxResponse, VerifyPasswordResponse } from '@/chrome/messaging';
 import { MessageTypes } from '@/models/MessageTypes';
 import { Blockchain, WalletType } from '@/models/types';
@@ -10,12 +12,14 @@ import { featureFlagsStore } from '@/stores/featureFlagsStore';
 import { remoteSigningStore } from '@/stores/remoteSigningStore';
 import ledgerUtils from '@/shared/utils/ledger';
 import { dispatchTrezor } from '@/shared/utils/trezorDispatch';
-import { createKeystoneSignRequest, KeystoneSignRequestResponse, parseSignature } from '@/shared/utils/keystone';
+import { createKeystoneSignRequest, KeystoneSignRequestResponse, keystoneTxWitnessSet } from '@/shared/utils/keystone';
 import networks from '@/utils/networks';
 import rules from '@/utils/rules';
 import hardwareLoading from '@/plugins/hardwareLoading';
 import snackbar from '@/plugins/snackbar';
-import { friendlyTxError } from '@/shared/utils/txErrors';
+import { friendlyTxError, isMissingInputError } from '@/shared/utils/txErrors';
+import { chainedPrerequisites, SweepChainError, type DecodedMerge, type SweepPrerequisites } from '@/api/sweepPlan';
+import type { HexBlob } from '@cardano-sdk/util';
 import { useTranslation } from './useTranslation';
 import { UR } from '@keystonehq/keystone-sdk';
 
@@ -24,11 +28,24 @@ interface PasswordFieldRef {
   showError?: (message: string) => void;
 }
 
+/**
+ * A value as runtime messages carry it, which is as JSON: one bigint fails the whole send
+ * ("Could not serialize message") and a Map arrives empty. Bigints become strings and Maps
+ * objects, as the stores broadcast them.
+ */
+function messageSafe<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value, (_key, item: unknown) => {
+    if (typeof item === 'bigint') return item.toString();
+    if (item instanceof Map) return Object.fromEntries(item);
+    if (item instanceof Set) return Array.from(item);
+    return item;
+  })) as T;
+}
+
 /** Payload for MessageTypes.SIGN_TX — assembled field by field below. */
 interface SignTxRequestData {
   txCbor: string;
   partialSign: boolean;
-  accountIndex?: number;
   utxos?: unknown;
   addresses?: unknown;
   mergeWitnesses?: boolean;
@@ -42,6 +59,58 @@ export interface TransactionSigningOptions {
   successMessageKey: string;
   onSuccess?: (txId: string) => void;
   onClose?: () => void;
+  active?: () => boolean;
+  /**
+   * A sweep's merges: transactions the payment (`tx`) spends outputs of. Signed under
+   * the same approval and submitted, in order, before it. Software signers only.
+   */
+  prerequisites?: Ref<SweepPrerequisites | null> | ComputedRef<SweepPrerequisites | null>;
+  /** Where a sweep is: the transaction being signed or sent, or waiting for the merges. Null once it ends. */
+  onProgress?: (progress: SweepProgress | null) => void;
+  /** A sweep's failed submission is reported here instead of a snackbar. */
+  onInterrupted?: (stop: SweepStop) => void;
+  /** Return false to keep the dialog open after a successful submit, e.g. to show a done state; defaults to closing. */
+  closeOnSuccess?: () => boolean;
+}
+
+export interface SweepProgress {
+  phase: 'signing' | 'sending' | 'waiting';
+  step: number;
+  total: number;
+}
+
+/** Where a sweep stopped: the transaction that failed, how many there were, how many merges already went out, and the friendly reason. */
+export interface SweepStop {
+  step: number;
+  total: number;
+  mergesSent: number;
+  reason: string;
+  unconfirmedStep?: 'merge' | 'payment';
+}
+
+/** How long a sweep's payment waits for its merges to land after a node did not know them. */
+const SWEEP_CONFIRM_TIMEOUT_MS = 5 * 60 * 1000;
+const SWEEP_CONFIRM_POLL_MS = 2000;
+
+/** A merge's id and where it pays, from its own bytes. */
+const decodeMerge = (cbor: string): DecodedMerge => {
+  const merge = Serialization.Transaction.fromCbor(cbor as HexBlob);
+  return { id: String(merge.getId()), outputAddresses: merge.toCore().body.outputs.map((output) => String(output.address)) };
+};
+
+export interface SigningForm {
+  validate: () => Promise<{ valid: boolean }>;
+}
+
+interface SigningAttempt {
+  current: () => boolean;
+  tx: Cardano.Tx;
+  cbor: string;
+  password: string;
+  /** A sweep's merges as approved with `tx`, byte for byte as Nexus built them; empty for a single transaction. */
+  prerequisites: { id: string; cbor: string }[];
+  /** Their outputs, which `tx` spends. */
+  prerequisiteOutputs: Cardano.Utxo[];
 }
 
 export interface TransactionSigningReturn {
@@ -70,7 +139,8 @@ export interface TransactionSigningReturn {
   signLedgerTx: () => Promise<boolean>;
   submitTx: () => Promise<void>;
   signOnAnotherDevice: () => Promise<void>;
-  handleSign: (formRef?: { validate: () => boolean }) => Promise<void>;
+  handleSign: (formRef?: SigningForm) => Promise<void>;
+  captureAuthorization: () => () => boolean;
   resetState: () => void;
   handlePassKeySuccess: () => void;
   handlePassKeyError: (error: string) => void;
@@ -92,7 +162,9 @@ export function useTransactionSigning(options: TransactionSigningOptions): Trans
   const loading = ref(false);
   const spendingPassword = ref('');
   const passwordField = ref<PasswordFieldRef | null>(null);
-  const valid = ref(false);
+  // Vuetify 4 writes the form model only once an input registers. Hardware wallets
+  // render none, so start from the empty-form result instead of disabled actions.
+  const valid = ref(true);
   const passwordRules = ref([rules.required()]);
   const isBT = ref(false);
   const txCbor = ref<string>('');
@@ -104,6 +176,68 @@ export function useTransactionSigning(options: TransactionSigningOptions): Trans
   const keystoneScan = ref(false);
   const keystoneType = ref('');
   const keystoneCbor = ref('');
+  let authorizationEpoch = 0;
+  let disposed = false;
+  let authorizedAttempt: SigningAttempt | null = null;
+  let keystoneApproval: { attempt: SigningAttempt; requestId: string; txHash: string | null } | null = null;
+  let submitting = false;
+  // A sweep's merge witnesses, aligned with the attempt's prerequisites, and the merges
+  // already submitted: signing again after a failure does not send those twice.
+  let prerequisiteWitnesses: string[] = [];
+  const submittedPrerequisites = new Set<string>();
+  let unconfirmedMerge: string | null = null;
+  let unconfirmedPayment: string | null = null;
+  const deferredAuth = new Set<ReturnType<typeof setTimeout>>();
+  const captureAuthorization = () => {
+    const epoch = authorizationEpoch;
+    const tx = options.tx.value;
+    let cbor: string | undefined;
+    try { cbor = tx ? serializeCardanoJsSdkTx(tx) : undefined; }
+    catch { return () => false; }
+    return () => {
+      if (disposed || epoch !== authorizationEpoch || !(options.active?.() ?? true) || options.tx.value !== tx) return false;
+      // SDK objects can be deliberately marked raw. Verify the body as well
+      // as the Vue epoch so mutation outside a reactive proxy cannot reuse it.
+      try { return !tx || serializeCardanoJsSdkTx(tx) === cbor; }
+      catch { return false; }
+    };
+  };
+  if (getCurrentInstance()) provide(authorizationScopeKey, { capture: captureAuthorization });
+
+  /** The wallet's own payment and change addresses: the only places a merge may pay. */
+  const ownAddresses = (): Set<string> => new Set(
+    [...(keys.value?.payment ?? []), ...(keys.value?.change ?? [])]
+      .map((key) => key.address)
+      .filter((address): address is string => !!address),
+  );
+
+  function beginAttempt(): SigningAttempt | null {
+    if (loading.value || disposed || !(options.active?.() ?? true) || !options.tx.value) return null;
+    // A manual attempt supersedes delayed autofill callbacks and any other
+    // authentication ceremony still pending for this same screen.
+    authorizationEpoch++;
+    for (const timer of deferredAuth) clearTimeout(timer);
+    deferredAuth.clear();
+    const current = captureAuthorization();
+    const tx = options.tx.value;
+    const sweep = options.prerequisites?.value ?? null;
+    let cbor: string;
+    let prerequisites: SigningAttempt['prerequisites'] = [];
+    try {
+      cbor = serializeCardanoJsSdkTx(tx);
+      if (unconfirmedPayment === cbor) return null;
+      if (sweep && sweep.cbors.length > 0) prerequisites = chainedPrerequisites(tx, sweep, decodeMerge, ownAddresses());
+    }
+    catch (error) {
+      snackbar.setError(error instanceof SweepChainError ? t('txGuard.builtTxMismatch')
+        : error instanceof Error ? friendlyTxError(error) : t('errors.unknownError'));
+      return null;
+    }
+    const attempt = { tx, cbor, password: spendingPassword.value, current, prerequisites, prerequisiteOutputs: sweep?.outputs ?? [] };
+    authorizedAttempt = attempt;
+    loading.value = true;
+    return attempt;
+  }
 
   // PRF wallet detection
   const isPrfWallet = computed(() => {
@@ -154,18 +288,62 @@ export function useTransactionSigning(options: TransactionSigningOptions): Trans
   };
 
   const resetState = () => {
+    authorizationEpoch++;
+    authorizedAttempt = null;
+    prerequisiteWitnesses = [];
+    submittedPrerequisites.clear();
+    unconfirmedMerge = null;
+    unconfirmedPayment = null;
+    keystoneApproval = null;
+    for (const timer of deferredAuth) clearTimeout(timer);
+    deferredAuth.clear();
     spendingPassword.value = '';
     isSubmit.value = false;
     txCbor.value = '';
     txWitnesses.value = null;
+    privateKeyBytes.value?.fill(0);
     privateKeyBytes.value = null;
     loading.value = false;
+    overlay.value = false;
+    keystoneScan.value = false;
   };
 
-  const signTx = async (): Promise<boolean> => {
+  watch(options.tx, resetState, { deep: true, flush: 'sync' });
+  // Separate sources so only a changed value resets, not a re-broadcast of the same wallet.
+  watch([() => loggedWallet.value?.id, () => loggedWallet.value?.chain, () => loggedWallet.value?.network,
+    () => loggedWallet.value?.webAuthnCredentialId, () => walletStore.isLocked, () => options.active?.()], () => resetState(), { flush: 'sync' });
+  if (getCurrentScope()) onScopeDispose(() => { disposed = true; resetState(); });
+
+  /** One SIGN_TX under the attempt's approval; the worker decides which of the wallet's keys sign. */
+  const requestWitnesses = async (attempt: SigningAttempt, cbor: string, signingUtxos: unknown): Promise<string | undefined> => {
+    const signingData: SignTxRequestData = {
+      txCbor: cbor,
+      partialSign: false,
+      password: attempt.password,
+      utxos: signingUtxos,
+      addresses: keys.value,
+      mergeWitnesses: false,
+    };
+    // For PRF wallets, pass the already-decrypted privateKeyBytes
+    if (isPrfWallet.value && privateKeyBytes.value) {
+      signingData.privateKeyBytes = Array.from(privateKeyBytes.value);
+    }
+    const witnessResult = (await Messaging.sendToBackgroundFromOptions({
+      method: MessageTypes.SIGN_TX,
+      data: signingData,
+    })) as { data?: { witnesses?: string; error?: string }; error?: string } | undefined;
+    // A message the runtime could not send resolves as `{ error }`, with no `data`.
+    if (!witnessResult?.data) throw new Error(witnessResult?.error || t('errors.unknownError'));
+    if (witnessResult.data.error) throw new Error(witnessResult.data.error);
+    return witnessResult.data.witnesses;
+  };
+
+  const signTx = async (attempt = beginAttempt()): Promise<boolean> => {
+    if (!attempt?.current()) return false;
     loading.value = true;
+    const total = attempt.prerequisites.length + 1;
     try {
-      const tx = options.tx.value;
+      const tx = attempt.tx;
       if (!tx) {
         throw new Error(t('common.noTransactionToSign'));
       }
@@ -176,57 +354,59 @@ export function useTransactionSigning(options: TransactionSigningOptions): Trans
       if (!isPrfWallet.value && !isMpcWallet.value) {
         const passwordVerification = (await Messaging.sendToBackgroundFromOptions({
           method: MessageTypes.VERIFY_SPENDING_PASSWORD,
-          data: { password: spendingPassword.value },
+          data: { password: attempt.password },
         })) as BackgroundResponse<VerifyPasswordResponse>;
 
+        if (!attempt.current()) return false;
         if (!passwordVerification.data.success) {
-          passwordField.value?.showError(t('errors.wrongPassword'));
+          passwordField.value?.showError(passwordCheckFailure(passwordVerification, t('errors.wrongPassword')));
           loading.value = false;
           return false;
         }
       }
 
       // Serialize the Cardano.Tx to CBOR
-      txCbor.value = serializeCardanoJsSdkTx(tx);
+      txCbor.value = attempt.cbor;
 
-      // Prepare signing data
-      const signingData: SignTxRequestData = {
-        txCbor: txCbor.value,
-        partialSign: false,
-        password: spendingPassword.value,
-        accountIndex: 0,
-        utxos: utxos.value,
-        addresses: keys.value,
-        mergeWitnesses: false,
-      };
-
-      // For PRF wallets, pass the already-decrypted privateKeyBytes
-      if (isPrfWallet.value && privateKeyBytes.value) {
-        signingData.privateKeyBytes = Array.from(privateKeyBytes.value);
+      // A sweep's merges first, under the same approval.
+      const witnesses: string[] = [];
+      for (const [index, prerequisite] of attempt.prerequisites.entries()) {
+        if (!attempt.current()) return false;
+        options.onProgress?.({ phase: 'signing', step: index + 1, total });
+        const witness = await requestWitnesses(attempt, prerequisite.cbor, utxos.value);
+        if (!attempt.current()) return false;
+        // SUBMIT_TX takes a falsy witness as "already signed": never let a merge go out unsigned.
+        if (!witness) throw new Error(t('errors.unknownError'));
+        witnesses.push(witness);
       }
+      prerequisiteWitnesses = witnesses;
+      if (total > 1) options.onProgress?.({ phase: 'signing', step: total, total });
 
-      // Sign the transaction via background message
-      const witnessResult = (await Messaging.sendToBackgroundFromOptions({
-        method: MessageTypes.SIGN_TX,
-        data: signingData,
-      })) as { data: { witnesses?: string; error?: string } };
-
-      if (witnessResult.data.error) {
-        throw new Error(witnessResult.data.error);
-      }
-
-      txWitnesses.value = witnessResult.data.witnesses;
+      if (!attempt.current()) return false;
+      // The payment spends the merges' outputs, which the wallet's UTxO list does not
+      // hold yet: the worker needs them to tell which key signs those inputs. They are
+      // decoded from the merges' CBOR, bigint coins and all, so they go as the wallet's
+      // own UTxOs arrive from the store.
+      const signingUtxos = attempt.prerequisiteOutputs.length > 0
+        ? [...(utxos.value as Cardano.Utxo[]), ...messageSafe(attempt.prerequisiteOutputs)]
+        : utxos.value;
+      const paymentWitnesses = await requestWitnesses(attempt, attempt.cbor, signingUtxos);
+      if (!attempt.current()) return false;
+      txWitnesses.value = paymentWitnesses;
       return true;
     } catch (e) {
+      if (!attempt.current()) return false;
       console.error('Error signing transaction:', e);
       snackbar.setError(e instanceof Error ? friendlyTxError(e) : t('errors.unknownError'));
       return false;
     } finally {
-      loading.value = false;
+      if (attempt.current()) loading.value = false;
+      if (total > 1) options.onProgress?.(null);
     }
   };
 
-  const signLedgerTx = async (): Promise<boolean> => {
+  const signLedgerTx = async (attempt = beginAttempt()): Promise<boolean> => {
+    if (!attempt?.current()) return false;
     loading.value = true;
     // The button spinner alone cannot resolve: the Ledger is holding the
     // transaction on its own screen waiting for a button press. Show the
@@ -234,12 +414,12 @@ export function useTransactionSigning(options: TransactionSigningOptions): Trans
     // `txToLedger` overwrites the label as it moves through its stages.
     hardwareLoading.begin('Ledger', t('wallet.ledgerPreparingTransaction') as string);
     try {
-      const tx = options.tx.value;
+      const tx = attempt.tx;
       if (!tx) {
         throw new Error(t('common.noTransactionToSign'));
       }
 
-      txCbor.value = serializeCardanoJsSdkTx(tx);
+      txCbor.value = attempt.cbor;
 
       const signatures: Cardano.Signatures = await ledgerUtils.txToLedger(
         tx,
@@ -253,29 +433,32 @@ export function useTransactionSigning(options: TransactionSigningOptions): Trans
         signatures,
       });
 
+      if (!attempt.current()) return false;
       txWitnesses.value = transactionWitnessSet.toCbor();
       return true;
     } catch (e) {
+      if (!attempt.current()) return false;
       ledgerUtils.ledgerErrorHandling(e);
       return false;
     } finally {
-      loading.value = false;
+      if (attempt.current()) loading.value = false;
       hardwareLoading.end();
     }
   };
 
-  const signTrezorTx = async (): Promise<boolean> => {
+  const signTrezorTx = async (attempt: SigningAttempt): Promise<boolean> => {
+    if (!attempt.current()) return false;
     loading.value = true;
     // Trezor publishes no intermediate stages, so this label stands for the
     // whole call — from connecting to the confirmation the device is waiting on.
     hardwareLoading.begin('Trezor', t('wallet.confirmOnTrezor') as string);
     try {
-      const tx = options.tx.value;
+      const tx = attempt.tx;
       if (!tx) {
         throw new Error(t('common.noTransactionToSign'));
       }
 
-      txCbor.value = serializeCardanoJsSdkTx(tx);
+      txCbor.value = attempt.cbor;
 
       // Send serialized transaction to background for Trezor signing
       const data = {
@@ -289,6 +472,7 @@ export function useTransactionSigning(options: TransactionSigningOptions): Trans
           data,
         })) as BackgroundResponse<SignTxResponse>;
 
+      if (!attempt.current()) return false;
       if (!response.data.success) {
         throw new Error(response.data.error || t('wallet.trezorSigningFailed'));
       }
@@ -314,6 +498,7 @@ export function useTransactionSigning(options: TransactionSigningOptions): Trans
       txWitnesses.value = transactionWitnessSet.toCbor();
       return true;
     } catch (e) {
+      if (!attempt.current()) return false;
       console.error('Error signing transaction with Trezor:', e);
       if (e instanceof Error) {
         if (e.message.includes('Failure_ActionCancelled') || e.message.includes('cancelled') || e.message.includes('aborted')) {
@@ -328,14 +513,15 @@ export function useTransactionSigning(options: TransactionSigningOptions): Trans
       }
       return false;
     } finally {
-      loading.value = false;
+      if (attempt.current()) loading.value = false;
       hardwareLoading.end();
     }
   };
 
-  const signKeystoneTx = async (): Promise<boolean> => {
+  const signKeystoneTx = async (attempt: SigningAttempt): Promise<boolean> => {
+    if (!attempt.current()) return false;
     try {
-      const tx = options.tx.value;
+      const tx = attempt.tx;
       if (!tx) {
         throw new Error(t('common.noTransactionToSign'));
       }
@@ -346,13 +532,15 @@ export function useTransactionSigning(options: TransactionSigningOptions): Trans
       }
 
       // Serialize transaction to CBOR
-      txCbor.value = serializeCardanoJsSdkTx(tx);
+      txCbor.value = attempt.cbor;
 
       // Convert Cardano.Tx to Serialization.Transaction for Keystone
       const txSerialized = Serialization.Transaction.fromCbor(txCbor.value);
 
       // Create signing request UR from SDK (NOT stored in reactive ref to avoid Vue Observer wrapping)
-      const signRequestResponse: KeystoneSignRequestResponse = createKeystoneSignRequest(txSerialized, loggedWallet.value, utxos.value as Cardano.Utxo[], keys.value);
+      const signRequestResponse: KeystoneSignRequestResponse = await createKeystoneSignRequest(txSerialized, loggedWallet.value, utxos.value as Cardano.Utxo[], keys.value);
+      if (!attempt.current()) return false;
+      keystoneApproval = { attempt, requestId: signRequestResponse.requestId, txHash: signRequestResponse.txHash ?? null };
 
       // Extract type and cbor as plain strings to avoid Vue reactivity wrapping
       keystoneType.value = signRequestResponse.ur.type;
@@ -365,22 +553,28 @@ export function useTransactionSigning(options: TransactionSigningOptions): Trans
       return true; // Return true to indicate QR is ready (not signed yet)
     } catch (e) {
       console.error('Error creating Keystone sign request:', e);
-      snackbar.setError(e instanceof Error ? e.message : t('errors.unknownError'));
+      // friendlyTxError: the worker's fixed English refusals read in the user's language.
+      snackbar.setError(e instanceof Error ? friendlyTxError(e) : t('errors.unknownError'));
       return false;
     }
   };
 
   const onKeystoneScan = async (ur: UR) => {
+    const qr = keystoneApproval;
+    const attempt = qr?.attempt;
+    if (!attempt?.current() || authorizedAttempt !== attempt || !overlay.value) return;
     try {
-      const signature = parseSignature(ur);
-
-      // Validate witness set before using it
-      if (!signature?.witnessSet || typeof signature.witnessSet !== 'string') {
+      if (!qr.requestId) throw new Error(t('wallet.invalidKeystoneSignature'));
+      // Wrapped answer: checked by request id. Hash-route answer (bare witness set): its
+      // signatures must cover qr.txHash (keystoneTxWitnessSet).
+      let witnessSet: string;
+      try {
+        witnessSet = await keystoneTxWitnessSet(ur, { requestId: qr.requestId, txHash: qr.txHash });
+      } catch {
         throw new Error(t('wallet.invalidKeystoneSignature'));
       }
-
-      // Get witness set from signature (already a hex string)
-      txWitnesses.value = signature.witnessSet;
+      txWitnesses.value = witnessSet;
+      keystoneApproval = null;
 
       // Close overlay
       overlay.value = false;
@@ -388,7 +582,7 @@ export function useTransactionSigning(options: TransactionSigningOptions): Trans
 
       // Submit if txAutoSubmit is enabled
       if (config.value?.txAutoSubmit) {
-        await submitTx();
+        await submitTx(attempt);
       } else {
         isSubmit.value = true;
       }
@@ -413,36 +607,113 @@ export function useTransactionSigning(options: TransactionSigningOptions): Trans
     if (keystoneScan.value) {
       keystoneScan.value = false;
     } else {
-      overlay.value = false;
+      resetState();
     }
   };
 
-  const submitTx = async (): Promise<void> => {
+  const submitSigned = async (cbor: string, witnessHex: string | null | undefined): Promise<{ txId: string } | { error: string }> => {
+    const reply = await Messaging.sendToBackgroundFromOptions({
+      method: MessageTypes.SUBMIT_TX,
+      data: { txCbor: cbor, witnessHex, utxos: utxos.value },
+    }).catch(() => undefined) as { data?: { txId?: string; error?: string } } | null | undefined;
+    if (reply?.data?.error) return { error: reply.data.error };
+    const txId = reply?.data?.txId;
+    // A lost runtime reply can follow a successful broadcast. Only the worker can acknowledge it.
+    if (typeof txId !== 'string' || !txId.trim()) throw new Error(TX_SUBMIT_UNCONFIRMED_MESSAGE);
+    return { txId };
+  };
+
+  /** Wait until every merge output of the attempt is in the wallet's UTxO set, i.e. the merges are in a block. */
+  const waitForMergeOutputs = async (attempt: SigningAttempt): Promise<boolean> => {
+    const wanted = attempt.prerequisiteOutputs.map(([txIn]) => `${txIn.txId}#${txIn.index}`);
+    const deadline = Date.now() + SWEEP_CONFIRM_TIMEOUT_MS;
+    while (attempt.current() && Date.now() < deadline) {
+      const held = new Set(((utxos.value ?? []) as Cardano.Utxo[]).map(([txIn]) => `${txIn.txId}#${txIn.index}`));
+      if (wanted.every((ref) => held.has(ref))) return true;
+      await new Promise((resolve) => setTimeout(resolve, SWEEP_CONFIRM_POLL_MS));
+    }
+    return false;
+  };
+
+  const submitTx = async (attempt = authorizedAttempt): Promise<void> => {
+    if (!attempt?.current() || submitting || !txWitnesses.value || unconfirmedPayment === attempt.cbor) return;
+    submitting = true;
+    const total = attempt.prerequisites.length + 1;
+    let step = total;
     try {
       loading.value = true;
 
-      const submitResult = (await Messaging.sendToBackgroundFromOptions({
-        method: MessageTypes.SUBMIT_TX,
-        data: {
-          txCbor: txCbor.value,
-          witnessHex: txWitnesses.value,
-          utxos: utxos.value,
-        },
-      })) as { data: { txId?: string; error?: string } };
-
-      if (submitResult.data.error) {
-        throw new Error(submitResult.data.error);
+      // A sweep's merges first, in order. One an earlier attempt already sent is not sent again.
+      for (const [index, prerequisite] of attempt.prerequisites.entries()) {
+        step = index + 1;
+        if (submittedPrerequisites.has(prerequisite.id)) continue;
+        if (unconfirmedMerge === prerequisite.id) {
+          // A lost receipt may belong to a merge already on chain. The exact outputs
+          // bound to this payment are evidence that it landed; never rebroadcast it here.
+          const held = (utxos.value ?? []) as Cardano.Utxo[];
+          const expected = attempt.prerequisiteOutputs.filter(([input]) => input.txId === prerequisite.id);
+          if (!expected.length || !expected.every(([input]) => held.some(([utxo]) => utxo.txId === input.txId && utxo.index === input.index))) {
+            throw new Error(TX_SUBMIT_UNCONFIRMED_MESSAGE);
+          }
+          submittedPrerequisites.add(prerequisite.id);
+          unconfirmedMerge = null;
+          continue;
+        }
+        options.onProgress?.({ phase: 'sending', step, total });
+        const result = await submitSigned(prerequisite.cbor, prerequisiteWitnesses[index]);
+        if (!attempt.current()) return;
+        if ('error' in result) throw new Error(result.error);
+        submittedPrerequisites.add(prerequisite.id);
       }
 
-      snackbar.fireSuccess(t(options.successMessageKey, { txId: submitResult.data.txId }));
-      options.onSuccess?.(submitResult.data.txId || '');
-      options.onClose?.();
+      step = total;
+      if (total > 1) options.onProgress?.({ phase: 'sending', step, total });
+      let submitResult = await submitSigned(attempt.cbor, txWitnesses.value);
+      if (!attempt.current()) return;
+      if ('error' in submitResult && total > 1 && isMissingInputError(submitResult.error)) {
+        // The node this reached has not seen the merges yet. Once they are in a block,
+        // the same signed payment is valid everywhere: send it again.
+        options.onProgress?.({ phase: 'waiting', step, total });
+        if (await waitForMergeOutputs(attempt)) {
+          submitResult = await submitSigned(attempt.cbor, txWitnesses.value);
+          if (!attempt.current()) return;
+        }
+      }
+      if ('error' in submitResult) {
+        throw new Error(submitResult.error);
+      }
+
+      snackbar.fireSuccess(t(options.successMessageKey, { txId: submitResult.txId }));
+      options.onSuccess?.(submitResult.txId);
+      if (options.closeOnSuccess?.() ?? true) options.onClose?.();
     } catch (e) {
+      if (!attempt.current()) return;
       console.error('Error submitting transaction:', e);
-      snackbar.setError(e instanceof Error ? friendlyTxError(e) : t('errors.unknownError'));
+      const reason = e instanceof Error ? friendlyTxError(e) : t('errors.unknownError');
+      const message = e instanceof Error ? e.message : '';
+      const unconfirmed = message.startsWith(TX_SUBMIT_UNCONFIRMED_MESSAGE) ||
+        message.startsWith(SUBMIT_API_ENDPOINT_PREFIX + TX_SUBMIT_UNCONFIRMED_MESSAGE);
+      let unconfirmedStep: SweepStop['unconfirmedStep'];
+      if (total > 1 && unconfirmed) {
+        if (step === total) {
+          unconfirmedPayment = attempt.cbor;
+          unconfirmedStep = 'payment';
+        } else {
+          unconfirmedMerge = attempt.prerequisites[step - 1].id;
+          unconfirmedStep = 'merge';
+        }
+      }
+      if (total > 1 && options.onInterrupted) options.onInterrupted({ step, total, mergesSent: submittedPrerequisites.size, reason,
+        ...(unconfirmedStep ? { unconfirmedStep } : {}),
+      });
+      else snackbar.setError(total > 1 ? t('send.sweepInterrupted', { step, total, reason }) : reason);
     } finally {
-      loading.value = false;
-      isSubmit.value = false;
+      submitting = false;
+      if (total > 1) options.onProgress?.(null);
+      if (attempt.current()) {
+        loading.value = false;
+        isSubmit.value = false;
+      }
     }
   };
 
@@ -451,15 +722,21 @@ export function useTransactionSigning(options: TransactionSigningOptions): Trans
   // witness set is routed into the existing submit path (which re-checks the
   // tx body hash before broadcasting).
   const signOnAnotherDevice = async (): Promise<void> => {
-    loading.value = true;
+    const attempt = beginAttempt();
+    if (!attempt) return;
     try {
-      const tx = options.tx.value;
+      // Another device signs one transaction; a sweep is several.
+      if (attempt.prerequisites.length > 0) {
+        snackbar.setError(t('send.sweepSoftwareOnly'));
+        return;
+      }
+      const tx = attempt.tx;
       if (!tx) {
         throw new Error(t('common.noTransactionToSign'));
       }
 
       // Serialize the ORIGINAL unsigned tx and hand it to the other device.
-      txCbor.value = serializeCardanoJsSdkTx(tx);
+      txCbor.value = attempt.cbor;
       const result = (await Messaging.sendToBackgroundFromOptions({
         method: MessageTypes.REQUEST_CROSS_DEVICE_SIGNATURE,
         data: {
@@ -470,78 +747,86 @@ export function useTransactionSigning(options: TransactionSigningOptions): Trans
         },
       })) as { data: { decision?: string; witnessSetCbor?: string; reason?: string } };
 
+      if (!attempt.current()) return;
       if (result.data.decision === 'approved' && result.data.witnessSetCbor) {
         txWitnesses.value = result.data.witnessSetCbor;
-        await submitTx();
+        await submitTx(attempt);
       } else if (result.data.reason === 'expired') {
         snackbar.setError(t('crossDevice.requestExpired'));
-      } else if (result.data.reason === CIP113_SIGN_REFUSAL_MESSAGE) {
+      } else if (result.data.reason === CIP113_SIGN_REFUSAL_MESSAGE || result.data.reason === MARKED_TO_FAIL_SIGN_REFUSAL_MESSAGE) {
         // Refused on THIS device, before the relay — the other device was never asked,
         // so the generic "rejected" would blame a co-signer that never saw the request.
-        snackbar.setError(t('programmableTokens.signRefused'));
+        snackbar.setError(friendlyTxError(new Error(result.data.reason)));
       } else {
         snackbar.setError(t('crossDevice.requestRejected'));
       }
     } catch (e) {
+      if (!attempt.current()) return;
       console.error('Error signing on another device:', e);
       snackbar.setError(e instanceof Error ? e.message : t('crossDevice.requestRejected'));
     } finally {
-      loading.value = false;
+      if (attempt.current()) loading.value = false;
     }
   };
 
-  const handleSign = async (formRef?: { validate: () => boolean }): Promise<void> => {
+  const handleSign = async (formRef?: SigningForm): Promise<void> => {
+    if (loading.value) return;
     if (isSubmit.value) {
       await submitTx();
-    } else if (requiresRemoteForSend.value) {
+      return;
+    }
+    if (requiresRemoteForSend.value) {
       // Policy gate: local signing is disabled; the Send must be approved on a
       // trusted device. Covers every local path (password, PassKey/PRF, autofill)
       // since they all funnel through handleSign.
       snackbar.setError(t('crossDevice.settings.policyRequireHint'));
-    } else {
+      return;
+    }
+    const attempt = beginAttempt();
+    if (!attempt) return;
+    try {
+      // A sweep is signed under one approval, which only the software signers give;
+      // the UI never builds one for the others.
+      const softwareSigner = loggedWallet.value?.type === WalletType.Normal || loggedWallet.value?.type === WalletType.Google;
+      if (attempt.prerequisites.length > 0 && !softwareSigner) {
+        snackbar.setError(t('send.sweepSoftwareOnly'));
+        return;
+      }
       // MPC (Sign-in-with-Google) wallets are WalletType.Google but sign locally
       // like a Normal wallet — via the session-cached reconstructed key. Without
       // this branch, clicking Sign on an MPC wallet fell through and did nothing.
       if (loggedWallet.value?.type === WalletType.Normal || loggedWallet.value?.type === WalletType.Google) {
-        if (!formRef || formRef.validate()) {
-          const isValid = await signTx();
-          if (!isValid) return;
-
-          if (config.value?.txAutoSubmit) {
-            await submitTx();
-          } else {
-            isSubmit.value = true;
-          }
-        }
+        if (formRef && !(await formRef.validate()).valid) return;
+        if (!attempt.current()) return;
+        if (!(await signTx(attempt))) return;
       } else if (loggedWallet.value?.type === WalletType.Keystone) {
-        await signKeystoneTx();
+        await signKeystoneTx(attempt);
         // Keystone shows overlay - signing continues via QR scan
+        return;
       } else if (loggedWallet.value?.type === WalletType.Ledger) {
-        const isValid = await signLedgerTx();
-        if (!isValid) return;
-
-        if (config.value?.txAutoSubmit) {
-          await submitTx();
-        } else {
-          isSubmit.value = true;
-        }
+        if (!(await signLedgerTx(attempt))) return;
       } else if (loggedWallet.value?.type === WalletType.Trezor) {
-        const isValid = await signTrezorTx();
-        if (!isValid) return;
-
-        if (config.value?.txAutoSubmit) {
-          await submitTx();
-        } else {
-          isSubmit.value = true;
-        }
+        if (!(await signTrezorTx(attempt))) return;
+      } else {
+        return;
       }
+      if (!attempt.current()) return;
+      if (config.value?.txAutoSubmit) await submitTx(attempt);
+      else isSubmit.value = true;
+    } catch (error) {
+      if (attempt.current()) snackbar.setError(error instanceof Error ? friendlyTxError(error) : t('errors.unknownError'));
+    } finally {
+      if (attempt.current()) loading.value = false;
     }
   };
 
   const handlePassKeySuccess = () => {
-    setTimeout(() => {
-      handleSign();
+    const current = captureAuthorization();
+    const timer = setTimeout(() => {
+      deferredAuth.delete(timer);
+      if (current()) void handleSign();
     }, 300);
+    deferredAuth.add(timer);
   };
 
   const handlePassKeyError = (error: string) => {
@@ -550,16 +835,16 @@ export function useTransactionSigning(options: TransactionSigningOptions): Trans
   };
 
   const handlePassKeyAuthSuccess = (pkBytes: Uint8Array) => {
+    if (!(options.active?.() ?? true) || disposed) { pkBytes.fill(0); return; }
     privateKeyBytes.value = pkBytes;
     // Automatically proceed to sign after successful authentication
-    setTimeout(() => {
-      handleSign();
-    }, 300);
+    handlePassKeySuccess();
   };
 
   const handlePassKeyAuthError = (error: Error) => {
     console.error('PassKey authentication error:', error);
     snackbar.setError(error.message || t('security.passKeyAuthFailed'));
+    privateKeyBytes.value?.fill(0);
     privateKeyBytes.value = null;
   };
 
@@ -590,6 +875,7 @@ export function useTransactionSigning(options: TransactionSigningOptions): Trans
     submitTx,
     signOnAnotherDevice,
     handleSign,
+    captureAuthorization,
     resetState,
     handlePassKeySuccess,
     handlePassKeyError,

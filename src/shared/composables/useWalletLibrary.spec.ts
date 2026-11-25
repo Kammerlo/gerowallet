@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import Vue, { ref } from 'vue';
+import * as Vue from 'vue';
+import { ref } from 'vue';
 import { mount } from '@vue/test-utils';
 import { useWalletLibrary } from './useWalletLibrary';
 import { favoriteWallet, moveWalletOrder, normalizePreferences } from '@/services/walletLibrary/model';
@@ -34,13 +35,13 @@ const repo = {
 beforeEach(async () => {
   vi.clearAllMocks();
   snapshot = { preferences: normalizePreferences(null), wallets: [{ id: 1, order: 0 }, { id: 2, order: 1 }, { id: 3, order: 2 }] };
-  wrapper = mount(Vue.extend({ setup() {
+  wrapper = mount(Vue.defineComponent({ setup() {
     library = useWalletLibrary(ref(snapshot.wallets.map(wallet => ({ ...wallet, name: `Wallet ${wallet.id}`, chain: 'Cardano', network: 'Mainnet' }))), repo);
     return {};
-  }, render(h) { return h('div'); } }));
+  }, render() { return Vue.h('div'); } }));
   await flush();
 });
-afterEach(() => wrapper.destroy());
+afterEach(() => wrapper.unmount());
 
 describe('responsive wallet organization', () => {
   it('pins immediately while storage is stalled and preserves newer clicks over a stale live query', async () => {
@@ -92,5 +93,42 @@ describe('responsive wallet organization', () => {
     release();
     expect(await job).toBe(true);
     expect(library.groups.value[1].wallets.map(wallet => wallet.id)).toEqual([3, 1, 2]);
+  });
+});
+
+describe('accounts added under a wallet', () => {
+  let grouped: ReturnType<typeof useWalletLibrary>;
+  let groupWrapper: ReturnType<typeof mount>;
+  const records = [
+    { id: 1, name: 'Cold storage', type: 'Keystone' },
+    { id: 2, name: 'Daily', type: 'Normal' },
+    { id: 6, name: 'Account #2', type: 'Keystone', accountIndex: 2, parentWalletId: 1 },
+    { id: 5, name: 'Account #1', type: 'Keystone', accountIndex: 1, parentWalletId: 1 },
+    { id: 9, name: 'Orphan', type: 'Keystone', accountIndex: 1, parentWalletId: 42 },
+  ].map(wallet => ({ ...wallet, chain: 'Cardano', network: 'Mainnet' }));
+
+  beforeEach(async () => {
+    snapshot = { preferences: normalizePreferences(null), wallets: records.map((wallet, order) => ({ id: wallet.id, order })) };
+    groupWrapper = mount(Vue.defineComponent({ setup() {
+      grouped = useWalletLibrary(ref(records as never), repo);
+      return {};
+    }, render() { return Vue.h('div'); } }));
+    await flush();
+  });
+  afterEach(() => groupWrapper.unmount());
+
+  it('lists them inside their wallet by index, not as wallets of their own', () => {
+    expect(grouped.wallets.value.map(wallet => wallet.id)).toEqual([1, 2, 9]);
+    expect(grouped.accountsFor(grouped.wallets.value[0]).map(wallet => wallet.id)).toEqual([5, 6]);
+    expect(grouped.groups.value.flatMap(group => group.wallets).map(wallet => wallet.id)).not.toContain(5);
+  });
+
+  it('keeps an account whose wallet is gone in the list, on its own', () => {
+    expect(grouped.accountsFor(grouped.wallets.value.find(wallet => wallet.id === 9)!)).toEqual([]);
+  });
+
+  it('finds a wallet by one of its accounts', () => {
+    grouped.query.value = 'Account #2';
+    expect(grouped.filtered.value.map(wallet => wallet.id)).toEqual([1]);
   });
 });

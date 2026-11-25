@@ -1,6 +1,11 @@
 import { Cardano, Serialization } from '@cardano-sdk/core';
+import { decodeListingDatum, listingTag } from '@/chrome/nftMarket/listingDatum';
+import { Blockchain, Network } from '@/models/types';
 import { isCardanoTx, StoredTransaction } from '@/models/transaction.types';
 import { DUST_MAPPING_VALIDATOR } from '@/shared/composables/useCnightDustRegistration';
+import { inlineDatumCbor } from '@/shared/utils/utxoCbor';
+import { LEGACY_SCRIPTS } from '@/utils/legacyMarketScripts';
+import networks from '@/utils/networks';
 import { getCertificateBaseStatus } from '@/modules/dashboard/utils/transactionStatus';
 
 /**
@@ -28,11 +33,46 @@ export interface TxClassifyContext {
   walletAddresses: Set<string>;
   /** Contact address → display label. */
   contacts: Map<string, TxContact>;
+  /**
+   * The script hashes of every Gero NFT market deployment of the wallet's network (a superseded
+   * one stays until its listings drain), from `networks.resolveNftMarketDeployments`. Empty where
+   * the market is not configured (mainnet, for now), so nothing is tagged there.
+   */
+  marketScriptHashes?: ReadonlySet<string>;
+  /**
+   * The reference-script UTxOs (`txHash#index`) of every Gero deployment of the network. A buy,
+   * reprice or cancel carries the one of its deployment in its reference inputs, which is how a
+   * record whose input addresses are not known (a live one) still shows it ran the market's script.
+   */
+  marketReferenceScripts?: ReadonlySet<string>;
+  /**
+   * The fee address of every Gero deployment of the network, in full. A purchase always pays it:
+   * the contract requires one combined fee output at the deployment's whole fee address (rules.md),
+   * so a sale the wallet made as seller shows an output there.
+   */
+  marketFeeAddresses?: ReadonlySet<string>;
+  /** The wallet's own stake KEY hash (56 lower-case hex), read from its reward address; null when unreadable. */
+  stakeKeyHash?: string | null;
+  /** The wallet's payment and change key hashes: who may own a listing of its. */
+  paymentKeyHashes?: ReadonlySet<string>;
 }
 
-interface WalletLike { stakeAddress?: string; network?: string }
-interface KeysLike { payment?: { address?: string }[]; change?: { address?: string }[] }
+interface WalletLike { stakeAddress?: string; network?: string; chain?: string }
+interface KeysLike { payment?: { address?: string; cred?: string }[]; change?: { address?: string; cred?: string }[] }
 interface ContactLike { address?: string; name?: string; handle?: string }
+
+const KEY_HASH = /^[0-9a-f]{56}$/;
+
+/** The stake KEY hash of a reward address, lower case; null for anything else (a script, a malformed string). */
+function stakeKeyHashOfReward(stakeAddress: string | undefined): string | null {
+  if (!stakeAddress) return null;
+  try {
+    const credential = Cardano.Address.fromBech32(stakeAddress).asReward()?.getPaymentCredential();
+    return credential?.type === Cardano.CredentialType.KeyHash ? String(credential.hash).toLowerCase() : null;
+  } catch {
+    return null;
+  }
+}
 
 export function buildClassifyContext(
   wallet: WalletLike | null | undefined,
@@ -40,8 +80,10 @@ export function buildClassifyContext(
   contacts: Record<string, ContactLike> | null | undefined,
 ): TxClassifyContext {
   const walletAddresses = new Set<string>();
+  const paymentKeyHashes = new Set<string>();
   for (const key of [...(keys?.payment ?? []), ...(keys?.change ?? [])]) {
     if (key.address) walletAddresses.add(key.address);
+    if (typeof key.cred === 'string' && KEY_HASH.test(key.cred.toLowerCase())) paymentKeyHashes.add(key.cred.toLowerCase());
   }
   const contactMap = new Map<string, TxContact>();
   for (const contact of Object.values(contacts ?? {})) {
@@ -49,7 +91,20 @@ export function buildClassifyContext(
       contactMap.set(contact.address, { label: contact.handle || contact.name, isHandle: !!contact.handle });
     }
   }
-  return { stakeAddress: wallet?.stakeAddress, network: wallet?.network, walletAddresses, contacts: contactMap };
+  // The market's scripts of this wallet's network. Only Cardano has them (a Bitcoin record's addresses never parse as one).
+  const chain = wallet?.chain ?? Blockchain.CARDANO;
+  const deployments = chain === Blockchain.CARDANO && wallet?.network ? networks.resolveNftMarketDeployments(chain, wallet.network) : [];
+  return {
+    stakeAddress: wallet?.stakeAddress,
+    network: wallet?.network,
+    walletAddresses,
+    contacts: contactMap,
+    marketScriptHashes: new Set(deployments.map((deployment) => deployment.scriptHash.toLowerCase())),
+    marketReferenceScripts: new Set(deployments.map((deployment) => deployment.referenceScript.toLowerCase())),
+    marketFeeAddresses: new Set(deployments.map((deployment) => deployment.feeAddress)),
+    stakeKeyHash: stakeKeyHashOfReward(wallet?.stakeAddress),
+    paymentKeyHashes,
+  };
 }
 
 /** Bitcoin records carry a `type`; Cardano records do not. */
@@ -104,14 +159,37 @@ const MINSWAP_SCRIPT_HASHES = new Set([
   MINSWAP_V2_POOL_SCRIPT_HASH,
 ]);
 
-/** A pending transaction older than an hour never reached the chain. */
+/**
+ * A pending Cardano transaction older than an hour never reached the chain (its TTL
+ * has passed). Bitcoin has no TTL: a low-fee transaction can wait in the mempool for
+ * days and still confirm, so a Bitcoin record stays pending until it does.
+ */
 export const isPendingTooLong = (item: StoredTransaction, now: number = Date.now()): boolean => {
-  if (!item.pending) return false;
+  if (!item.pending || btcType(item) !== undefined) return false;
   return now / 1000 - item.tx_timestamp > 60 * 60;
 };
 
+/** The stake key deposit (2 ADA), which a stake deregistration returns to the wallet. */
+const STAKE_KEY_DEPOSIT_LOVELACE = 2_000_000;
+/** A fee bound for telling a returned deposit from rewards: no wallet transaction here costs 1 ADA. */
+const MAX_FEE_LOVELACE = 1_000_000;
+
 export const isWithdrawal = (item: StoredTransaction, ctx: TxClassifyContext): boolean => {
-  if (!isCardanoTx(item)) return false;
+  if (!isCardanoTx(item)) {
+    // A record Gero Sync just pushed is "thin" (no CBOR, so no body) until the background
+    // heal fills it in. Its UTxOs still tell most of it: every input and output the wallet's
+    // own and the wallet richer afterwards means ADA came in from outside the UTxOs, which is
+    // a reward withdrawal or a returned stake deposit. A gain of the deposit less a fee is
+    // read as the deposit (an unstake) and left to the body; anything else as a withdrawal.
+    // Read as a self transfer, it was titled one and its gain labelled the network fee. The
+    // title is the body's again once the heal fills it in.
+    const gain = Number(item.receivedAmount) - Number(item.sentAmount);
+    const returnedDeposit = gain > STAKE_KEY_DEPOSIT_LOVELACE - MAX_FEE_LOVELACE && gain <= STAKE_KEY_DEPOSIT_LOVELACE;
+    return btcType(item) === undefined
+      && isInternalTransfer(item, ctx)
+      && gain > 0
+      && !returnedDeposit;
+  }
   return (
     item.body?.withdrawals?.length > 0 &&
     ctx.stakeAddress &&
@@ -283,16 +361,18 @@ export const isJpgStore = (item: StoredTransaction): boolean => {
   const JPGSTORE_SCRIPT_ADDRESS =
     'addr1zxgx3far7qygq0k6epa0zcvcvrevmn0ypsnfsue94nsn3tvpw288a4x0xf8pxgcntelxmyclq83s0ykeehchz2wtspks905plm';
 
-  // Check for jpg.store Ask V1 Contract address (inputs only)
+  // The V3 listing script (the CRFA registry calls it "AskV1" in that marketplace's
+  // release V3). Spending it is a sale or delist; paying to it is a new listing.
   const JPGSTORE_ASK_V1_ADDRESS =
     'addr1x8rjw3pawl0kelu4mj3c8x20fsczf5pl744s9mxz9v8n7efvjel5h55fgjcxgchp830r7h2l5msrlpt8262r3nvr8ekstg4qrx';
 
+  const isMarketplaceAddress = (address: string | undefined): boolean =>
+    address === JPGSTORE_SCRIPT_ADDRESS || address === JPGSTORE_ASK_V1_ADDRESS;
+
   const hasJpgStoreAddress =
-    item.utxo?.inputs?.some(
-      (input) => input.address === JPGSTORE_SCRIPT_ADDRESS || input.address === JPGSTORE_ASK_V1_ADDRESS
-    ) ||
-    item.utxo?.outputs?.some((output) => output.address === JPGSTORE_SCRIPT_ADDRESS) ||
-    cardano?.body?.outputs?.some((output) => output.address === JPGSTORE_SCRIPT_ADDRESS);
+    item.utxo?.inputs?.some((input) => isMarketplaceAddress(input.address)) ||
+    item.utxo?.outputs?.some((output) => isMarketplaceAddress(output.address)) ||
+    cardano?.body?.outputs?.some((output) => isMarketplaceAddress(output.address));
 
   // Check for jpg.store auxiliary data structure (fields 0-10, 30)
   const hasJpgStoreMetadata =
@@ -496,6 +576,197 @@ export const isStakeDeRegistration = (item: StoredTransaction): boolean => {
   );
 };
 
+// ---------------------------------------------------------------------------
+// Gero NFT market: what a transaction did to the wallet's listings
+// ---------------------------------------------------------------------------
+
+/** The market actions a transaction can be tagged with: the suffix of `nftMarket.activity.<action>`. */
+export type GeroMarketAction = 'listed' | 'repriced' | 'cancelled' | 'sold' | 'bought' | 'moved';
+
+const LEGACY_SCRIPT_HASHES: ReadonlySet<string> = new Set(Object.values(LEGACY_SCRIPTS).map((script) => script.scriptHash));
+/** The pinned reference scripts a closed marketplace's cancel carries (a move is such a cancel plus a Gero listing). */
+const LEGACY_REFERENCE_SCRIPTS: ReadonlySet<string> = new Set(Object.values(LEGACY_SCRIPTS).map((script) => script.referenceScript.toLowerCase()));
+
+/** The stake KEY hash of a base address, lower case; null for any other shape (a script, a pointer, unreadable). */
+function stakeKeyHashOfAddress(address: string | undefined | null): string | null {
+  if (!address) return null;
+  try {
+    const stake = Cardano.Address.fromBech32(address).asBase()?.getStakeCredential();
+    return stake?.type === Cardano.CredentialType.KeyHash ? String(stake.hash).toLowerCase() : null;
+  } catch {
+    return null;
+  }
+}
+
+const marketHashesOf = (ctx: TxClassifyContext): ReadonlySet<string> => ctx.marketScriptHashes ?? new Set<string>();
+const atScript = (address: string | undefined | null, hashes: ReadonlySet<string>): boolean => hashes.has(paymentScriptHash(address ?? undefined) ?? '');
+
+/**
+ * `txHash#index` of every reference input of a record that carries its body (decoded from the
+ * CBOR, so live records have it too; a thin history record without CBOR has none).
+ */
+function referenceInputsOf(item: StoredTransaction): Set<string> {
+  const refs = new Set<string>();
+  if (!isCardanoTx(item)) return refs;
+  for (const ref of item.body?.referenceInputs ?? []) {
+    if (ref?.txId) refs.add(`${String(ref.txId).toLowerCase()}#${ref.index}`);
+  }
+  return refs;
+}
+
+const referencesAny = (refs: ReadonlySet<string>, scripts: ReadonlySet<string> | undefined): boolean =>
+  !!scripts && [...scripts].some((script) => refs.has(script));
+
+/**
+ * Whether a transaction touches the Gero market: an input or an output at any configured
+ * deployment's listing script, or the deployment's reference script among its reference inputs (the
+ * only trace a live record leaves when the addresses of its inputs are not known yet). The listing
+ * address is matched on its payment credential, as it carries its seller's own stake key, so no
+ * single bech32 string covers every listing. Hashes and reference scripts come from the reviewed
+ * deployments (nftMarketDeployments.ts), never from here.
+ */
+export const isGeroMarket = (item: StoredTransaction, ctx: TxClassifyContext): boolean => {
+  const hashes = marketHashesOf(ctx);
+  if (hashes.size === 0) return false;
+  return addressesOf(item).some((address) => atScript(address, hashes)) || referencesAny(referenceInputsOf(item), ctx.marketReferenceScripts);
+};
+
+/**
+ * Whether a listing the transaction CREATES is the wallet's own: its address carries the wallet's
+ * stake key, and its inline datum, when the record has one, names the wallet as owner (a payment
+ * key) AND seller (an address), both halves, as the wallet's own listings are recognised
+ * (ownListings.ts). Anyone can lock anything at the script under any stake key with any datum, so a
+ * datum that does not read, or names someone else, is not. Outputs carry their inline datum on
+ * every record, history and live; a missing one is not held against it.
+ */
+function isOwnListingOutput(output: { address?: string; inline_datum?: unknown }, ctx: TxClassifyContext): boolean {
+  if (!ctx.stakeKeyHash || stakeKeyHashOfAddress(output.address) !== ctx.stakeKeyHash) return false;
+  if (output.inline_datum === null || output.inline_datum === undefined || output.inline_datum === '') return true;
+  try {
+    const cbor = inlineDatumCbor(output.inline_datum);
+    if (!cbor) return true;
+    const datum = decodeListingDatum(cbor, ctx.network === Network.MAINNET ? Cardano.NetworkId.Mainnet : Cardano.NetworkId.Testnet);
+    return !!ctx.paymentKeyHashes?.has(datum.owner) && ctx.walletAddresses.has(datum.sellerAddress);
+  } catch {
+    return false;
+  }
+}
+
+/** An inline datum that is exactly a listing tag, `5820` and 32 bytes, lower case; null for anything else. */
+function tagDatumOf(raw: unknown): string | null {
+  if (typeof raw !== 'string' && (typeof raw !== 'object' || raw === null)) return null;
+  try {
+    const cbor = inlineDatumCbor(raw);
+    const hex = cbor ? String(cbor).toLowerCase() : '';
+    return /^5820[0-9a-f]{64}$/.test(hex) ? hex : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The wallet sold something. Three things, all read from the record:
+ *  (a) one of its own outputs carries, as its inline datum, the tag of an input the transaction
+ *      spends. The contract makes a buy pay the seller with the listing's tag as the datum
+ *      (rules.md G1, verifyBuy `hasTag`), and the tag is a hash of that exact input's reference, so
+ *      it binds the payout to the listing that was spent;
+ *  (b) some output of the same transaction pays the network deployment's fee address, in full. A
+ *      real purchase always does (one combined fee output, required by the contract), while the tag
+ *      alone is a public hash anyone can write into an output they send to the wallet;
+ *  (c) the wallet neither funds nor signs it (the caller checks this).
+ * The listing's own datum is on no record (an input carries only its reference, address and amount),
+ * so the input is judged by its address when that is known (at a deployment's script under the
+ * wallet's stake key) and by the tag alone when it is not (a live record: the buyer's side of the
+ * chain is not synced locally); (b) is what keeps the latter from being a forged label.
+ */
+function paidAsSeller(spent: readonly { tx_hash?: string; output_index?: number; address?: string | null }[], created: readonly { address?: string; inline_datum?: unknown }[], ctx: TxClassifyContext, hashes: ReadonlySet<string>): boolean {
+  const payouts = new Set<string>();
+  for (const output of created) {
+    if (!output.address || !ctx.walletAddresses.has(output.address)) continue;
+    const datum = tagDatumOf(output.inline_datum);
+    if (datum) payouts.add(datum);
+  }
+  if (payouts.size === 0) return false;
+  // (b) The fee address of a deployment of this network is paid: no purchase omits it.
+  const feeAddresses = ctx.marketFeeAddresses;
+  if (!feeAddresses || feeAddresses.size === 0 || !created.some((output) => !!output.address && feeAddresses.has(output.address))) return false;
+  return spent.some((input) => {
+    if (input.address) {
+      // A known address must be a listing of this wallet's: at a deployment's script, under its stake key.
+      if (!ctx.stakeKeyHash || !atScript(input.address, hashes) || stakeKeyHashOfAddress(input.address) !== ctx.stakeKeyHash) return false;
+    }
+    try {
+      return payouts.has(`5820${listingTag(String(input.tx_hash), Number(input.output_index))}`);
+    } catch {
+      return false;
+    }
+  });
+}
+
+/**
+ * What a transaction did with the wallet's Gero market listings, from which side the wallet is on
+ * (read-only, on the stored record, no service called). It reads only what a stored record really
+ * carries: history records keep an input's reference, address and amount; live records keep the
+ * reference only, and the address once the producing output is synced locally. No input carries a
+ * datum or a flag. Outputs carry their address and inline datum, and a record with a body keeps
+ * its reference inputs and required signers.
+ *
+ *   listed     the wallet funds a new listing of its own; nothing of the market's is spent
+ *   repriced   its own listing is spent (or the market's script ran) and a listing of its own is created
+ *   cancelled  its own listing is spent (or the script ran with none known) and none is created, and the
+ *              deployment's fee address is not paid
+ *   sold       one of its own outputs carries the tag of a spent input, the deployment's fee address is paid,
+ *              and the wallet funds none of it and signs none of it
+ *   bought     a listing is spent (or the script ran and the wallet gained an NFT), the deployment's fee
+ *              address is paid, and the wallet funds it
+ *   moved      a closed marketplace's listing is spent (its input, or its reference script) and a Gero listing
+ *              of the wallet's is created
+ *
+ * The fee address tells a cancel from a buy: the contract makes a buy pay one combined fee output at the
+ * deployment's whole fee address and a cancel or reprice never does, so it decides between `cancelled`
+ * and `bought` whoever signs (a buy may name its buyer as a required signer; a cancel may be recorded
+ * without its owner's signature, and a listing locked under the wallet's stake key by a stranger and
+ * bought by the wallet still pays it).
+ *
+ * Every tag but `sold` is anchored by the wallet being a party to the transaction: an input at one of
+ * its own addresses funds it, or its key is a required signer, which a stranger cannot fake. `sold`
+ * has no wallet input (a buyer pays), so it is anchored by the tag. Only a confirmed record has
+ * outputs to read, so a pending one gets no tag until it confirms.
+ */
+export const geroMarketActions = (item: StoredTransaction, ctx: TxClassifyContext): GeroMarketAction[] => {
+  const hashes = marketHashesOf(ctx);
+  if (hashes.size === 0 || !item.utxo) return [];
+  const refs = referenceInputsOf(item);
+  const spent = (item.utxo.inputs ?? []).filter((input) => !refs.has(`${String(input.tx_hash).toLowerCase()}#${input.output_index}`));
+  const created = item.utxo.outputs ?? [];
+  if (spent.length === 0) return [];
+
+  const walletFunds = spent.some((input) => !!input.address && ctx.walletAddresses.has(input.address));
+  const signers = isCardanoTx(item) ? item.body?.requiredExtraSignatures ?? [] : [];
+  const walletSigns = signers.some((signer) => !!ctx.paymentKeyHashes?.has(String(signer).toLowerCase()));
+
+  const actions: GeroMarketAction[] = [];
+  if ((walletFunds || walletSigns) && isGeroMarket(item, ctx)) {
+    const geroIn = spent.filter((input) => atScript(input.address, hashes));
+    const ownIn = geroIn.filter((input) => !!ctx.stakeKeyHash && stakeKeyHashOfAddress(input.address) === ctx.stakeKeyHash);
+    const geroOut = created.filter((output) => atScript(output.address, hashes));
+    const createsOwn = geroOut.some((output) => isOwnListingOutput(output, ctx));
+    const refsGero = referencesAny(refs, ctx.marketReferenceScripts);
+    const spendsLegacy = referencesAny(refs, LEGACY_REFERENCE_SCRIPTS) || spent.some((input) => LEGACY_SCRIPT_HASHES.has(paymentScriptHash(input.address ?? undefined) ?? ''));
+    const gainsNft = (item.assets ?? []).some((asset) => asset.unit !== 'lovelace' && asset.quantity > 0);
+    // A purchase always pays the deployment's fee address; a cancel and a reprice never do.
+    const paysFee = !!ctx.marketFeeAddresses && created.some((output) => !!output.address && !!ctx.marketFeeAddresses?.has(output.address));
+
+    if (spendsLegacy && createsOwn && geroIn.length === 0) actions.push('moved');
+    else if (createsOwn && !spendsLegacy && geroIn.length === 0 && !refsGero) actions.push('listed');
+    else if (createsOwn && !spendsLegacy && (ownIn.length > 0 || (refsGero && geroIn.length === 0))) actions.push('repriced');
+    else if (geroOut.length === 0 && !paysFee && (ownIn.length > 0 || (refsGero && geroIn.length === 0))) actions.push('cancelled');
+    if (walletFunds && paysFee && (geroIn.length > 0 || (refsGero && gainsNft))) actions.push('bought');
+  }
+  if (!walletFunds && !walletSigns && paidAsSeller(spent, created, ctx, hashes)) actions.push('sold');
+  return actions;
+};
+
 /** Any recognised DEX/aggregator interaction — titles the tx "DEX Order". */
 export const isDexTransaction = (item: StoredTransaction): boolean =>
   isMinswap(item) || isSundaeSwap(item) || isSplash(item) || isDexHunter(item) || isSteelSwap(item) || isGeroSwap(item);
@@ -524,6 +795,12 @@ export const addFundTransferStatus = (
   if (isDexTransaction(item)) {
     statuses.push(t('transactions.dexOrder'));
     return;
+  }
+  // A reward withdrawal: named for it. Paid back to the wallet's own addresses it is
+  // also an internal transfer, and was titled "Self Transfer".
+  if (isWithdrawal(item, ctx)) {
+    statuses.push(t('transactions.withdrawal'));
+    if (isInternalTransfer(item, ctx)) return;
   }
   // Every input and output is the wallet's own: nothing left the wallet but the
   // fee, so "Sent Funds" would overstate it.
@@ -696,10 +973,12 @@ export const buildTxTags = (item: StoredTransaction, ctx: TxClassifyContext, t: 
   const tags: TxTag[] = [];
   if (isStakeRegistration(item)) tags.push({ key: 'stakeRegistration', label: t('transactions.stakeRegistration') });
   if (isStakeDeRegistration(item)) tags.push({ key: 'stakeDeregistration', label: t('transactions.stakeDeregistration') });
-  if (isWithdrawal(item, ctx)) tags.push({ key: 'withdrawal', label: t('transactions.withdrawal') });
+  // A withdrawal row's title already says it; the tag is for one titled otherwise (an
+  // unstake that also claims the rewards is titled by its certificate).
+  if (kind !== 'withdrawal' && isWithdrawal(item, ctx)) tags.push({ key: 'withdrawal', label: t('transactions.withdrawal') });
   if (isCashback(item)) tags.push({ key: 'cashback', label: t('cashback.cashback') });
-  // A plain self transfer already says so in its title.
-  if (kind !== 'self' && isInternalTransfer(item, ctx)) tags.push({ key: 'internal', label: t('common.internal') });
+  // A plain self transfer already says so in its title, and a withdrawal is paid back to the wallet.
+  if (kind !== 'self' && kind !== 'withdrawal' && isInternalTransfer(item, ctx)) tags.push({ key: 'internal', label: t('common.internal') });
   for (const contact of getTxContacts(item, ctx) ?? []) {
     tags.push(contact.isHandle
       ? { key: `handle-${contact.label}`, label: contact.label.replace(/^\$/, ''), handle: true }
@@ -718,6 +997,9 @@ export const buildTxTags = (item: StoredTransaction, ctx: TxClassifyContext, t: 
   if (isVyFi(item)) tags.push({ key: 'vyfi', label: 'VyFi' });
   if (isSundaeSwap(item)) tags.push({ key: 'sundaeswap', label: t('transactions.sundaeswap') });
   if (isSplash(item)) tags.push({ key: 'splash', label: t('transactions.splash') });
+  for (const action of geroMarketActions(item, ctx)) {
+    tags.push({ key: `gero-market-${action}`, label: t(`nftMarket.activity.${action}`) });
+  }
   return tags;
 };
 

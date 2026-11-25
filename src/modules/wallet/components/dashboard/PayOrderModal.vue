@@ -27,7 +27,7 @@
 
       <template v-else-if="details">
         <p v-if="refreshed" class="pay-order__refreshed t-body-sm" role="alert">
-          <v-icon small>mdi-refresh</v-icon>
+          <v-icon size="small">mdi-refresh</v-icon>
           {{ t('card.paymentDetailsRefreshed') }}
         </p>
         <DeliveryFeePanel
@@ -166,7 +166,9 @@ async function prepareFeeTx(): Promise<Cardano.Tx> {
   return Serialization.Transaction.fromCbor(HexBlob(txCbor)).toCore();
 }
 
-function onSubmitted(): void {
+function onSubmitted(txId: string): void {
+  // Remembered so the dashboard never offers to pay this fee again while Zione confirms it.
+  cardStore.rememberFeePayment(props.orderUuid, txId).catch(() => undefined);
   done.value = true;
   emit('success');
 }

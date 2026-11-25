@@ -8,12 +8,13 @@
     :min-height="0"
     :persistent="false"
     :img="assets.qrCodeSvg"
-    img-color="var(--g-accent)"
+    img-color="var(--g-text-1)"
   >
     <v-card-text class="receive-body pa-0 pt-2">
-      <!-- Which address: Cardano payment/stake/DRep, Bitcoin address type, or
-           Midnight public/private/DUST. -->
+      <!-- Which address: Cardano payment/stake/DRep, or Midnight public/private/DUST.
+           A Bitcoin wallet has one address type, so it gets no tabs. -->
       <div
+        v-if="segments.length"
         role="tablist"
         class="receive-segments"
         :aria-label="t('receive.addressType')"
@@ -88,17 +89,17 @@
 
           <div class="receive-actions">
             <GButton tier="primary" :disabled="!target.value" @click="copyTarget()">
-              <v-icon small left>{{ copied ? 'mdi-check' : 'mdi-content-copy' }}</v-icon>
+              <v-icon size="small" start>{{ copied ? 'mdi-check' : 'mdi-content-copy' }}</v-icon>
               {{ copied ? t('common.copied') : copyLabel }}
             </GButton>
             <GButton tier="secondary" :disabled="!qrData" @click="saveQr()">
-              <v-icon small left>mdi-tray-arrow-down</v-icon>
+              <v-icon size="small" start>mdi-tray-arrow-down</v-icon>
               {{ t('receive.saveQr') }}
             </GButton>
           </div>
 
           <p v-if="target.hint" class="receive-hint">
-            <v-icon small color="var(--g-info)" class="receive-hint__icon">mdi-information-outline</v-icon>
+            <v-icon size="small" color="var(--g-info)" class="receive-hint__icon">mdi-information-outline</v-icon>
             <span>{{ target.hint }}</span>
           </p>
         </div>
@@ -113,10 +114,10 @@
           :aria-expanded="detailsOpen ? 'true' : 'false'"
           @click="detailsOpen = !detailsOpen"
         >
-          <v-icon small color="var(--g-text-2)">mdi-file-tree-outline</v-icon>
+          <v-icon size="small" color="var(--g-text-2)">mdi-file-tree-outline</v-icon>
           <span class="receive-card__title receive-card__title--quiet">{{ t('receive.derivationDetails') }}</span>
           <span class="receive-card__meta">{{ target.path }}</span>
-          <v-icon small class="receive-chevron" :class="{ 'receive-chevron--open': detailsOpen }">mdi-chevron-down</v-icon>
+          <v-icon size="small" class="receive-chevron" :class="{ 'receive-chevron--open': detailsOpen }">mdi-chevron-down</v-icon>
         </button>
         <v-expand-transition>
           <div v-show="detailsOpen" id="receive-details" class="receive-details">
@@ -140,11 +141,11 @@
                   :disabled="bitcoinAddressIndex === 0"
                   @click="previousBitcoinAddress()"
                 >
-                  <v-icon small>mdi-chevron-left</v-icon>
+                  <v-icon size="small">mdi-chevron-left</v-icon>
                 </GButton>
                 <span class="receive-mono g-num">{{ bitcoinAddressIndex }}</span>
                 <GButton compact :aria-label="t('common.next')" @click="nextBitcoinAddress()">
-                  <v-icon small>mdi-chevron-right</v-icon>
+                  <v-icon size="small">mdi-chevron-right</v-icon>
                 </GButton>
               </div>
             </div>
@@ -161,11 +162,11 @@
           :aria-expanded="requestOpen ? 'true' : 'false'"
           @click="requestOpen = !requestOpen"
         >
-          <v-icon small color="var(--g-text-2)">mdi-tag-outline</v-icon>
+          <v-icon size="small" color="var(--g-text-2)">mdi-tag-outline</v-icon>
           <span class="receive-card__title receive-card__title--quiet">
             {{ t('receive.specifyAmount') }} ({{ t('common.optional') }})
           </span>
-          <v-icon small class="receive-chevron" :class="{ 'receive-chevron--open': requestOpen }">mdi-chevron-down</v-icon>
+          <v-icon size="small" class="receive-chevron" :class="{ 'receive-chevron--open': requestOpen }">mdi-chevron-down</v-icon>
         </button>
         <v-expand-transition>
           <div v-show="requestOpen" id="receive-request" class="receive-request">
@@ -174,19 +175,19 @@
               :label="t('receive.amount') + ' (BTC)'"
               type="number"
               step="0.00000001"
-              outlined
-              dense
+              variant="outlined"
+              density="compact"
               hide-details
             >
-              <template v-slot:append>
+              <template v-slot:append-inner>
                 <span class="t-caption">BTC</span>
               </template>
             </v-text-field>
             <v-text-field
               v-model="bitcoinLabel"
               :label="t('receive.label')"
-              outlined
-              dense
+              variant="outlined"
+              density="compact"
               counter="50"
               maxlength="50"
             ></v-text-field>
@@ -206,7 +207,7 @@
             @click="usedOpen = !usedOpen"
           >
             <span class="receive-card__icon">
-              <v-icon small color="var(--g-accent)">mdi-wallet-outline</v-icon>
+              <v-icon size="small" color="var(--g-accent)">mdi-wallet-outline</v-icon>
             </span>
             <span class="receive-card__title">{{ t('wallet.usedAddresses') }}</span>
             <span class="receive-count g-num">{{ usedAddresses.length }}</span>
@@ -218,7 +219,7 @@
             class="receive-switch mt-0 pt-0"
             color="var(--g-accent)"
             inset
-            dense
+            density="compact"
             hide-details
           />
           <button
@@ -229,7 +230,7 @@
             :aria-expanded="usedOpen ? 'true' : 'false'"
             @click="usedOpen = !usedOpen"
           >
-            <v-icon small class="receive-chevron" :class="{ 'receive-chevron--open': usedOpen }">mdi-chevron-down</v-icon>
+            <v-icon size="small" class="receive-chevron" :class="{ 'receive-chevron--open': usedOpen }">mdi-chevron-down</v-icon>
           </button>
         </div>
         <v-expand-transition>
@@ -269,9 +270,10 @@ import assets from '@/utils/assets';
 import { walletStore } from '@/stores/walletStore';
 import { midnightStore } from '@/stores/midnightStore';
 import networks from '@/utils/networks';
-import { Blockchain, type Key } from '@/models/types';
+import { Blockchain, Network, type Key } from '@/models/types';
 import { useTranslation } from '@/shared/composables/useTranslation';
 import { debugLog } from '@/utils/debug';
+import { solanaAccountPath } from '@/chains/solana/solanaPaths';
 
 interface Segment {
   id: string;
@@ -303,7 +305,8 @@ const { loggedWallet, keys } = toRefs(walletStore);
 
 const isBitcoinWallet = computed(() => loggedWallet.value?.chain === Blockchain.BITCOIN);
 const isMidnightWallet = computed(() => loggedWallet.value?.chain === Blockchain.MIDNIGHT);
-const isCardanoWallet = computed(() => !isBitcoinWallet.value && !isMidnightWallet.value);
+const isSolanaWallet = computed(() => loggedWallet.value?.chain === Blockchain.SOLANA);
+const isCardanoWallet = computed(() => !isBitcoinWallet.value && !isMidnightWallet.value && !isSolanaWallet.value);
 
 const ticker = computed(() => networks.resolveCurrencyTicker(loggedWallet.value?.chain, loggedWallet.value?.network));
 
@@ -327,7 +330,10 @@ const copied = ref(false);
 let copiedTimer: ReturnType<typeof setTimeout> | undefined;
 
 // Bitcoin state
-const bitcoinAddressType = ref('segwit');
+// The wallet's own address type. Its xpub is the account key of that type's purpose
+// alone (m/84' for SegWit): another type's addresses would come from the wrong key,
+// off the path shown, unknown to other wallets and never synced (issue 1338).
+const bitcoinAddressType = computed(() => loggedWallet.value?.addressType || 'segwit');
 const bitcoinAddressIndex = ref(0);
 const bitcoinAddress = ref('');
 const bitcoinAmount = ref('');
@@ -351,12 +357,8 @@ const activeDrepFormat = computed<DrepFormat | undefined>(() =>
 );
 
 const segments = computed<Segment[]>(() => {
-  if (isBitcoinWallet.value) {
-    return [
-      { id: 'segwit', label: t('receive.segwit') },
-      { id: 'legacy', label: t('receive.legacy') },
-      { id: 'taproot', label: t('receive.taproot') },
-    ];
+  if (isBitcoinWallet.value || isSolanaWallet.value) {
+    return [];
   }
   if (isMidnightWallet.value) {
     return [
@@ -376,15 +378,9 @@ const segments = computed<Segment[]>(() => {
   return list;
 });
 
-const activeSegment = computed(() => (isBitcoinWallet.value ? bitcoinAddressType.value : selected.value));
+const activeSegment = computed(() => (isBitcoinWallet.value ? bitcoinAddressType.value : isSolanaWallet.value ? 'address' : selected.value));
 
 function selectSegment(id: string): void {
-  if (isBitcoinWallet.value) {
-    if (bitcoinAddressType.value === id) return;
-    bitcoinAddressType.value = id;
-    updateBitcoinAddress();
-    return;
-  }
   selected.value = id;
 }
 
@@ -392,7 +388,7 @@ function selectSegment(id: string): void {
 // or the wallet switches). Fall back to the first tab rather than keep a
 // selection nothing on screen represents.
 watch(segments, (list) => {
-  if (isBitcoinWallet.value || !list.length) return;
+  if (isBitcoinWallet.value || isSolanaWallet.value || !list.length) return;
   if (!list.some((segment) => segment.id === selected.value)) {
     selected.value = list[0].id;
   }
@@ -486,7 +482,17 @@ const target = computed<ReceiveTarget>(() => {
       label: bitcoinAddressTypeLabel.value,
       value: bitcoinAddress.value,
       hint: bitcoinAddressTypeDescription.value,
-      path: `m/${bitcoinDerivationPurpose.value}'/0'/0'/0/${bitcoinAddressIndex.value}`,
+      // This account's own path: coin type 1 off Mainnet, and its account index.
+      path: `m/${bitcoinDerivationPurpose.value}'/${loggedWallet.value?.network === Network.MAINNET ? 0 : 1}'/${loggedWallet.value?.accountIndex ?? 0}'/0/${bitcoinAddressIndex.value}`,
+    };
+  }
+  if (isSolanaWallet.value) {
+    // One address per account: the record's public key, at m/44'/501'/account'/0'.
+    return {
+      label: t('wallet.address'),
+      value: loggedWallet.value?.publicKey ?? '',
+      hint: t('solana.receiveInfo', { ticker: ticker.value }),
+      path: solanaAccountPath(loggedWallet.value?.accountIndex ?? 0),
     };
   }
   return isMidnightWallet.value ? midnightTarget() : cardanoTarget();
@@ -604,8 +610,8 @@ function nextBitcoinAddress(): void {
 
 // ---- QR -------------------------------------------------------------------------
 
-// QR-center Gero logo, tinted per chain (Apex Prime teal / Vector orange).
-const qrLogo = computed(() => assets.resolveChainLogo(loggedWallet.value?.chain));
+// QR-center Gero logo.
+const qrLogo = computed(() => assets.geroLogo);
 
 // Bitcoin encodes a BIP21 URI so the optional amount and label travel with it.
 const qrData = computed(() => {
@@ -658,7 +664,7 @@ function renderQr(): void {
 // Saves a print-size PNG rather than the 192px on-screen render.
 function saveQr(): void {
   if (!qrData.value) return;
-  const chain = isBitcoinWallet.value ? 'bitcoin' : isMidnightWallet.value ? 'midnight' : 'cardano';
+  const chain = isBitcoinWallet.value ? 'bitcoin' : isMidnightWallet.value ? 'midnight' : isSolanaWallet.value ? 'solana' : 'cardano';
   new QRCodeStyling(qrOptions(QR_EXPORT_SIZE, qrData.value))
     .download({ name: `gero-${chain}-${activeSegment.value}-qr`, extension: 'png' })
     .catch((error) => debugLog('Receive: QR download failed', error));
@@ -676,6 +682,17 @@ watch(includeChange, () => {
   showAllUsed.value = false;
 });
 
+// A wallet switch while open (from the side panel or another tab) changes the
+// path shown, so derive the new wallet's address too, from index 0 as on open.
+watch(
+  () => [loggedWallet.value?.publicKey, bitcoinAddressType.value],
+  async () => {
+    if (!props.isOpen || !isBitcoinWallet.value) return;
+    bitcoinAddressIndex.value = 0;
+    await deriveBitcoinAddress();
+  },
+);
+
 watch(
   () => props.isOpen,
   async (open) => {
@@ -684,7 +701,6 @@ watch(
     showFull.value = false;
 
     if (isBitcoinWallet.value) {
-      bitcoinAddressType.value = loggedWallet.value?.addressType || 'segwit';
       bitcoinAddressIndex.value = 0;
       bitcoinAmount.value = '';
       bitcoinLabel.value = '';

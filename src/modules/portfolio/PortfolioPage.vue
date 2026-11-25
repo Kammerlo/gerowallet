@@ -1,16 +1,27 @@
 <template>
-  <v-layout column>
+  <div class="d-flex flex-column">
     <!-- Midnight: same layout grammar as Cardano's portfolio page.
          Top hero row: portfolio chart (9-col, with metrics panel + chart) +
          recent transactions (3-col). Below: filter chip bar + token table
          showing NIGHT/DUST as line items. Dust registration dialog is opened
          from a header-action button so the Register CTA stays accessible. -->
     <template v-if="loggedWallet?.chain === Blockchain.MIDNIGHT">
-      <v-row no-gutters class="hero-row">
+      <!-- The Midnight notices above the balance, at most two by precedence
+           (MidnightNoticeSlot.vue); renders nothing (and takes no space) otherwise. -->
+      <MidnightNoticeSlot class="portfolio-upgrade-banner" @send-again="openDialog('SEND')" />
+      <!-- While Midnight data is rebuilt (midnightRefresh.ts), the value containers
+           show the last values the wallet knew, greyed (.g-stale); controls aren't. -->
+      <v-row no-gutters class="hero-row" :class="{ 'g-stale': midnightRefreshing }">
         <v-col cols="12" xl="9" lg="9" md="8" class="pa-2 hero-chart-col">
           <MidnightPortfolioChart />
         </v-col>
-        <v-col xl="3" lg="3" md="4" class="pa-2 hidden-sm-and-down hero-tx-col">
+        <!-- An empty wallet gets the FundingCard in the transactions slot (the header
+             hides its quick actions then), and keeps it on small screens: Receive is
+             the one action it has. -->
+        <v-col v-if="isMidnightEmpty" cols="12" xl="3" lg="3" md="4" class="pa-2 hero-tx-col">
+          <FundingCard @buy="openBuyDialog()" @receive="openReceiveDialog()" />
+        </v-col>
+        <v-col v-else xl="3" lg="3" md="4" class="pa-2 hidden-sm-and-down hero-tx-col">
           <MidnightTransactionsCard />
         </v-col>
       </v-row>
@@ -22,7 +33,7 @@
            /proof-server page via useMidnightProofServer (never a separate
            copy - see that composable's header comment). -->
       <v-row no-gutters>
-        <v-col cols="12" sm="6" class="pa-2">
+        <v-col cols="12" sm="6" class="pa-2" :class="{ 'g-stale': midnightRefreshing }">
           <MidnightDustGauge @register="dustRegistrationOpen = true" />
         </v-col>
         <v-col cols="12" sm="6" class="pa-2">
@@ -39,12 +50,12 @@
                  surfaced as disabled-state chips so the layout stays uniform. -->
             <div class="filter-toolbar d-flex align-center px-3 py-1" style="gap: 6px;">
               <div class="filter-chip-bar d-flex align-center" style="gap: 4px;">
-                <v-chip small class="geroButton flex-shrink-0">
-                  <v-icon x-small class="mr-1" color="var(--g-on-grad)">mdi-wallet-outline</v-icon>
+                <v-chip size="small" class="geroButton flex-shrink-0">
+                  <v-icon size="x-small" class="mr-1" color="var(--g-on-grad)">mdi-wallet-outline</v-icon>
                   {{ $t('portfolio.holdings') }}
                 </v-chip>
-                <v-chip small outlined disabled class="flex-shrink-0">
-                  <v-icon x-small class="mr-1">mdi-image-outline</v-icon>
+                <v-chip size="small" variant="outlined" disabled class="flex-shrink-0">
+                  <v-icon size="x-small" class="mr-1">mdi-image-outline</v-icon>
                   {{ $t('assets.collectibles') }}
                 </v-chip>
               </div>
@@ -52,19 +63,19 @@
               <!-- Register-for-DUST lives in the DUST battery panel; the reset
                    icon is the only toolbar action here. -->
               <v-btn
-                icon
-                small
+                icon variant="text"
+                size="small"
                 class="flex-shrink-0 mr-1"
                 :loading="resettingCache"
                 :disabled="resettingCache"
                 :title="$t('midnight.resetSyncCache')"
                 @click="resetMidnightCache()"
               >
-                <v-icon small>mdi-cached</v-icon>
+                <v-icon size="small">mdi-cached</v-icon>
               </v-btn>
             </div>
 
-            <MidnightHoldingsTable />
+            <MidnightHoldingsTable :class="{ 'g-stale': midnightRefreshing }" />
           </v-card>
         </v-col>
       </v-row>
@@ -73,6 +84,12 @@
         :is-open="dustRegistrationOpen"
         @close="closeDustRegistration()"
       />
+    </template>
+
+    <!-- Solana: its own view from Gero Sync (balance, SPL tokens, activity); never the
+         Cardano holdings table or empty-state checks, which read Cardano's account. -->
+    <template v-else-if="isSolana">
+      <SolanaDashboard />
     </template>
 
     <!-- Bitcoin: dedicated funded dashboard (balance card + price chart + ecosystem
@@ -170,7 +187,8 @@
             :total-realized-pnl="isMainnetCardano ? (pnlSummary?.totalRealizedPnlAda ?? null) : null"
             :total-unrealized-pnl="isMainnetCardano ? (pnlSummary?.totalUnrealizedPnlAda ?? null) : null"
             :pnl-incomplete="isMainnetCardano && (pnlSummary?.tokens?.some(to => to.costBasisComplete === false) ?? false)"
-            :pnl-loading="isMainnetCardano && pnlLoading"
+            :pnl-loading="isMainnetCardano && (pnlLoading || pnlPending)"
+            :history-pending="historyPending"
             @refresh="refreshPortfolioChart"
             @timeframe-change="handleChartTimeframeChange"
             @mode-change="handleChartModeChange"
@@ -183,26 +201,34 @@
       </v-row>
 
 
+      <!-- NFTs and offers still locked at a closed marketplace: listed above the collectibles
+           with a way to get them back. Only on the Collectibles view, and only when there are any. -->
+      <v-row v-if="activeView === 'collectibles' && legacyListingsCount > 0" no-gutters>
+        <v-col cols="12" class="pa-2">
+          <LegacyListingsCard @get-back="openLegacyRescue" @move-to-gero="openMoveToGero" />
+        </v-col>
+      </v-row>
+
       <!-- Filter Chip Bar + Table -->
       <v-row no-gutters>
         <v-col cols="12" class="pa-2">
           <v-card flat class="glass-panel holdings-table-card">
             <!-- Filter chips + search + filter menu — single row -->
-            <div class="filter-toolbar d-flex align-center px-3" style="gap: 6px; padding-top: 6px; padding-bottom: 6px;">
+            <div ref="chipToolbarRef" class="filter-toolbar d-flex align-center px-3" style="gap: 6px; padding-top: 6px; padding-bottom: 6px;">
               <!-- Category chips (scrollable, collapse to icons at small widths) -->
-              <div ref="chipBarRef" class="filter-chip-bar d-flex align-center flex-shrink-0" style="gap: 4px; overflow-x: auto; min-width: 0;">
-                <v-tooltip v-for="chip in filterChips" :key="chip.value" bottom :disabled="!compactChips">
-                  <template v-slot:activator="{ on, attrs }">
+              <div class="filter-chip-bar d-flex align-center flex-shrink-0" style="gap: 4px; overflow-x: auto; min-width: 0;">
+                <v-tooltip location="bottom" v-for="chip in filterChips" :key="chip.value"  :disabled="!compactChips">
+                  <template v-slot:activator="{ props: activatorProps }">
                     <v-chip
-                      small
-                      :outlined="activeView !== chip.value"
+                      size="small"
+                      :variant="activeView !== chip.value ? 'outlined' : 'tonal'"
                       @click="setActiveView(chip.value)"
                       :class="['flex-shrink-0', { 'geroButton': activeView === chip.value }]"
                       style="cursor: pointer"
-                      v-bind="attrs"
-                      v-on="on"
+                      v-bind="activatorProps"
+
                     >
-                      <v-icon v-if="chip.icon" x-small :class="{ 'mr-1': !compactChips }" :color="activeView === chip.value ? 'var(--g-accent)' : 'var(--g-text-2)'">{{ chip.icon }}</v-icon>
+                      <v-icon v-if="chip.icon" size="x-small" :class="{ 'mr-1': !compactChips }" :color="activeView === chip.value ? 'var(--g-accent)' : 'var(--g-text-2)'">{{ chip.icon }}</v-icon>
                       <template v-if="!compactChips">{{ chip.label }}</template>
                       <span v-if="chip.value === 'watchlist' && watchlistCount > 0" class="ml-1" style="font-size: 11px; opacity: 0.7;">({{ watchlistCount }})</span>
                     </v-chip>
@@ -218,8 +244,8 @@
                   ? $t('assets.searchCollections')
                   : $t('market.searchPlaceholder')"
                 prepend-inner-icon="mdi-magnify"
-                dense flat solo rounded hide-details clearable
-                background-color="var(--g-hairline-1)"
+                density="compact"  variant="solo" rounded hide-details clearable
+                bg-color="var(--g-hairline-1)"
                 class="header-search"
               />
 
@@ -227,18 +253,18 @@
 
               <!-- NFT view toggle (only in collectibles mode) -->
               <div v-if="activeView === 'collectibles'" class="d-flex align-center flex-shrink-0" style="gap: 2px;">
-                <v-btn icon x-small :class="{ 'mode-active': nftViewMode === 'table' }" class="mode-btn" @click="nftViewMode = 'table'">
-                  <v-icon small>mdi-table</v-icon>
+                <v-btn icon variant="text" size="x-small" :class="{ 'mode-active': nftViewMode === 'table' }" class="mode-btn" @click="nftViewMode = 'table'">
+                  <v-icon size="small">mdi-table</v-icon>
                 </v-btn>
-                <v-btn icon x-small :class="{ 'mode-active': nftViewMode === 'gallery' }" class="mode-btn" @click="nftViewMode = 'gallery'">
-                  <v-icon small>mdi-view-grid</v-icon>
+                <v-btn icon variant="text" size="x-small" :class="{ 'mode-active': nftViewMode === 'gallery' }" class="mode-btn" @click="nftViewMode = 'gallery'">
+                  <v-icon size="small">mdi-view-grid</v-icon>
                 </v-btn>
               </div>
 
               <!-- Live indicator -->
-              <v-tooltip v-if="isMainnetCardano" bottom content-class="custom-tooltip">
-                <template v-slot:activator="{ on, attrs }">
-                  <div class="live-indicator flex-shrink-0 d-flex align-center" v-bind="attrs" v-on="on">
+              <v-tooltip location="bottom" v-if="isMainnetCardano"  content-class="custom-tooltip">
+                <template v-slot:activator="{ props: activatorProps }">
+                  <div class="live-indicator flex-shrink-0 d-flex align-center" v-bind="activatorProps" >
                     <span class="live-dot" :class="{ 'live-dot--active': marketWsConnected }"></span>
                     <span class="live-label" :class="{ 'live-label--active': marketWsConnected }">LIVE</span>
                   </div>
@@ -247,70 +273,79 @@
               </v-tooltip>
 
               <!-- Unified filter menu (filters + columns) -->
-              <v-menu
+              <v-menu location="start"
                 v-model="filterMenuOpen"
-                offset-y
-                left
+
+
                 :close-on-content-click="false"
                 nudge-bottom="4"
                 content-class="filter-panel-menu"
                 eager
                 transition="none"
               >
-                <template v-slot:activator="{ on, attrs }">
-                  <v-btn icon small v-bind="attrs" v-on="on" class="flex-shrink-0 filter-menu-btn">
-                    <v-badge :value="(isMainnetCardano && !verifiedOnly) || !showSnekfun || (!isApex && hasCustomColumns)" dot color="primary" overlap>
-                      <v-icon small>mdi-tune</v-icon>
+                <template v-slot:activator="{ props: activatorProps }">
+                  <v-btn icon variant="text" size="small" v-bind="activatorProps"  class="flex-shrink-0 filter-menu-btn" :aria-label="$t('common.filter')">
+                    <v-badge :model-value="(isMainnetCardano && !verifiedOnly) || !showSnekfun || !showSolada || hasCustomColumns" dot color="primary" overlap>
+                      <v-icon size="small">mdi-tune</v-icon>
                     </v-badge>
                   </v-btn>
                 </template>
                 <v-card flat class="liquid-glass-dialog">
                   <!-- Filters -->
-                  <v-list dense class="transparent pa-0">
+                  <v-list density="compact" class="transparent pa-0">
                     <v-list-item v-if="activeView !== 'collectibles' && isMainnetCardano" @click="verifiedOnly = !verifiedOnly">
-                      <v-list-item-action class="mr-2">
-                        <v-icon small :color="verifiedOnly ? 'primary' : ''">
+                      <div class="mr-2 g-list-action">
+                        <v-icon size="small" :color="verifiedOnly ? 'primary' : ''">
                           {{ verifiedOnly ? 'mdi-checkbox-marked' : 'mdi-checkbox-blank-outline' }}
                         </v-icon>
-                      </v-list-item-action>
+                      </div>
                       <v-list-item-title style="font-size: 13px;">{{ $t('market.verifiedOnly') }}</v-list-item-title>
                     </v-list-item>
                     <!-- Graduated snek.fun tokens: show inline in the market list (like verified-only) -->
                     <v-list-item v-if="activeView !== 'collectibles'" @click="showSnekfun = !showSnekfun">
-                      <v-list-item-action class="mr-2">
-                        <v-icon small :color="showSnekfun ? 'primary' : ''">
+                      <div class="mr-2 g-list-action">
+                        <v-icon size="small" :color="showSnekfun ? 'primary' : ''">
                           {{ showSnekfun ? 'mdi-checkbox-marked' : 'mdi-checkbox-blank-outline' }}
                         </v-icon>
-                      </v-list-item-action>
+                      </div>
                       <v-list-item-title style="font-size: 13px;">
-                        <v-icon x-small color="#A3E635" class="mr-1">mdi-snake</v-icon>{{ $t('market.snekfun') }}
+                        <v-icon size="x-small" color="#A3E635" class="mr-1" :icon="LAUNCHPADS.snekfun.icon" />{{ $t(LAUNCHPADS.snekfun.labelKey) }}
+                      </v-list-item-title>
+                    </v-list-item>
+                    <!-- Solada tokens (curve-stage and graduated): same contract as snek.fun -->
+                    <v-list-item v-if="activeView !== 'collectibles'" @click="showSolada = !showSolada">
+                      <div class="mr-2 g-list-action">
+                        <v-icon size="small" :color="showSolada ? 'primary' : ''">
+                          {{ showSolada ? 'mdi-checkbox-marked' : 'mdi-checkbox-blank-outline' }}
+                        </v-icon>
+                      </div>
+                      <v-list-item-title style="font-size: 13px;">
+                        <v-icon size="x-small" color="var(--g-info)" class="mr-1" :icon="LAUNCHPADS.solada.icon" />{{ $t(LAUNCHPADS.solada.labelKey) }}
                       </v-list-item-title>
                     </v-list-item>
 
-                    <!-- Column preferences (Cardano only) -->
-                    <template v-if="!isApex">
-                      <v-divider class="my-1 mx-3" style="opacity: 0.15;" />
-                      <v-subheader style="height: 28px; font-size: 11px;">{{ $t('market.columns') }}</v-subheader>
-                      <v-list-item
-                        v-for="col in columnOptions"
-                        :key="col.key"
-                        @click="toggleColumn(col.key)"
-                        dense
-                      >
-                        <v-list-item-action class="mr-2">
-                          <v-icon small :color="columnPrefs[col.key] ? 'primary' : ''">
-                            {{ columnPrefs[col.key] ? 'mdi-checkbox-marked' : 'mdi-checkbox-blank-outline' }}
-                          </v-icon>
-                        </v-list-item-action>
-                        <v-list-item-title style="font-size: 13px;">{{ col.label }}</v-list-item-title>
-                      </v-list-item>
-                      <v-divider class="my-1 mx-3" style="opacity: 0.15;" />
-                      <v-list-item dense @click="resetToDefaults">
-                        <v-list-item-title style="font-size: 12px; color: var(--g-info);">
-                          {{ $t('market.resetColumns') }}
-                        </v-list-item-title>
-                      </v-list-item>
-                    </template>
+                    <!-- Column preferences -->
+                    <v-divider class="my-1 mx-3" style="opacity: 0.15;" />
+                    <v-list-subheader style="height: 28px; font-size: 11px;">{{ $t('market.columns') }}</v-list-subheader>
+                    <v-list-item
+                      v-for="col in columnOptions"
+                      :key="col.key"
+                      @click="toggleColumn(col.key)"
+                      density="compact"
+                    >
+                      <div class="mr-2 g-list-action">
+                        <v-icon size="small" :color="columnPrefs[col.key] ? 'primary' : ''">
+                          {{ columnPrefs[col.key] ? 'mdi-checkbox-marked' : 'mdi-checkbox-blank-outline' }}
+                        </v-icon>
+                      </div>
+                      <v-list-item-title style="font-size: 13px;">{{ col.label }}</v-list-item-title>
+                    </v-list-item>
+                    <v-divider class="my-1 mx-3" style="opacity: 0.15;" />
+                    <v-list-item density="compact" @click="resetToDefaults">
+                      <v-list-item-title style="font-size: 12px; color: var(--g-info);">
+                        {{ $t('market.resetColumns') }}
+                      </v-list-item-title>
+                    </v-list-item>
                   </v-list>
                 </v-card>
               </v-menu>
@@ -330,7 +365,7 @@
               :show-holdings-columns="activeView === 'holdings'"
               :show-owned-badge="activeView !== 'holdings'"
               :loading="isMainnetCardano && marketLoading"
-              :pnl-loading="isMainnetCardano && pnlLoading"
+              :pnl-loading="isMainnetCardano && (pnlLoading || pnlPending)"
               @token-click="openToken"
               @dust-setup="cnightDialogOpen = true"
             />
@@ -359,13 +394,13 @@
               <span class="t-caption" style="color: var(--g-text-3);">
                 {{ $t('market.hiddenByFilters', { count: hiddenByFilterCount }) }}
               </span>
-              <v-btn text x-small color="primary" class="ml-2" @click="verifiedOnly = false">
+              <v-btn variant="text" size="x-small" color="primary" class="ml-2" @click="verifiedOnly = false">
                 {{ $t('common.showAll') }}
               </v-btn>
             </div>
 
             <!-- NFT Dialog (for table view clicks) -->
-            <TokensDialog @close="nftDialogData = null" :modalData="nftDialogData" />
+            <TokensDialog @close="closeNftCollection" :modalData="nftDialogData" />
           </v-card>
         </v-col>
       </v-row>
@@ -387,8 +422,15 @@
 
       <!-- cNIGHT → DUST registration -->
       <CnightDustRegistrationDialog :isOpen="cnightDialogOpen" @close="closeDustRegistration()" />
+
+      <!-- Get stuck marketplace items back. Hosted here, not in the card: a cancel that empties
+           the list removes the card, and this dialog's "done" screen must outlive it. -->
+      <LegacyCancelDialog :is-open="legacyRescueOpen" :refs="legacyRescueRefs" @close="legacyRescueOpen = false" />
+
+      <!-- Move one stuck listing straight into a Gero listing. Hosted here for the same reason. -->
+      <MoveToGeroDialog :is-open="moveToGeroOpen" :legacy-ref="moveToGeroRef" @close="moveToGeroOpen = false" />
     </template>
-  </v-layout>
+  </div>
 </template>
 
 <script setup lang="ts">
@@ -396,16 +438,22 @@ import { ref, computed, watch, toRefs, onMounted, onBeforeUnmount, getCurrentIns
 import { tokenRowKey } from '@/shared/utils/tokenRowKey';
 import { useTranslation } from '@/shared/composables/useTranslation';
 import { useQuickActionDialogs } from '@/shared/composables/useQuickActionDialogs';
+import { useNarrowerThan } from '@/shared/composables/useNarrowerThan';
 import { useMarketData, type MarketToken } from '@/modules/market/composables/useMarketData';
+import { LAUNCHPADS } from '@/modules/market/utils/launchpads';
 import { useWatchlist } from '@/modules/market/composables/useWatchlist';
 import { useWalletPnl } from '@/modules/market/composables/useWalletPnl';
 import { useColumnPreferences, type ColumnKey } from '@/modules/market/composables/useColumnPreferences';
 import { usePortfolioData } from '@/shared/composables/usePortfolioData';
 import { useCurrencyConverter } from '@/shared/composables/useCurrencyConverter';
 import { useHoldingsValuation } from '@/shared/composables/useHoldingsValuation';
-import { walletStore, hasProgrammableLockedLovelace } from '@/stores/walletStore';
+import { useLegacyListings } from '@/shared/composables/useLegacyListings';
+import { useCollectibleCollections } from '@/shared/composables/useCollectibleCollections';
+import { walletStore, hasLockedLovelace } from '@/stores/walletStore';
 import { isClickInsidePanel } from '@/shared/utils/outsideClick';
 import { Blockchain, Network } from '@/models/types';
+import { midnightStore } from '@/stores/midnightStore';
+import { isMidnightWalletEmpty } from '@/shared/utils/midnightWalletEmpty';
 import { isNewUser as checkNewUser } from '@/modules/dashboard/utils/emptyStateConfigs';
 
 // Components
@@ -416,12 +464,18 @@ import BackupCard from '@/modules/portfolio/components/BackupCard.vue';
 import AdaPriceHeroCard from '@/modules/portfolio/components/AdaPriceHeroCard.vue';
 import FundingCard from '@/modules/portfolio/components/FundingCard.vue';
 import PerkTeasers from '@/modules/portfolio/components/PerkTeasers.vue';
+import LegacyListingsCard from '@/modules/portfolio/components/LegacyListingsCard.vue';
+import LegacyCancelDialog from '@/modules/portfolio/components/LegacyCancelDialog.vue';
+import MoveToGeroDialog from '@/modules/portfolio/components/MoveToGeroDialog.vue';
 import MidnightPortfolioChart from '@/modules/dashboard/components/MidnightPortfolioChart.vue';
 import MidnightTransactionsCard from '@/modules/dashboard/components/MidnightTransactionsCard.vue';
 import MidnightDustGauge from '@/modules/dashboard/components/MidnightDustGauge.vue';
 import MidnightProofServerWidget from '@/modules/dashboard/components/MidnightProofServerWidget.vue';
 import MidnightHoldingsTable from '@/modules/dashboard/components/MidnightHoldingsTable.vue';
+import MidnightNoticeSlot from '@/modules/dashboard/components/MidnightNoticeSlot.vue';
+import { useMidnightRefresh } from '@/shared/composables/useMidnightRefresh';
 import BitcoinBalanceCard from '@/modules/dashboard/components/BitcoinBalanceCard.vue';
+import SolanaDashboard from '@/modules/dashboard/components/SolanaDashboard.vue';
 import BitcoinPriceChart from '@/modules/dashboard/components/BitcoinPriceChart.vue';
 import BitcoinEcosystemWidget from '@/modules/dashboard/components/BitcoinEcosystemWidget.vue';
 import DustRegistrationDialog from '@/modules/dashboard/dialogs/DustRegistrationDialog.vue';
@@ -431,6 +485,7 @@ import TokenDetailPanel from '@/modules/market/components/TokenDetailPanel.vue';
 import CollectiblesTab from '@/modules/assets/components/CollectiblesTab.vue';
 import NftCollectionTable from '@/modules/market/components/NftCollectionTable.vue';
 import TokensDialog from '@/modules/assets/dialogs/TokensDialog.vue';
+import { nftMarketBrowsePolicy } from '@/shared/utils/nftMarketAvailability';
 import SwapDialog from '@/modules/dashboard/dialogs/SwapDialog.vue';
 import CnightDustRegistrationDialog from '@/modules/dashboard/dialogs/CnightDustRegistrationDialog.vue';
 import snackbar from '@/plugins/snackbar';
@@ -444,11 +499,12 @@ const { openBuyDialog, openReceiveDialog, openSwapDialog, openDialog } = useQuic
 const {
   allTokens,
   snekTokens,
+  soladaTokens,
   loading: marketLoading,
   wsConnected: marketWsConnected,
 } = useMarketData();
 const { isWatched, watchlistCount } = useWatchlist();
-const { pnlSummary, pnlLoading, fetchPnl, getTokenPnl } = useWalletPnl();
+const { pnlSummary, pnlLoading, pnlPending, fetchPnl, getTokenPnl } = useWalletPnl();
 const { usdToEurRate, loadExchangeRate } = useCurrencyConverter();
 const { columns: columnPrefs, hasCustomColumns, toggleColumn, resetToDefaults } = useColumnPreferences();
 
@@ -480,7 +536,10 @@ const columnOptions = computed<{ key: ColumnKey; label: string }[]>(() => {
 
 // ── Store refs ────────────────────────────────────────────────────────────────
 
-const { loggedWallet, transactions, account, collections, bitcoinBalance } = toRefs(walletStore);
+const { loggedWallet, transactions, account, bitcoinBalance } = toRefs(walletStore);
+// The wallet's NFT collections, with the ones it has listed on Gero's market added back where the
+// market is available: a listed NFT is locked at the contract, outside the store's own.
+const collections = useCollectibleCollections();
 
 // ── Portfolio Data ────────────────────────────────────────────────────────────
 
@@ -489,6 +548,7 @@ const {
   usdData: usdChartData,
   eurData: eurChartData,
   isLoading: portfolioLoading,
+  historyPending,
   refreshPortfolioData,
   loadForTimeframe,
   firstLoadedCurrency,
@@ -497,6 +557,7 @@ const {
 // ── UI State ──────────────────────────────────────────────────────────────────
 
 const isBitcoin = computed(() => loggedWallet.value?.chain === Blockchain.BITCOIN);
+const isSolana = computed(() => loggedWallet.value?.chain === Blockchain.SOLANA);
 const isMainnetCardano = computed(() =>
   loggedWallet.value?.chain === Blockchain.CARDANO && loggedWallet.value?.network === Network.MAINNET
 );
@@ -517,8 +578,32 @@ const isCardanoNonMainnet = computed(() =>
 type ViewMode = 'holdings' | 'collectibles' | 'market' | 'watchlist' | 'snekfun';
 const activeView = ref<ViewMode>('holdings');
 
+// Stuck items at a closed marketplace (NFT rescue): the card on the Collectibles view lists them
+// and hands the picked refs here; the dialog gets them back. The lookup itself is gated on the
+// isNftMarketEnabled flag and a Cardano mainnet wallet, so elsewhere the count stays 0.
+const { count: legacyListingsCount } = useLegacyListings();
+const legacyRescueOpen = ref(false);
+const legacyRescueRefs = ref<string[]>([]);
+
+function openLegacyRescue(refs: string[]) {
+  legacyRescueRefs.value = refs;
+  legacyRescueOpen.value = true;
+}
+
+// Moving one stuck listing into a Gero listing (the card offers it only where the market is live).
+const moveToGeroOpen = ref(false);
+const moveToGeroRef = ref('');
+
+function openMoveToGero(ref: string) {
+  moveToGeroRef.value = ref;
+  moveToGeroOpen.value = true;
+}
+
 // DUST registration dialog state — only relevant when chain === Midnight.
 const dustRegistrationOpen = ref(false);
+// Midnight data is being rebuilt: the value containers show the last values the wallet knew, greyed.
+const { refreshing: midnightRefreshing } = useMidnightRefresh();
+const isMidnightEmpty = computed(() => isMidnightWalletEmpty(midnightStore.balances, midnightStore.utxos));
 
 // Midnight "reset sync cache" recovery action state. Forces a full re-sync from
 // block 0 in BG (clears WS cursor + store snapshot + persisted SDK wallet-state
@@ -534,7 +619,7 @@ async function resetMidnightCache() {
     const response = await Messaging.sendToBackgroundFromOptions({
       method: MessageTypes.RESYNC_MIDNIGHT,
       data: {},
-    });
+    }) as { data?: { success?: boolean; error?: string } };
     if (response?.data?.success) {
       snackbar.fireSuccess(t('midnight.resetSyncCacheDone'));
     } else {
@@ -547,10 +632,11 @@ async function resetMidnightCache() {
   }
 }
 
-// Compact chip mode — collapse labels to icons when space is tight
-const compactChips = ref(false);
-const chipBarRef = ref<HTMLElement | null>(null);
-let chipBarObserver: ResizeObserver | null = null;
+// Compact chip mode: collapse labels to icons ONLY when the toolbar is genuinely
+// narrow. It measures the toolbar against a fixed threshold, never the chip bar
+// itself: the chip bar shrinks when compact, so it could never re-expand.
+const chipToolbarRef = ref<HTMLElement | null>(null);
+const compactChips = useNarrowerThan(chipToolbarRef, 560); // px: full labels at/above this width
 
 // Set when the user actively picks a chip; the empty-wallet Market default
 // (watcher near the deep-link handlers) never overrides an explicit choice.
@@ -571,14 +657,17 @@ const searchQuery = ref('');
 const filterMenuOpen = ref(false);
 const verifiedOnly = ref(true);
 // The verified filter only means anything on Cardano mainnet — off-mainnet
-// chains (Apex, preprod, etc.) have no token registry to verify against, so
+// chains (preprod, etc.) have no token registry to verify against, so
 // gating on isMainnetCardano stops the filter from silently hiding real
 // holdings there (issue 1003).
 const verifiedFilterActive = computed(() => verifiedOnly.value && isMainnetCardano.value);
 // Graduated snek.fun tokens shown inline in the market list (toggle, default on)
 const showSnekfun = ref(true);
+// Same for Solada; independent of the snek.fun toggle.
+const showSolada = ref(true);
 const nftViewMode = ref<'table' | 'gallery'>('table');
-const nftDialogData = ref<Record<string, unknown> | null>(null);
+type NftCollection = NonNullable<InstanceType<typeof TokensDialog>['$props']['modalData']>;
+const nftDialogData = ref<NftCollection | null>(null);
 const selectedToken = ref<MarketToken | null>(null);
 const panelOpen = ref(false);
 const swapDialogOpen = ref(false);
@@ -603,10 +692,11 @@ const isWalletEmpty = computed(() => {
   if (loggedWallet.value?.chain === Blockchain.BITCOIN) {
     return !(bitcoinBalance.value && BigInt(bitcoinBalance.value.total ?? 0) > 0n);
   }
-  // controlled_amount is the SPENDABLE figure — the CIP-113 locked share is subtracted
-  // from it in the store — so a wallet holding nothing but programmable UTxOs reads
-  // exactly '0' here and would get the "no funds" hero over a funded portfolio.
-  if (hasProgrammableLockedLovelace()) return false;
+  // controlled_amount is the SPENDABLE figure — the CIP-113 locked share and the deposits of
+  // the wallet's own Gero listings are subtracted from it in the store — so a wallet holding
+  // nothing but programmable UTxOs or listings reads exactly '0' here and would get the
+  // "no funds" hero over a funded portfolio.
+  if (hasLockedLovelace()) return false;
   return !account.value || account.value?.controlled_amount === '0';
 });
 
@@ -641,8 +731,8 @@ const adaOnlyChartData = computed(() => {
     // No synced tx history yet (common right after funding a preprod wallet):
     // seed a flat line at the current balance so the ADA value + chart still
     // render instead of collapsing to the "no-data" empty state. Scoped to
-    // non-mainnet Cardano only: on other chains (e.g. Apex) an empty tx list
-    // must stay an honest "no data" state so a real sync stall isn't masked.
+    // non-mainnet Cardano only: elsewhere an empty tx list must stay an
+    // honest "no data" state so a real sync stall isn't masked.
     const bal = adaBalance.value;
     if (isCardanoNonMainnet.value && bal > 0) {
       const now = currentTimestamp.value;
@@ -784,6 +874,13 @@ const displayedTokens = computed(() => {
       } else {
         tokens = tokens.filter(t => !t.isSnekFun);
       }
+      // Solada: same shape (graduates flagged isSolada in the main list, curve-stage
+      // tokens in soladaTokens), under its own toggle.
+      if (showSolada.value) {
+        tokens = [...tokens, ...soladaTokens.value];
+      } else {
+        tokens = tokens.filter(t => !t.isSolada);
+      }
       break;
     case 'watchlist':
       tokens = watchlistedTokens.value;
@@ -808,7 +905,7 @@ const displayedTokens = computed(() => {
   }
 
   // Apply the verified filter — mainnet Cardano only (verifiedFilterActive),
-  // and NEVER strip snek.fun tokens (bonding-curve tokens are inherently
+  // and NEVER strip snek.fun or Solada tokens (bonding-curve tokens are inherently
   // unverified) or apply it on the snek.fun tab itself. hideScam used to
   // duplicate this exact predicate (dead weight left over from the Xerberus
   // scam-score removal) and off-mainnet chains had no registry to verify
@@ -823,7 +920,7 @@ const displayedTokens = computed(() => {
   // too, or the locked row is dropped and the balance reads short.
   const seen = new Set<string>();
   tokens = tokens.filter(t => {
-    const key = tokenRowKey(t.unit, t.isProgrammable);
+    const key = tokenRowKey(t.unit, t.isProgrammable, t.isListed);
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
@@ -846,9 +943,11 @@ function applySearchFilter(tokens: MarketToken[]): MarketToken[] {
 
 // Shared by displayedTokens and hiddenByFilterCount — both must agree on which
 // rows the verified filter keeps, or the hidden count drifts from the table.
-// Programmable tokens are exempt for the same reason snek.fun ones are: legitimate
-// holdings that are inherently unverified.
-const passesVerifiedFilter = (tok: MarketToken): boolean => tok.verified || tok.isSnekFun || tok.isProgrammable;
+// CIP-113 tokens are exempt for the same reason launchpad (snek.fun, Solada) ones are: legitimate holdings that
+// are inherently unverified. Only registered ones, though: anything can be sent to the PLB
+// address, and an unregistered token there is an ordinary unverified one (issue 1267).
+const passesVerifiedFilter = (tok: MarketToken): boolean =>
+  tok.verified || tok.isSnekFun || tok.isSolada || (!!tok.isProgrammable && tok.cip113Registered === true);
 
 // Rows the verified filter removed from the holdings view — surfaced under the
 // table so a real balance never silently disappears (issue 1003).
@@ -862,16 +961,12 @@ const hiddenByFilterCount = computed(() => {
 let skipNextOutsideClose = false;
 
 function openToken(token: MarketToken) {
-  // No detail panel for Apex wallets — no Cardano DEX data available
-  if (isApex.value) return;
   selectedToken.value = token;
   panelOpen.value = true;
   skipNextOutsideClose = true;
 }
 
 function openTokenByUnit(unit: string) {
-  // Same rule as openToken: the panel is Cardano DEX data, which an Apex token has none of.
-  if (isApex.value) return;
   // Holdings first: a held token the market feed does not list has no row in
   // allTokens, and global search links to it all the same.
   const token = myHoldings.value.find(t => t.unit === unit) ?? allTokens.value.find(t => t.unit === unit);
@@ -885,9 +980,38 @@ function openTokenByUnit(unit: string) {
 function openNftCollection(policyId: string) {
   const col = (collections.value || {})[policyId];
   if (col) {
-    nftDialogData.value = col;
+    nftDialogData.value = col as NftCollection;
+  } else if (nftMarketBrowsePolicy(policyId) === policyId) {
+    // Not held (search or a link named it): Gero's market can still show the collection's listings.
+    nftDialogData.value = { name: t('nftMarket.browse.notHeldTitle'), items: [], policyId };
   }
 }
+
+/**
+ * Close the collection, and drop the `?nft=` that may have opened it: the page is kept alive, so a
+ * link left in place would make the next identical search a no-op.
+ */
+function closeNftCollection() {
+  nftDialogData.value = null;
+  const query = instance?.proxy?.$route?.query;
+  if (query?.['nft']) {
+    const rest = { ...query };
+    delete rest['nft'];
+    instance?.proxy?.$router?.replace({ query: rest }).catch(() => {});
+  }
+}
+
+// A link can open a collection before the wallet's NFTs have loaded: once they have and it holds
+// some of it, show them (the dialog stays on the listings).
+watch(
+  () => {
+    const open = nftDialogData.value;
+    return open?.policyId && !open.items.length ? (collections.value || {})[open.policyId] : undefined;
+  },
+  (col) => {
+    if (col) nftDialogData.value = col as NftCollection;
+  },
+);
 
 function openSwap(token: MarketToken) {
   swapToken.value = token;
@@ -930,13 +1054,9 @@ function handleBackupWallet() {
   instance?.proxy?.$emit('open-backup-dialog');
 }
 
-const isApex = computed(() => {
-  return loggedWallet.value?.chain === Blockchain.APEX_PRIME || loggedWallet.value?.chain === Blockchain.APEX_VECTOR;
-});
-
 async function refreshPortfolioChart() {
   const address = loggedWallet.value?.baseAddress;
-  if (address && !isApex.value) {
+  if (address) {
     await refreshPortfolioData(address);
   }
 }
@@ -956,7 +1076,7 @@ let currentAdaOnly = false;
 
 async function handleChartTimeframeChange(timeframe: string) {
   const address = loggedWallet.value?.baseAddress;
-  if (!address || isApex.value) return;
+  if (!address) return;
 
   currentTimeframe = timeframe;
   await loadForTimeframe(address, timeframe, currentAdaOnly);
@@ -964,7 +1084,7 @@ async function handleChartTimeframeChange(timeframe: string) {
 
 async function handleChartModeChange(adaOnly: boolean) {
   const address = loggedWallet.value?.baseAddress;
-  if (!address || isApex.value) return;
+  if (!address) return;
 
   currentAdaOnly = adaOnly;
   await loadForTimeframe(address, currentTimeframe, adaOnly);
@@ -980,20 +1100,6 @@ onMounted(() => {
   if (isMainnetCardano.value) {
     fetchPnl();
   }
-
-  // Watch chip bar width — go compact when content would overflow
-  if (chipBarRef.value) {
-    // Compact chips to icons ONLY when the toolbar is genuinely narrow. Observe
-    // the toolbar (the chip bar's parent) against a fixed threshold — measuring
-    // the chip bar's own width was self-referential: it collapses when compact,
-    // so it could never re-expand and got stuck in icon mode at fine resolutions.
-    const COMPACT_BELOW = 560; // px — show full chip labels at/above this width
-    const target = chipBarRef.value.parentElement ?? chipBarRef.value;
-    chipBarObserver = new ResizeObserver(([entry]) => {
-      compactChips.value = entry.contentRect.width < COMPACT_BELOW;
-    });
-    chipBarObserver.observe(target);
-  }
 });
 
 onBeforeUnmount(() => {
@@ -1001,7 +1107,6 @@ onBeforeUnmount(() => {
   document.removeEventListener('click', handleOutsideClick);
   if (searchDebounce) clearTimeout(searchDebounce);
   if (chartRefetchTimer) clearTimeout(chartRefetchTimer);
-  chipBarObserver?.disconnect();
 });
 
 // ── Watchers ──────────────────────────────────────────────────────────────────
@@ -1026,7 +1131,7 @@ watch(
       // persists across wallet switches — same reason lastChartAddress exists).
       viewTouched = false;
     }
-    if (newAddress === lastChartAddress || isApex.value) return;
+    if (newAddress === lastChartAddress) return;
     if (!(Number(account.value?.controlled_amount) > 0) ||
       loggedWallet.value?.chain !== Blockchain.CARDANO ||
       loggedWallet.value?.network !== Network.MAINNET) {
@@ -1161,6 +1266,11 @@ function closeDustRegistration() {
 </script>
 
 <style scoped>
+/* The Midnight notice slot: the grid's own gutter, only when a notice shows. */
+.portfolio-upgrade-banner {
+  margin: var(--g-s-2) var(--g-s-2) 0;
+}
+
 /* ── Filter toolbar (single row: chips + search + menu) ──────────────────────── */
 
 .filter-toolbar {
@@ -1181,6 +1291,12 @@ function closeDustRegistration() {
   border-radius: var(--g-r-control) !important;
 }
 
+/* Neutral tabs used the theme divider before Vuetify's outlined variant
+   switched to the full text color. Keep the selected accent rule below. */
+.filter-chip-bar .v-chip--variant-outlined {
+  border-color: rgba(var(--v-border-color), var(--v-border-opacity));
+}
+
 /* Selected chip: cyan-accented (tint + hairline) so the active tab clearly
    reads as the chain accent. The geroButton gradient doesn't apply to a v-chip
    (it rendered a dull grey), so we tint it here instead. The icon stays
@@ -1199,39 +1315,40 @@ function closeDustRegistration() {
   max-width: 440px;
 }
 
-/* A Vuetify solo field defaults to ~48px via .v-input__control — override both
-   the control and the slot so the field height matches the 34px chips. */
-.header-search ::v-deep .v-input__control,
-.header-search ::v-deep .v-input__slot {
+/* Match the 28px filter chips at every layer of Vuetify's field. */
+.header-search :deep(.v-input__control),
+.header-search :deep(.v-field),
+.header-search :deep(.v-field__input) {
   min-height: 28px !important;
   height: 28px !important;
 }
 
-.header-search ::v-deep .v-input__slot {
+.header-search :deep(.v-field) {
   border-radius: var(--g-r-control) !important;
   padding: 0 12px !important;
 }
 
-.header-search ::v-deep input {
+.header-search :deep(input) {
   font-size: 12px;
+  padding: 0;
 }
 
-.header-search ::v-deep input::placeholder {
+.header-search :deep(input::placeholder) {
   font-size: 12px;
   opacity: 0.5;
 }
 
-.header-search ::v-deep .v-input__prepend-inner {
+.header-search :deep(.v-field__prepend-inner) {
   margin-top: 0 !important;
   align-self: center;
 }
 
-.header-search ::v-deep .v-input__prepend-inner .v-icon {
+.header-search :deep(.v-field__prepend-inner .v-icon) {
   font-size: 18px;
   opacity: 0.55;
 }
 
-.header-search ::v-deep .v-input__icon--clear .v-icon {
+.header-search :deep(.v-field__clearable .v-icon) {
   font-size: 16px;
 }
 
@@ -1275,11 +1392,11 @@ function closeDustRegistration() {
 
 /* ── Holdings table card ──────────────────────────────────────────────────────── */
 
-.holdings-table-card ::v-deep .v-data-table {
+.holdings-table-card :deep(.v-data-table) {
   background: transparent;
 }
 
-.holdings-table-card ::v-deep .v-data-table-header th {
+.holdings-table-card :deep(.v-data-table__th) {
   /* Transparent over the glass-panel material: a solid fill here reads as an
      opaque slab once the card is see-through. Header tier is carried by the
      tracked-caps text-3 type + hairline divider (headers are not sticky). */
@@ -1292,20 +1409,20 @@ function closeDustRegistration() {
   border-bottom: 1px solid var(--g-hairline-1) !important;
 }
 
-.holdings-table-card ::v-deep tbody tr {
+.holdings-table-card :deep(tbody tr) {
   transition: background var(--g-dur-fast) ease;
 }
 
-.holdings-table-card ::v-deep tbody tr:hover {
+.holdings-table-card :deep(tbody tr:hover) {
   background: var(--g-hairline-1) !important;
 }
 
-.holdings-table-card ::v-deep tbody tr td {
+.holdings-table-card :deep(tbody tr td) {
   border-bottom: 1px solid var(--g-hairline-1) !important;
 }
 
 /* Monospace numbers in holdings */
-.holdings-table-card ::v-deep td.text-right {
+.holdings-table-card :deep(td.text-right) {
   font-family: var(--g-font-mono);
   font-variant-numeric: tabular-nums;
   font-feature-settings: 'tnum' 1;
@@ -1426,7 +1543,7 @@ function closeDustRegistration() {
   isolation: isolate !important;
 }
 
-.filter-panel-search .v-input__slot {
+.filter-panel-search .v-field {
   min-height: 34px !important;
   font-size: 13px;
   background: var(--g-hairline-1) !important;
@@ -1434,12 +1551,17 @@ function closeDustRegistration() {
   color: var(--g-text-1) !important;
 }
 
-.filter-panel-search .v-input__slot input {
+.filter-panel-search .v-field__input {
+  min-height: 34px;
+  padding-block: 0;
+}
+
+.filter-panel-search .v-field input {
   color: var(--g-text-1) !important;
   caret-color: var(--g-text-1) !important;
 }
 
-.filter-panel-search .v-input__slot input::placeholder {
+.filter-panel-search .v-field input::placeholder {
   color: var(--g-text-3) !important;
 }
 
@@ -1447,7 +1569,7 @@ function closeDustRegistration() {
   min-height: 36px !important;
 }
 
-.filter-panel .v-subheader {
+.filter-panel .v-list-subheader {
   color: var(--g-text-3) !important;
 }
 </style>

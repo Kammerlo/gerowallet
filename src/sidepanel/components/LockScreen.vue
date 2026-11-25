@@ -24,13 +24,13 @@
           <template v-if="!googleEmail && !mpcSessionActive">
             <v-btn
               block
-              outlined
+              variant="outlined"
               class="mb-1 mpc-google-btn"
               :loading="signingInGoogle"
               @click="signInWithGoogle"
             >
               <v-avatar size="18" class="mr-2">
-                <v-img :src="assets.google" contain />
+                <v-img :src="assets.google"  />
               </v-avatar>
               {{ $t('welcome.googleSignInButton') }}
             </v-btn>
@@ -45,11 +45,11 @@
               class="geroButton"
               block
               rounded
-              depressed
+              variant="flat"
               :loading="loading"
               @click="handleMpcUnlock"
             >
-              <v-icon left small>mdi-fingerprint</v-icon>
+              <v-icon start size="small">mdi-fingerprint</v-icon>
               {{ $t('security.usePassKey') }}
             </v-btn>
           </template>
@@ -60,13 +60,13 @@
               v-model="password"
               :type="showPassword ? 'text' : 'password'"
               :placeholder="$t('miniGero.enterPassword')"
-              outlined
-              dense
-              dark
+              variant="outlined"
+              density="compact"
+              theme="dark"
               hide-details
               class="mb-3"
-              :append-icon="showPassword ? 'mdi-eye-off' : 'mdi-eye'"
-              @click:append="showPassword = !showPassword"
+              :append-inner-icon="showPassword ? 'mdi-eye-off' : 'mdi-eye'"
+              @click:append-inner="showPassword = !showPassword"
               @keydown.enter="handleMpcUnlock"
               :error="!!error"
             />
@@ -77,7 +77,7 @@
               class="geroButton"
               block
               rounded
-              depressed
+              variant="flat"
               :loading="loading"
               :disabled="!password"
               @click="handleMpcUnlock"
@@ -91,7 +91,7 @@
         <template v-else-if="unlockMethod === 'pin'">
           <p class="text-caption grey--text mb-3 text-center">{{ $t('security.enterPinToUnlock') }}</p>
           <NumericOtpInput
-            ref="pinInputRef"
+
             v-model="pinCode"
             :length="pinLength"
             :error="pinError"
@@ -104,11 +104,11 @@
           <p class="text-caption grey--text mb-3 text-center">{{ $t('security.drawPatternToUnlock') }}</p>
           <v-btn
             block
-            outlined
+            variant="outlined"
             class="mb-3 dashboard-btn"
             @click="openDashboard"
           >
-            <v-icon small class="mr-2">mdi-open-in-new</v-icon>
+            <v-icon size="small" class="mr-2">mdi-open-in-new</v-icon>
             {{ $t('miniGero.unlockInDashboard') }}
           </v-btn>
         </template>
@@ -119,13 +119,13 @@
             v-model="password"
             :type="showPassword ? 'text' : 'password'"
             :placeholder="$t('miniGero.enterPassword')"
-            outlined
-            dense
-            dark
+            variant="outlined"
+            density="compact"
+            theme="dark"
             hide-details
             class="mb-3"
-            :append-icon="showPassword ? 'mdi-eye-off' : 'mdi-eye'"
-            @click:append="showPassword = !showPassword"
+            :append-inner-icon="showPassword ? 'mdi-eye-off' : 'mdi-eye'"
+            @click:append-inner="showPassword = !showPassword"
             @keydown.enter="handlePasswordUnlock"
             :error="!!error"
           />
@@ -136,7 +136,7 @@
             class="geroButton"
             block
             rounded
-            depressed
+            variant="flat"
             :loading="loading"
             :disabled="!password"
             @click="handlePasswordUnlock"
@@ -146,7 +146,7 @@
         </template>
 
         <!-- Cancel the switch (pre-switch) or logout (normal lock) -->
-        <v-btn text small class="mt-4 logout-btn" @click="onFooterAction" :loading="loggingOut">
+        <v-btn variant="text" size="small" class="mt-4 logout-btn" @click="onFooterAction" :loading="loggingOut">
           {{ isPreSwitch ? $t('common.cancel') : $t('security.logoutInstead') }}
         </v-btn>
       </template>
@@ -155,9 +155,12 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue';
+import { geroStore } from '@/stores/geroStore';
+import { secretsWallet, walletDisplayName } from '@/shared/utils/walletAccount';
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue';
 import { walletStore } from '@/stores/walletStore';
 import { Messaging } from '@/chrome/messaging';
+import { sendUnlockAfterWake } from '@/chrome/unlockTransport';
 import { MessageTypes } from '@/models/MessageTypes';
 import NumericOtpInput from '@/shared/components/NumericOtpInput.vue';
 import { useChainContext } from '../composables/useChainContext';
@@ -171,8 +174,16 @@ interface BackgroundMessageResponse {
     success?: boolean;
     error?: string;
     tokens?: { idToken: string; accessToken: string };
+    /** Set when the background refuses an attempt during its back-off. */
+    retryAfterMs?: number;
   };
   error?: string;
+}
+
+/** The back-off message, or null when the response is not a back-off refusal. */
+function throttledMessage(response: BackgroundMessageResponse): string | null {
+  const ms = response.data?.retryAfterMs;
+  return ms ? t('unlockGuard.tooManyAttempts', { seconds: Math.ceil(ms / 1000) }) : null;
 }
 
 const { t } = useTranslation();
@@ -189,6 +200,9 @@ const emit = defineEmits<{
 }>();
 
 const lockWallet = computed(() => props.targetWallet ?? walletStore.loggedWallet);
+// An added account is locked and unlocked with its account #0's settings and
+// Google/PassKey identity, which only that record stores.
+const securityWallet = computed(() => (lockWallet.value ? secretsWallet(lockWallet.value, geroStore.wallets) : null));
 const isPreSwitch = computed(() => !!props.targetWallet);
 
 const { themeColors } = useChainContext();
@@ -199,13 +213,15 @@ const showPassword = ref(false);
 const loading = ref(false);
 const loggingOut = ref(false);
 const error = ref('');
+let disposed = false;
+onBeforeUnmount(() => { disposed = true; });
 
 // MPC "Sign in with Google" unlock state — never logged (idToken).
-const isMpcWallet = computed(() => lockWallet.value?.encryptionMethod === 'mpc');
+const isMpcWallet = computed(() => securityWallet.value?.encryptionMethod === 'mpc');
 // Passkey material lives on the wallet record (Task 5); present only when the
 // wallet was secured with a passkey at creation, undefined for password wallets.
 const mpcUsesPasskey = computed(() => (
-  !!lockWallet.value?.webAuthnCredentialId && !!lockWallet.value?.mpcPrfSaltId
+  !!securityWallet.value?.webAuthnCredentialId && !!securityWallet.value?.mpcPrfSaltId
 ));
 const googleIdToken = ref('');
 const googleEmail = ref('');
@@ -217,12 +233,12 @@ const mpcSessionActive = ref(false);
 const pinCode = ref('');
 const pinLength = ref(6);
 const pinError = ref('');
-const pinInputRef = ref<{ resetValidation?: () => void } | null>(null);
+
 
 const unlockMethod = ref<string | null>(null);
 const configLoaded = ref(false);
 
-const walletName = computed(() => lockWallet.value?.name || 'Wallet');
+const walletName = computed(() => (lockWallet.value ? walletDisplayName(lockWallet.value, geroStore.wallets) : '') || 'Wallet');
 
 onMounted(async () => {
   await loadSecurityConfig();
@@ -237,7 +253,7 @@ async function loadSecurityConfig() {
     }
 
     const { getDb } = await import('@/db/wallet-db');
-    const db = await getDb(walletId);
+    const db = await getDb(securityWallet.value?.id ?? walletId);
     const configTable = db.table('config');
 
     const unlockMethodConfig = await configTable.where({ key: 'unlockMethod' }).first();
@@ -273,13 +289,15 @@ async function handlePinFinish(pin: string) {
   pinError.value = '';
 
   try {
-    const response = await Messaging.sendToBackgroundFromOptions({
+    const walletId = walletStore.loggedWallet?.id;
+    const response = await sendUnlockAfterWake({
       method: MessageTypes.UNLOCK,
-      data: { unlockCredential: pin, unlockMethod: 'pin' },
-    });
+      data: { walletId, unlockCredential: pin, unlockMethod: 'pin' },
+    }, () => !disposed && walletStore.loggedWallet?.id === walletId) as BackgroundMessageResponse;
 
-    if (!response.data.success) {
-      pinError.value = response.data.error || 'Incorrect PIN';
+    if (!response.data?.success) {
+      pinError.value = throttledMessage(response)
+        ?? (response.error ? t('security.unlockFailed') : response.data?.error || t('security.incorrectPin'));
       pinCode.value = '';
     }
   } catch (e: unknown) {
@@ -296,17 +314,20 @@ async function handlePasswordUnlock() {
   error.value = '';
 
   try {
-    const response = await Messaging.sendToBackgroundFromOptions({
+    const walletId = walletStore.loggedWallet?.id;
+    const response = await sendUnlockAfterWake({
       method: MessageTypes.UNLOCK,
       data: {
+        walletId,
         unlockCredential: password.value,
         unlockMethod: unlockMethod.value || 'password',
         password: password.value,
       },
-    });
+    }, () => !disposed && walletStore.loggedWallet?.id === walletId) as BackgroundMessageResponse;
 
-    if (!response.data.success) {
-      error.value = response.data.error || 'Invalid password';
+    if (!response.data?.success) {
+      error.value = throttledMessage(response)
+        ?? (response.error ? t('security.unlockFailed') : response.data?.error || t('errors.wrongPassword'));
     }
   } catch (e: unknown) {
     error.value = getErrorMessage(e, 'Unlock failed');

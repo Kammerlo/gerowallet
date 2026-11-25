@@ -88,7 +88,7 @@ describe('signData with a reward address', () => {
     const rewardAddressHex = Cardano.Address.fromBech32(bg.stakeAddress).toBytes();
     const payloadHex = Buffer.from('cnote/viewing-key-registration/v1').toString('hex') + '11'.repeat(32) + '00000000';
 
-    const { signature, key } = await bg.signData(rewardAddressHex, payloadHex, PW, 0, keys);
+    const { signature, key } = await bg.signData(rewardAddressHex, payloadHex, PW, keys);
 
     const coseKey = COSEKey.from_bytes(Buffer.from(key, 'hex'));
     const x = coseKey.header(CoseLabel.x)!.as_bytes()!;
@@ -107,7 +107,7 @@ describe('signData with a reward address', () => {
       hash: 'ab'.repeat(28) as Cardano.Credential['hash'],
       type: Cardano.CredentialType.KeyHash,
     }).toAddress().toBytes();
-    await expect(bg.signData(foreign, '00', PW, 0, keys)).rejects.toThrow();
+    await expect(bg.signData(foreign, '00', PW, keys)).rejects.toThrow();
   });
 });
 
@@ -134,7 +134,7 @@ describe('signTx with the stake key in required_signers (non-programmable tx)', 
   ]] as Cardano.Utxo[];
 
   async function witnesses(tx: Cardano.Tx): Promise<Map<string, string>> {
-    const { witnesses } = await bg.signTx(tx, PW, 0, utxos(), keys);
+    const { witnesses } = await bg.signTx(tx, PW, utxos(), keys);
     const core = Serialization.TransactionWitnessSet.fromCbor(witnesses as never).toCore();
     return new Map([...(core.signatures ?? new Map())].map(([k, v]) => [String(k), String(v)]));
   }
@@ -205,10 +205,10 @@ describe('signTx of a chained transaction (tx2 spends tx1\'s unconfirmed change)
     const synced: Cardano.Utxo[] = []; // the wallet's synced view does not have tx1's change yet
 
     // Without the cache the signer finds nothing of its own to witness.
-    expect([...signatureMap((await bg.signTx(tx2, PW, 0, synced, keys)).witnesses).keys()]).toEqual([]);
+    expect([...signatureMap((await bg.signTx(tx2, PW, synced, keys)).witnesses).keys()]).toEqual([]);
 
     const cached = await lookupOwnSignedOutputs(scope, tx2.body.inputs, { store });
-    const { witnesses: w } = await bg.signTx(tx2, PW, 0, withOwnSignedOutputs(synced, tx2, cached, scope.ownPaymentKeyHashes, keys), keys);
+    const { witnesses: w } = await bg.signTx(tx2, PW, withOwnSignedOutputs(synced, tx2, cached, scope.ownPaymentKeyHashes, keys), keys);
     const sigs = signatureMap(w);
     expect([...sigs.keys()]).toEqual([paymentPubHex]);
     expect(await ed25519.verifyAsync(Buffer.from(sigs.get(paymentPubHex)!, 'hex'), Buffer.from(String(tx2.id), 'hex'), Buffer.from(paymentPubHex, 'hex'))).toBe(true);
@@ -226,7 +226,7 @@ describe('signTx of a chained transaction (tx2 spends tx1\'s unconfirmed change)
     const cached = await lookupOwnSignedOutputs(scope, tx2.body.inputs, { store });
     expect(cached.size).toBe(1);
     // The analyzer would sign external/0 for any listed input it cannot place; the merge never lists it.
-    const { witnesses: w } = await bg.signTx(tx2, PW, 0, withOwnSignedOutputs([], tx2, cached, scope.ownPaymentKeyHashes, keys), keys);
+    const { witnesses: w } = await bg.signTx(tx2, PW, withOwnSignedOutputs([], tx2, cached, scope.ownPaymentKeyHashes, keys), keys);
     expect([...signatureMap(w).keys()]).toEqual([]);
   });
 });

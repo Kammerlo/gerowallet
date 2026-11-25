@@ -1,24 +1,26 @@
-import { ref } from 'vue';
-import { Cardano, Serialization } from '@cardano-sdk/core';
-import { UR } from '@keystonehq/keystone-sdk';
+import { Serialization, type Cardano } from '@cardano-sdk/core';
 import { Messaging } from '@/chrome/messaging';
+import { passwordCheckFailure } from '@/shared/utils/passwordCheck';
 import { MessageTypes } from '@/models/MessageTypes';
-import { WalletType } from '@/models/types';
 import type { Wallet, Key } from '@/models/types';
 import { walletStore } from '@/stores/walletStore';
-import { featureFlagsStore } from '@/stores/featureFlagsStore';
-import ledgerUtils from '@/shared/utils/ledger';
-import { dispatchTrezor } from '@/shared/utils/trezorDispatch';
-import { createKeystoneSignRequest, parseSignature } from '@/shared/utils/keystone';
-import networks from '@/utils/networks';
+import { networkStore } from '@/stores/networkStore';
+import i18n from '@/plugins/i18n';
+import { debugLog } from '@/utils/debug';
+import { TxIntentMismatchError, canonicalAddress, scriptSpentInputRefs, verifySpendBound, type SpendBound, type TxIntentViolation } from '@/shared/utils/txIntentGuard';
+import { verifyOrderRecipients, type OrderBuilder } from '@/shared/utils/orderRecipients';
+import { derivedOwnAddresses } from '@/shared/utils/ownAddresses';
+import { backendSource, historySource, outputRef, proveOutputs, sameOutput } from '@/shared/utils/provenInputs';
+import { signsOnDevice, useHardwareTxSigner } from '@/shared/composables/useHardwareTxSigner';
 import { utxoToCip30Hex } from './utxoToCip30Hex';
 import { cosignLentCollateral, lendPoolCollateral } from './swapCollateral';
+import { DEFAULT_ORDER_SPEND_BOUND, aggregatorFeeCap } from './orderSpendBound';
 
 /**
  * Native `Signer` for the embedded `<gero-swap>` widget — dispatches signing across
  * all 5 wallet types, mirroring the exact branches in the (now-retired) SwapSheet.vue:
- * password (SwapSheet.vue:1043-1102), PRF/PassKey (:1117-1160), Ledger (:1176-1219),
- * Trezor (:1230-1270), Keystone (:1284-1335).
+ * password (SwapSheet.vue:1043-1102) and PRF/PassKey (:1117-1160) here, and Ledger,
+ * Trezor and Keystone through useHardwareTxSigner.
  *
  * OPAQUE CBOR INVARIANT: `unsignedTxCbor` is exactly what the widget will submit
  * (cbor + witness-set hex, aggregator co-signs). HW branches that need a Cardano.Tx
@@ -38,6 +40,37 @@ export interface NativeSwapSignerOptions {
    * connected that way. GeroSwapEmbed.vue asks before each Ledger signature.
    */
   getIsBT?: () => boolean;
+  /**
+   * How much the transaction being signed may take from the wallet (see
+   * orderSpendBound.ts). The swap host answers from what the user asked to
+   * swap, read when the signature is requested. Without one, only a signature
+   * that takes almost nothing passes.
+   */
+  getSpendBound?: () => SpendBound | null | Promise<SpendBound | null>;
+  /**
+   * Who builds what this signer signs: the swap aggregator (the `<gero-swap>`
+   * widget) or RealFi through Nexus. Decides which order scripts, and whether an
+   * aggregator fee output, a transaction may pay (orderRecipients.ts); everything
+   * else must pay the wallet.
+   */
+  orderBuilder: OrderBuilder;
+}
+
+/** The protocol's transaction size limit, in bytes, until the epoch parameters are loaded. */
+const DEFAULT_MAX_TX_SIZE = 16_384;
+/** Room the size check leaves for the witnesses still to come: the wallet's and a co-signer's, about 100 bytes each. */
+const WITNESS_ROOM_BYTES = 300;
+
+/**
+ * The aggregator selects inputs largest first with no cap, so a swap from a wallet spread over
+ * small UTxOs can come back larger than any node accepts. Refuse it before it is signed: the
+ * swap screen offers to merge the small UTxOs first (see swapMergeNeed.ts).
+ */
+function assertFitsOneTransaction(unsignedTxCbor: string): void {
+  const limit = networkStore.epochParams?.maxTxSize || DEFAULT_MAX_TX_SIZE;
+  if (unsignedTxCbor.length / 2 + WITNESS_ROOM_BYTES > limit) {
+    throw new TxIntentMismatchError(String(i18n.t('swap.txTooLarge')), ['txTooLarge']);
+  }
 }
 
 function isPrfWallet(w: Wallet | null | undefined): boolean {
@@ -52,7 +85,6 @@ function cardanoUtxos(): Cardano.Utxo[] {
 interface SignTxData {
   txCbor: string;
   partialSign: true;
-  accountIndex: number;
   utxos: Cardano.Utxo[];
   addresses: unknown;
   mergeWitnesses: false;
@@ -61,13 +93,8 @@ interface SignTxData {
 }
 
 export function useNativeSwapSigner(opts: NativeSwapSignerOptions) {
-  // Keystone QR state — the host wrapper renders KeystoneSignDialog off these refs,
-  // exactly like SwapSheet.vue does with its own keystoneType/keystoneCbor/showKeystoneDialog.
-  const keystoneType = ref('');
-  const keystoneCbor = ref('');
-  const keystoneShow = ref(false);
-  let keystoneResolve: ((witnessHex: string) => void) | null = null;
-  let keystoneReject: ((e: Error) => void) | null = null;
+  // Ledger, Trezor and Keystone. The host renders KeystoneSignDialog off `keystone`'s refs.
+  const hardware = useHardwareTxSigner({ getIsBT: opts.getIsBT });
 
   async function getAddresses() {
     const keys = walletStore.keys;
@@ -109,7 +136,6 @@ export function useNativeSwapSigner(opts: NativeSwapSignerOptions) {
     const data: SignTxData = {
       txCbor: cbor,
       partialSign: true,
-      accountIndex: 0,
       utxos: cardanoUtxos(),
       addresses: walletStore.keys,
       mergeWitnesses: false,
@@ -124,7 +150,7 @@ export function useNativeSwapSigner(opts: NativeSwapSignerOptions) {
         method: MessageTypes.VERIFY_SPENDING_PASSWORD,
         data: { password },
       })) as { data?: { success?: boolean } };
-      if (!verify?.data?.success) throw new Error('Invalid spending password');
+      if (!verify?.data?.success) throw new Error(passwordCheckFailure(verify, 'Invalid spending password'));
       data.password = password;
     }
 
@@ -137,109 +163,82 @@ export function useNativeSwapSigner(opts: NativeSwapSignerOptions) {
     return res.data.witnesses;
   }
 
-  // ── Ledger (client-side) — SwapSheet.vue:1176-1219 ──
-  async function signLedger(cbor: string): Promise<string> {
-    const w = walletStore.loggedWallet;
-    // Derive the Tx CORE from the SAME opaque cbor the widget will submit — signing input
-    // only, never a re-encoded body (mirrors SwapSheet's txSerialized.toCore() exactly).
-    const txSerialized = Serialization.Transaction.fromCbor(cbor as never);
-    const txCore = txSerialized.toCore();
-
-    const signatures: Cardano.Signatures = await ledgerUtils.txToLedger(
-      txCore,
-      walletStore.keys,
-      cardanoUtxos(),
-      !(opts.getIsBT?.() ?? false),
-      networks.resolveNetwork(w?.chain, w?.network),
-      cbor,
-    );
-    const transactionWitnessSet = Serialization.TransactionWitnessSet.fromCore({ signatures });
-    return transactionWitnessSet.toCbor() as unknown as string;
-  }
-
-  // ── Trezor (client-side, via background message) — SwapSheet.vue:1230-1270 ──
-  async function signTrezor(cbor: string): Promise<string> {
-    const data = { method: 'signTx', txCbor: cbor };
-    const response = (featureFlagsStore.state.flags.isTrezorWebUsbEnabled
-      ? await dispatchTrezor(data)
-      : await Messaging.sendToBackgroundFromOptions({
-        method: MessageTypes.TREZOR,
-        data,
-      })) as { data?: { success?: boolean; error?: string; signatures?: Array<[string, string]> } };
-
-    if (!response?.data?.success) throw new Error(response?.data?.error || 'Trezor signing failed');
-
-    const signatures: Cardano.Signatures = new Map(response.data.signatures || []);
-    const transactionWitnessSet = Serialization.TransactionWitnessSet.fromCore({ signatures });
-    return transactionWitnessSet.toCbor() as unknown as string;
-  }
-
-  // ── Keystone (QR round-trip) — SwapSheet.vue:1284-1335 ──
-  async function signKeystone(cbor: string): Promise<string> {
-    // Same opaque cbor, parsed (not re-encoded) for the QR sign request.
-    const txSerialized = Serialization.Transaction.fromCbor(cbor as never);
-    const signRequestResponse = createKeystoneSignRequest(
-      txSerialized,
-      walletStore.loggedWallet,
-      cardanoUtxos(),
-      walletStore.keys,
-    );
-    keystoneType.value = signRequestResponse.ur.type;
-    keystoneCbor.value = signRequestResponse.ur.cbor.toString('hex');
-    keystoneShow.value = true;
-
-    return new Promise<string>((resolve, reject) => {
-      keystoneResolve = resolve;
-      keystoneReject = reject;
-    });
-  }
-
-  function onKeystoneScan(ur: UR) {
+  /**
+   * Refuse a transaction that takes more from the wallet than `bound` allows, or
+   * that pays anyone but the wallet, a recognised order for the wallet, or the
+   * aggregator's capped fee (verifyOrderRecipients). The aggregator and Nexus build
+   * these orders; the wallet decides what it signs.
+   *
+   * Nothing here takes gero-sync's word, since it is the same backend trust domain
+   * as the builder. Own addresses are the ones the wallet derives itself, and the
+   * value of every input the budget counts, and of every collateral, is proven from
+   * the CBOR of the transaction that created it (provenInputs.ts). An input that
+   * cannot be proven, or that the UTxO list describes differently, refuses the order.
+   */
+  async function assertWithinBound(unsignedTxCbor: string, bound: SpendBound): Promise<void> {
+    let violations: TxIntentViolation[] | null;
     try {
-      const signature = parseSignature(ur);
-      if (!signature?.witnessSet || typeof signature.witnessSet !== 'string') {
-        throw new Error('Invalid Keystone signature');
+      const tx = Serialization.Transaction.fromCbor(unsignedTxCbor as never).toCore();
+      const ownAddresses = derivedOwnAddresses(walletStore.keys, walletStore.loggedWallet?.baseAddress);
+      // Who receives the outputs does not depend on the inputs, so it is checked whatever the proof says.
+      const recipients = verifyOrderRecipients(tx, {
+        builder: opts.orderBuilder,
+        network: walletStore.loggedWallet?.network,
+        ownAddresses,
+        maxFeeLovelace: opts.orderBuilder === 'swapAggregator' ? aggregatorFeeCap(bound) : undefined,
+      });
+      const scriptSpent = scriptSpentInputRefs(tx);
+      const refs = [
+        ...(tx.body.inputs ?? []).map(outputRef).filter((ref) => !scriptSpent.has(ref)),
+        ...(tx.body.collaterals ?? []).map(outputRef),
+      ];
+      const { proven, unproven } = await proveOutputs(refs, [
+        historySource(walletStore.transactions as unknown[]),
+        backendSource(walletStore.loggedWallet?.network),
+      ]);
+      const collateral = walletStore.collateral as Cardano.Utxo | null | undefined;
+      const claimed = [...cardanoUtxos(), ...(collateral ? [collateral] : [])];
+      const misreported = claimed.some(([txIn, txOut]) => {
+        const actual = proven.get(outputRef(txIn));
+        return !!actual && !sameOutput(txOut, actual);
+      });
+      let spend: TxIntentViolation[];
+      if (unproven.length > 0 || misreported) {
+        debugLog('Native signer: could not prove the inputs of the order', { unproven: unproven.length, misreported });
+        spend = [unproven.length > 0 ? 'unprovenInput' : 'misreportedInput'];
+      } else {
+        const own = new Set(ownAddresses.map(canonicalAddress));
+        const ownUtxos: Cardano.Utxo[] = [];
+        for (const [ref, txOut] of proven) {
+          if (!own.has(canonicalAddress(String(txOut.address)))) continue;
+          const [txId, index] = ref.split('#');
+          ownUtxos.push([{ txId: txId as Cardano.TransactionId, index: Number(index), address: txOut.address }, txOut]);
+        }
+        spend = verifySpendBound(tx, { ownAddresses, ownUtxos }, bound);
       }
-      keystoneShow.value = false;
-      keystoneResolve?.(signature.witnessSet);
+      violations = [...new Set([...spend, ...recipients])];
     } catch (e) {
-      keystoneShow.value = false;
-      keystoneReject?.(e as Error);
-    } finally {
-      keystoneResolve = null;
-      keystoneReject = null;
+      debugLog('Native signer: could not verify the order', e);
+      violations = null;
+    }
+    if (!violations || violations.length > 0) {
+      if (violations) debugLog('Native signer: refused an order', violations);
+      throw new TxIntentMismatchError(String(i18n.t('txGuard.orderMismatch')), violations ?? []);
     }
   }
 
-  function cancelKeystone() {
-    keystoneShow.value = false;
-    keystoneReject?.(new Error('Keystone signing cancelled'));
-    keystoneResolve = null;
-    keystoneReject = null;
-  }
-
-  function failKeystone(msg: string) {
-    keystoneShow.value = false;
-    keystoneReject?.(new Error(msg || 'Keystone signing failed'));
-    keystoneResolve = null;
-    keystoneReject = null;
-  }
-
-  async function signTx(unsignedTxCbor: string): Promise<string> {
-    const type = walletStore.loggedWallet?.type;
+  async function signTx(unsignedTxCbor: string, bound?: SpendBound): Promise<string> {
+    assertFitsOneTransaction(unsignedTxCbor);
+    await assertWithinBound(unsignedTxCbor, bound ?? (await opts.getSpendBound?.()) ?? DEFAULT_ORDER_SPEND_BOUND);
     // Hardware wallets sign in the page, so a collateral input borrowed from the Nexus pool
     // gets its co-signature here; password and PRF wallets get it in the worker's SIGN_TX.
-    const network = walletStore.loggedWallet?.network;
-    if (type === WalletType.Ledger) return cosignLentCollateral(unsignedTxCbor, await signLedger(unsignedTxCbor), network);
-    if (type === WalletType.Trezor) return cosignLentCollateral(unsignedTxCbor, await signTrezor(unsignedTxCbor), network);
-    if (type === WalletType.Keystone) return cosignLentCollateral(unsignedTxCbor, await signKeystone(unsignedTxCbor), network);
+    if (signsOnDevice(walletStore.loggedWallet?.type)) {
+      return cosignLentCollateral(unsignedTxCbor, await hardware.sign(unsignedTxCbor), walletStore.loggedWallet?.network);
+    }
     return signPasswordOrPrf(unsignedTxCbor); // Normal (password) + PRF flag on Normal
   }
 
   const signer = { getAddresses, getUtxos, getCollateral, signTx, meta: { name: 'Gero' } };
 
-  return {
-    signer,
-    keystone: { keystoneType, keystoneCbor, keystoneShow, onKeystoneScan, cancelKeystone, failKeystone },
-  };
+  return { signer, keystone: hardware.keystone };
 }

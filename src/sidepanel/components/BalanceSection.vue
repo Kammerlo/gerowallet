@@ -3,11 +3,12 @@
     <div class="balance-label t-label grey--text">
       {{ $t('miniGero.portfolioValue') }}
     </div>
-    <div class="balance-row">
+    <!-- While Midnight data is rebuilt the balance is the last one the wallet knew: greyed (.g-stale). -->
+    <div class="balance-row" :class="{ 'g-stale': midnightStale }">
       <transition name="balance-fade" mode="out-in">
         <span v-if="hideBalances" key="masked" class="balance-amount text-h5 white--text font-weight-bold" style="opacity: 0.5">$•••</span>
         <v-skeleton-loader v-else-if="isMidnight && midnightLoading" key="loading" type="heading" width="140" />
-        <span v-else key="visible" class="balance-amount text-h5 white--text font-weight-bold">{{ formattedBalance }}</span>
+        <span v-else key="visible" class="balance-amount balance-amount--value text-h5 font-weight-bold">{{ formattedBalance }}</span>
       </transition>
     </div>
     <div class="balance-sub text-caption" :class="changeColor">
@@ -16,7 +17,7 @@
           {{ hideBalances ? '••••••' : formattedDustBalance }} {{ dustTicker }}
         </span>
         <span v-if="nightChange24h !== null" class="ml-2">
-          <v-icon x-small :color="nightChange24h >= 0 ? 'success' : 'error'">
+          <v-icon size="x-small" :color="nightChange24h >= 0 ? 'success' : 'error'">
             {{ nightChange24h >= 0 ? 'mdi-arrow-up' : 'mdi-arrow-down' }}
           </v-icon>
           {{ Math.abs(nightChange24h).toFixed(2) }}%
@@ -27,12 +28,16 @@
           {{ hideBalances ? '••••••' : formattedAdaBalance }} {{ currencyTicker }}
         </span>
         <span v-if="priceChange !== null" class="ml-2">
-          <v-icon x-small :color="priceChange >= 0 ? 'success' : 'error'">
+          <v-icon size="x-small" :color="priceChange >= 0 ? 'success' : 'error'">
             {{ priceChange >= 0 ? 'mdi-arrow-up' : 'mdi-arrow-down' }}
           </v-icon>
           {{ Math.abs(priceChange).toFixed(2) }}%
         </span>
       </template>
+    </div>
+    <!-- While Midnight data is rebuilt: the block the last-known balance is from. -->
+    <div v-if="midnightStale && snapshotHeight > 0" class="balance-refresh-caption t-caption g-num" data-test="midnight-refresh-caption">
+      {{ $t('midnight.dataPaused.caption', { block: snapshotHeightLabel, age: snapshotAge }) }}
     </div>
     <div v-if="isMidnight && showNightBreakdown" class="balance-breakdown t-caption g-num">
       {{ hideBalances ? '••••••' : nightBreakdownText }}
@@ -46,11 +51,11 @@
     <v-btn
       v-if="showBuySell"
       rounded
-      small
+      size="small"
       class="buy-sell-btn mt-3 geroButton"
       @click="$emit('buy-sell')"
     >
-      <v-icon small left>mdi-swap-horizontal</v-icon>
+      <v-icon size="small" start>mdi-swap-horizontal</v-icon>
       {{ $t('miniGero.buySell', { ticker: currencyTicker }) }}
     </v-btn>
   </div>
@@ -63,6 +68,8 @@ import { priceStore } from '@/stores/priceStore';
 import { useMarketData } from '@/modules/market/composables/useMarketData';
 import { useHoldingsValuation } from '@/shared/composables/useHoldingsValuation';
 import { useMidnightLoading } from '@/shared/composables/useMidnightLoading';
+import { useMidnightRefresh } from '@/shared/composables/useMidnightRefresh';
+import { useMidnightDataFreshness } from '@/shared/composables/useMidnightDataFreshness';
 import { useNightFiat } from '@/shared/composables/useNightFiat';
 import { privateSyncPercent } from '@/chains/midnight/midnightPrivateSyncProgress';
 import { useTranslation } from '@/shared/composables/useTranslation';
@@ -96,6 +103,12 @@ const priceChange = computed<number | null>(() => {
 const isMidnight = computed(() => walletStore.loggedWallet?.chain === Blockchain.MIDNIGHT);
 const isMidnightMainnet = computed(() => isMidnight.value && walletStore.loggedWallet?.network === Network.MAINNET);
 const midnightLoading = useMidnightLoading();
+// Midnight data is being rebuilt: the balance is the last one the wallet knew, greyed, with its block.
+const { refreshing: midnightRefreshing, snapshotTip } = useMidnightRefresh();
+const midnightStale = computed(() => isMidnight.value && midnightRefreshing.value);
+const {
+  height: snapshotHeight, heightLabel: snapshotHeightLabel, ageLabel: snapshotAge,
+} = useMidnightDataFreshness(() => snapshotTip.value);
 const nightFiat = useNightFiat();
 // Only mainnet NIGHT has a market; kick a cached fetch when relevant.
 watch(isMidnightMainnet, (on) => { if (on) void nightFiat.refresh(); }, { immediate: true });
@@ -173,6 +186,16 @@ const changeColor = computed(() => {
 </script>
 
 <style scoped>
+/* A token, so .g-stale greys it while Midnight data is rebuilt. */
+.balance-amount--value {
+  color: var(--g-text-1);
+}
+
+.balance-refresh-caption {
+  margin-top: var(--g-s-1);
+  color: var(--g-text-3);
+}
+
 .balance-section {
   display: flex;
   flex-direction: column;
@@ -245,7 +268,7 @@ const changeColor = computed(() => {
   transition: opacity 0.22s ease, filter 0.22s ease;
 }
 
-.balance-fade-enter,
+.balance-fade-enter-from,
 .balance-fade-leave-to {
   opacity: 0;
   filter: blur(4px);

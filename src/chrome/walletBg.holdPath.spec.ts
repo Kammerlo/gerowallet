@@ -402,16 +402,16 @@ describe('WalletBg.signHoldPath', () => {
     const decrypt = vi.spyOn(bg as any, 'decryptRootPrivateKey');
     const keys = bg.resolvePathsForMissingAddresses([ownAddress]) as Keys;
     const utxos = [[{ ...walletIn, address: ownAddress }, out(ownAddress, 9_000_000n)]] as Cardano.Utxo[];
-    await expect(bg.signTx(tx, PW, 0, utxos, keys)).rejects.toThrow(CIP113_SIGN_REFUSAL_MESSAGE);
-    await expect(bg.signTx(tx, PW, 0, utxos, keys, undefined, undefined, { consumeCip113Approval: () => true })).rejects.toThrow(CIP113_SIGN_REFUSAL_MESSAGE);
-    await expect(bg.signTx(cborOf(tx), PW, 0, utxos, keys)).rejects.toThrow(CIP113_SIGN_REFUSAL_MESSAGE);
+    await expect(bg.signTx(tx, PW, utxos, keys)).rejects.toThrow(CIP113_SIGN_REFUSAL_MESSAGE);
+    await expect(bg.signTx(tx, PW, utxos, keys, undefined, undefined, { consumeCip113Approval: () => true })).rejects.toThrow(CIP113_SIGN_REFUSAL_MESSAGE);
+    await expect(bg.signTx(cborOf(tx), PW, utxos, keys)).rejects.toThrow(CIP113_SIGN_REFUSAL_MESSAGE);
     expect(decrypt).not.toHaveBeenCalled();
 
     // The hold path itself is unaffected.
     await expect(bg.signHoldPath(PW, tx, async () => true)).resolves.toHaveProperty('witnesses');
     // An unrelated transaction signs as before.
     const plain = finalize({ inputs: [walletIn], outputs: [out(ownAddress, 8_800_000n)] });
-    await expect(bg.signTx(plain, PW, 0, utxos, keys)).resolves.toHaveProperty('witnesses');
+    await expect(bg.signTx(plain, PW, utxos, keys)).resolves.toHaveProperty('witnesses');
     // Once the approval is spent and no hold is live, the guard has nothing to say.
     expect(auth.consumeForHold(String(tx.id), bg.id, ORIGIN, approvalId)).not.toBeNull();
     expect(auth.hasLiveEvidenceApproval(String(tx.id))).toBe(false);
@@ -422,7 +422,7 @@ describe('WalletBg.signHoldPath', () => {
     const plain = finalize({ inputs: [walletIn], outputs: [out(ownAddress, 8_800_000n)] });
     const keys = bg.resolvePathsForMissingAddresses([ownAddress]) as Keys;
     const utxos = [[{ ...walletIn, address: ownAddress }, out(ownAddress, 9_000_000n)]] as Cardano.Utxo[];
-    await expect(bg.signTx(plain, PW, 0, utxos, keys)).resolves.toHaveProperty('witnesses');
+    await expect(bg.signTx(plain, PW, utxos, keys)).resolves.toHaveProperty('witnesses');
   });
 
   it('noSecretsAnywhere (real WalletBg): password, root key and viewing scalars reach no log, Sentry or storage', async () => {

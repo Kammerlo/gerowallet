@@ -16,31 +16,26 @@
  */
 import { computed, toRefs } from 'vue';
 import { tokenRowKey } from '@/shared/utils/tokenRowKey';
-import { walletStore } from '@/stores/walletStore';
+import { walletStore, totalProgrammableLockedLovelace, totalListedLockedLovelace } from '@/stores/walletStore';
 import { priceStore } from '@/stores/priceStore';
-import { coinGeckoStore } from '@/stores/coinGeckoStore';
 import { tokenMetadataStore } from '@/stores/tokenMetadataStore';
-import { Blockchain } from '@/models/types';
 import { getBalance } from '@/chrome/serialization';
 import type { Cardano } from '@cardano-sdk/core';
 import { useMarketData, type MarketToken } from '@/modules/market/composables/useMarketData';
 import { useCurrencyConverter } from '@/shared/composables/useCurrencyConverter';
 import { useNativeCurrency } from '@/modules/market/composables/useNativeCurrency';
 import { isRealFiAsset } from '@/modules/realfi/assets';
+import { useTranslation } from '@/shared/composables/useTranslation';
 import { canDeriveConfidentialViewingKey } from '@/services/cip9001/encryptionKeysRequest';
 import { revealedFor } from '@/modules/cip9002/composables/useConfidentialReveal';
 import { formatUnits } from '@/shared/utils/formatUnits';
 
 export function useHoldingsValuation() {
-  const { loggedWallet, utxos, collateral, tokens: walletTokens, programmableTokens, programmableLockedLovelace } = toRefs(walletStore);
+  const { loggedWallet, utxos, collateral, tokens: walletTokens, programmableTokens } = toRefs(walletStore);
   const { allTokens } = useMarketData();
   const { usdToEurRate } = useCurrencyConverter();
   const { currencyName: nativeCurrencyName, currencyTicker: nativeCurrencyTicker } = useNativeCurrency();
-
-  const isApex = computed(() =>
-    loggedWallet.value?.chain === Blockchain.APEX_PRIME
-    || loggedWallet.value?.chain === Blockchain.APEX_VECTOR,
-  );
+  const { t } = useTranslation();
 
   /** ADA (or native) balance from the UTxO set, in whole coins. */
   const adaBalance = computed(() => {
@@ -54,9 +49,6 @@ export function useHoldingsValuation() {
    * (market-API lovelace price first — same source as holdings rows).
    */
   const nativePriceUsd = computed(() => {
-    if (isApex.value) {
-      return coinGeckoStore.cache['apex-4']?.usd ?? 0;
-    }
     const marketAdaPrice = allTokens.value.find(t => t.unit === 'lovelace')?.price;
     return marketAdaPrice || 0;
   });
@@ -73,16 +65,14 @@ export function useHoldingsValuation() {
    */
   const holdings = computed<MarketToken[]>(() => {
     const tokens = walletTokens.value || {};
-    const adaPriceUsd = isApex.value
-      ? (coinGeckoStore.cache['apex-4']?.usd ?? 0)
-      : (priceStore.adaUsd?.lastPrice || 0);
+    const adaPriceUsd = priceStore.adaUsd?.lastPrice || 0;
     const dhTokens = tokenMetadataStore.tokens || {};
     const rows: MarketToken[] = [];
 
     // Programmable tokens live in their own store map so nothing that selects
     // transaction inputs can reach them; merged here because this composable is the
     // one place both the dashboard and mini-Gero read holdings from.
-    type HoldingEntry = [string, { quantity?: number | string; amount?: string; name?: string; policy_id?: string; metadata?: { name?: string; ticker?: string; decimals?: number } }, boolean];
+    type HoldingEntry = [string, { quantity?: number | string; amount?: string; name?: string; policy_id?: string; metadata?: { name?: string; ticker?: string; decimals?: number } }, boolean, boolean?];
     const entries: HoldingEntry[] = [
       ...Object.entries(tokens).map(([unit, token]) => [unit, token, false] as HoldingEntry),
       ...Object.entries(programmableTokens.value || {}).map(([unit, token]) => [unit, token, true] as HoldingEntry),
@@ -91,8 +81,9 @@ export function useHoldingsValuation() {
     // ADA riding along in the programmable UTxOs. It is the user's, but Gero cannot
     // spend it, so it gets its own locked row instead of joining adaBalance, keyed apart
     // from the spendable row via tokenRowKey() ('lovelace#locked'). Unlike locked CIP-113
-    // tokens, this row keeps its real price and counts toward totals — see below.
-    const lockedLovelace = Number(programmableLockedLovelace.value || '0');
+    // tokens, this row keeps its real price and counts toward totals — see below. Both
+    // owner conventions (stake key and payment key) land in this one row.
+    const lockedLovelace = Number(totalProgrammableLockedLovelace());
     if (lockedLovelace > 0) {
       entries.push(['lovelace', {
         quantity: lockedLovelace,
@@ -101,7 +92,19 @@ export function useHoldingsValuation() {
       }, true] as HoldingEntry);
     }
 
-    entries.forEach(([unit, token, isProgrammable]: HoldingEntry) => {
+    // ADA held by the wallet's own Gero listings (their deposits): the user's as well, and just
+    // as unspendable until the listing is bought or cancelled. Its own row ('lovelace#listed'),
+    // kept apart from the spendable row and from the CIP-113 one, at the native price.
+    const listedLovelace = Number(totalListedLockedLovelace());
+    if (listedLovelace > 0) {
+      entries.push(['lovelace', {
+        quantity: listedLovelace,
+        name: nativeCurrencyName.value,
+        metadata: { name: nativeCurrencyName.value, ticker: nativeCurrencyTicker.value, decimals: 6 },
+      }, false, true] as HoldingEntry);
+    }
+
+    entries.forEach(([unit, token, isProgrammable, isListed = false]: HoldingEntry) => {
       if (!token.quantity || Number(token.quantity) <= 0) return;
 
       // Find in market data for enrichment
@@ -131,6 +134,7 @@ export function useHoldingsValuation() {
       let priceAda = marketToken?.priceAda || 0;
 
       const isNativeToken = unit === 'lovelace' || token.policy_id === '';
+      const cip113Registered = isProgrammable && !isNativeToken && (token as { cip113Registered?: boolean }).cip113Registered === true;
       if (isNativeToken) {
         priceUsd = adaPriceUsd;
         priceAda = 1;
@@ -157,7 +161,11 @@ export function useHoldingsValuation() {
 
       rows.push({
         unit,
-        name: marketToken?.name || token.name || token.metadata?.name || (isNativeToken ? nativeCurrencyName.value : unit),
+        // The ADA in the wallet's own listings is a second ADA row beside the spendable one: it says
+        // what it is, wherever a holdings row renders its name.
+        name: isListed
+          ? t('nftMarket.holdings.listedAda')
+          : marketToken?.name || token.name || token.metadata?.name || (isNativeToken ? nativeCurrencyName.value : unit),
         // The table renders `ticker` as the row label, so an empty one leaves a
         // nameless row. Tokens with no registry entry and no market data have none,
         // so fall back to the asset name resolveAsset() already decoded.
@@ -170,14 +178,22 @@ export function useHoldingsValuation() {
         // RealFi's USDrf/sUSDrf are canonical but new, so neither the market API nor
         // DexHunter vouches for them yet — without this, verified-only (the mainnet
         // default) hides a user's staked balance from their own portfolio.
-        verified: (marketToken?.verified ?? dhToken?.verified ?? isNativeToken) || isRealFiAsset(unit),
+        // A token locked at the PLB address under a policy the CIP-113 registry doesn't list is
+        // shown as unverified whatever its metadata says (issue 1267).
+        verified: isProgrammable && !isNativeToken && !cip113Registered
+          ? false
+          : (marketToken?.verified ?? dhToken?.verified ?? isNativeToken) || isRealFiAsset(unit),
         // Graduated snek.fun tokens are unverified but legit — carry the market
         // flag through so the verified-only filter exempts them and the snek
         // badge renders (mirrors the market list). Missing here = held snek
         // tokens silently stripped by verified-only.
         isSnekFun: marketToken?.isSnekFun ?? false,
+        // Same for Solada graduates.
+        isSolada: marketToken?.isSolada ?? false,
         isProgrammable,
-        rowKey: tokenRowKey(unit, isProgrammable),
+        isListed,
+        cip113Registered,
+        rowKey: tokenRowKey(unit, isProgrammable, isListed),
         isScam: (token as { isScam?: boolean }).isScam ?? false,
         price: priceUsd,
         priceAda,
@@ -237,5 +253,5 @@ export function useHoldingsValuation() {
     return { ada: totalAda, usd: totalUsd, eur: totalEur };
   });
 
-  return { holdings, totals, nativePriceUsd, adaBalance, isApex };
+  return { holdings, totals, nativePriceUsd, adaBalance };
 }

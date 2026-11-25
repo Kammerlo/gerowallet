@@ -45,16 +45,16 @@
     <div class="action-list__filters">
       <div class="action-list__filter-group">
         <span class="t-label action-list__filter-label">{{ $t('common.type') }}</span>
-        <v-chip-group :value="state.filters.type" column @change="onTypeFilter">
-          <v-chip :value="null" small outlined>{{ $t('common.all') }}</v-chip>
-          <v-chip v-for="ty in ACTION_TYPES" :key="ty" :value="ty" small outlined>{{ typeLabel(ty) }}</v-chip>
+        <v-chip-group :model-value="state.filters.type" column @update:model-value="onTypeFilter">
+          <v-chip :value="null" size="small" variant="outlined">{{ $t('common.all') }}</v-chip>
+          <v-chip v-for="ty in ACTION_TYPES" :key="ty" :value="ty" size="small" variant="outlined">{{ typeLabel(ty) }}</v-chip>
         </v-chip-group>
       </div>
       <div class="action-list__filter-group">
         <span class="t-label action-list__filter-label">{{ $t('governance.status') }}</span>
-        <v-chip-group :value="state.filters.status" column @change="onStatusFilter">
-          <v-chip :value="null" small outlined>{{ $t('common.all') }}</v-chip>
-          <v-chip v-for="st in ACTION_STATUSES" :key="st" :value="st" small outlined>{{ statusLabel(st) }}</v-chip>
+        <v-chip-group :model-value="state.filters.status" column @update:model-value="onStatusFilter">
+          <v-chip :value="null" size="small" variant="outlined">{{ $t('common.all') }}</v-chip>
+          <v-chip v-for="st in ACTION_STATUSES" :key="st" :value="st" size="small" variant="outlined">{{ statusLabel(st) }}</v-chip>
         </v-chip-group>
       </div>
     </div>
@@ -69,15 +69,13 @@
 
     <div v-else class="action-list__rows">
       <div v-for="action in orderedActions" :key="action.govActionId" class="action-list__row">
-        <!-- Batch selection: only for actions still open to votes, and only when
-             this wallet is a registered DRep whose type can batch-sign. -->
-        <label v-if="selectable && isActionOpen(action)" class="action-list__select">
+        <label v-if="selected.has(action.govActionId) || (selectable && isOpen(action.status)) || (canAnswer && mayAnswerAction(action, currentEpoch))" class="action-list__select">
           <input
             type="checkbox"
             class="action-list__checkbox"
-            :checked="selected.includes(action.govActionId)"
-            :aria-label="$t('governance.selectForVoting')"
-            @change="toggleSelect(action.govActionId)"
+            :checked="selected.has(action.govActionId)"
+            :aria-label="$t('governance.selectAction', { title: action.title || action.govActionId })"
+            @change="toggleSelect(action)"
           />
         </label>
         <ActionRow
@@ -101,26 +99,32 @@
 
     <div v-if="totalPages > 1" class="text-center">
       <v-pagination
-        :value="state.page"
+        :model-value="state.page"
         :length="totalPages"
         :total-visible="5"
         circle
         class="compact-pagination"
-        @input="onPage"
+        @update:model-value="onPage"
       ></v-pagination>
     </div>
 
-    <div v-if="selected.length" class="action-list__batch-bar">
-      <span class="t-body-2 g-num">{{ $t('governance.selectedCount', { n: selected.length }) }}</span>
-      <GButton tier="primary" compact @click="openBatchDialog()">
+    <div v-if="selectedActions.length" class="action-list__batch-bar flex-wrap">
+      <span class="t-body-2 g-num">{{ $t('governance.selectedCount', { n: selectedActions.length }) }}</span>
+      <GButton v-if="canAnswer && selectedActions.every(a => mayAnswerAction(a, currentEpoch))"
+        :tier="selectable ? 'secondary' : 'primary'" compact @click="dialogMode = 'answer'">
+        {{ $t('governance.answerSelected') }}
+      </GButton>
+      <GButton v-if="selectable && selectedActions.every(a => isOpen(a.status))" tier="primary" compact @click="dialogMode = 'vote'">
         {{ $t('governance.voteOnSelected') }}
       </GButton>
+      <GButton tier="tertiary" compact @click="clearSelection()">{{ $t('governance.clearSelection') }}</GButton>
     </div>
 
     <CastVoteDialog
-      :is-open="batchDialogOpen"
+      :is-open="dialogMode !== null"
+      :mode="dialogMode || 'vote'"
       :actions="selectedActions"
-      @close="batchDialogOpen = false"
+      @close="dialogMode = null"
       @submitted="clearSelection()"
     />
   </div>
@@ -128,23 +132,22 @@
 
 <script setup lang="ts">
 import '@/shared/styles/compact-pagination.css';
-import { computed, onMounted, ref } from 'vue';
-import { useRouter } from 'vue-router/composables';
+import { computed, onMounted, ref, watch } from 'vue';
+import { useRouter } from 'vue-router';
 import { walletStore } from '@/stores/walletStore';
 import NetworkStore from '@/stores/networkStore';
 import governanceActionsStore, { awaitingVoteCount } from '@/stores/governanceActionsStore';
 import type { VoterIdentity, RowVoteStatus } from '@/stores/governanceActionsStore';
 import { featureFlagsStore } from '@/stores/featureFlagsStore';
-import blockchainApi from '@/api/blockchain-api';
 import { parseGovActionId } from '@/shared/utils/govActionId';
 import { KEYWORD_DREPS } from '@/shared/utils/drepId';
 import { isOpen, daysRemaining } from '@/shared/utils/govLifecycle';
 import { useVoting } from '@/shared/composables/useVoting';
 import { useTranslation } from '@/shared/composables/useTranslation';
-import { debugLog } from '@/utils/debug';
 import { orderActions } from '@/modules/governance/components/actions/ordering';
 import ActionRow from '@/modules/governance/components/actions/ActionRow.vue';
 import AsOf from '@/modules/governance/components/actions/AsOf.vue';
+import { mayAnswerAction, useHolderAnswers } from '@/modules/governance/composables/useHolderAnswers';
 import CastVoteDialog from '@/modules/governance/dialogs/CastVoteDialog.vue';
 import GButton from '@/shared/components/GButton/GButton.vue';
 import EmptyState from '@/shared/components/feedback/EmptyState.vue';
@@ -190,50 +193,19 @@ const orderedActions = computed(() => orderActions(state.actions));
 // Batch voting selection
 // ---------------------------------------------------------------------------
 
-const { capability } = useVoting();
+const { capability, isRegisteredDrep, loadDrepRegistration } = useVoting();
 
 // drep129 is an array like every other key list; watch wallets have an empty
 // one — guard it, never index blindly.
 const drepId = computed(() => walletStore.keys?.drep129?.[0]?.address ?? '');
 
-/**
- * Whether this wallet's DRep is registered on chain RIGHT NOW. Having a derived
- * DRep key is not registration, and neither is merely having a record: a
- * retired DRep still returns a row, carrying `registered: false`. Loaded once
- * per mount; a lookup failure leaves it false (selection simply stays hidden).
- */
-const isRegisteredDrep = ref(false);
-
-/**
- * Registration is looked up for the IDENTITY, not just for batch selection: a
- * registered DRep votes as itself on the stat strip whether or not its wallet
- * type can batch-sign. The flag and capability gates stay on `selectable`.
- */
-async function loadDrepRegistration(): Promise<void> {
-  if (!drepId.value || !walletStore.loggedWallet) return;
-  try {
-    const record = await blockchainApi.getDRepById(
-      drepId.value,
-      walletStore.loggedWallet.chain,
-      walletStore.loggedWallet.network,
-    );
-    // `registered === true`, not `!!record`. A deregistered DRep still has a
-    // row, so the presence of one says nothing about whether this wallet can
-    // still vote as itself. Note `registered` is retirement and is permanent,
-    // whereas `active: false` is only an inactivity expiry — an inactive DRep
-    // may still cast votes, which is precisely how it becomes active again, so
-    // liveness must NOT gate this.
-    //
-    // Erring toward false is the cheap direction: a registered DRep misread
-    // here just falls through to the delegated branch and gets labelled "your
-    // DRep" instead of "you", while a retired one misread as self would be
-    // offered batch voting the chain will reject.
-    isRegisteredDrep.value = record?.registered === true;
-  } catch (error) {
-    debugLog('ActionList: DRep registration lookup failed', error);
-    isRegisteredDrep.value = false;
-  }
-}
+// `isRegisteredDrep` (shared with the detail page's Vote CTA via useVoting) is
+// whether this wallet's DRep is registered on chain RIGHT NOW. Registration is
+// looked up for the IDENTITY, not just for batch selection: a registered DRep
+// votes as itself on the stat strip whether or not its wallet type can
+// batch-sign. The flag and capability gates stay on `selectable`. A registered
+// DRep misread as unregistered just falls through to the delegated branch,
+// while a retired one misread as self would be offered votes the chain rejects.
 
 const selectable = computed(
   () =>
@@ -243,9 +215,7 @@ const selectable = computed(
     capability.value.canBatch,
 );
 
-function isActionOpen(action: GovProposal): boolean {
-  return isOpen(action.status);
-}
+const { canAnswer } = useHolderAnswers();
 
 // ---------------------------------------------------------------------------
 // Stat strip
@@ -327,27 +297,28 @@ function rowVoteStatus(action: GovProposal): RowVoteStatus {
   return votes.byAction[action.govActionId] ? 'voted' : 'awaiting';
 }
 
-const selected = ref<string[]>([]);
-const batchDialogOpen = ref(false);
+const selected = ref(new Map<string, GovProposal>());
+const dialogMode = ref<'vote' | 'answer' | null>(null);
 
-const selectedActions = computed(() =>
-  state.actions.filter(action => selected.value.includes(action.govActionId)),
-);
+const selectedActions = computed(() => [...selected.value.values()]);
 
-function toggleSelect(govActionId: string): void {
-  selected.value = selected.value.includes(govActionId)
-    ? selected.value.filter(id => id !== govActionId)
-    : [...selected.value, govActionId];
+function toggleSelect(action: GovProposal): void {
+  if (selected.value.has(action.govActionId)) selected.value.delete(action.govActionId);
+  else selected.value.set(action.govActionId, action);
 }
 
 function clearSelection(): void {
-  selected.value = [];
-  batchDialogOpen.value = false;
+  selected.value.clear();
+  dialogMode.value = null;
 }
 
-function openBatchDialog(): void {
-  if (selectedActions.value.length) batchDialogOpen.value = true;
-}
+// Keep off-page selections and refresh their status whenever they reappear.
+watch(() => state.actions, actions => {
+  for (const action of actions) {
+    if (selected.value.has(action.govActionId)) selected.value.set(action.govActionId, action);
+  }
+}, { flush: 'sync' });
+watch([() => walletStore.loggedWallet?.id, network, () => walletStore.loggedWallet?.stakeAddress], clearSelection, { flush: 'sync' });
 
 function typeLabel(type: string): string {
   const key = `governance.actionType.${type.toLowerCase()}`;
@@ -369,12 +340,9 @@ function goToDReps(): void {
  * Resolves once the DRep-registration lookup has settled, so the votes join
  * always runs against a known identity rather than racing it.
  */
-let registrationReady: Promise<void> = Promise.resolve();
+let registrationReady: Promise<unknown> = Promise.resolve();
 
 function reload(page = 1): void {
-  // A new page/filter means new rows — a selection kept across it would let
-  // "N selected" refer to actions the user can no longer see.
-  selected.value = [];
   void (async () => {
     // The list renders as soon as it lands; the per-action votes join follows,
     // since it is an N+1 and must never hold the page back.

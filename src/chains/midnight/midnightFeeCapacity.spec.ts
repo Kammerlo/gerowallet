@@ -1,67 +1,24 @@
 import { describe, expect, it } from 'vitest';
 import {
-  blocksMidnightSend,
   blocksMidnightSendLive,
+  hasAnyDustLive,
   mayLackDustLive,
-  midnightFeeCapacity,
   midnightFeeCapacityLive,
 } from './midnightFeeCapacity';
-import type { MidnightDustState } from './midnightTypes';
+import { dustShortForFee } from './midnightFeeEstimate';
 
-function dust(current: bigint): MidnightDustState {
-  return {
-    status: 'generating',
-    current,
-    cap: 5_000_000_000_000_000n,
-    generationRate: 1n,
-    timeRemainingSeconds: null,
-    registrationStatus: 'registered',
-  } as unknown as MidnightDustState;
-}
-
-describe('midnightFeeCapacity', () => {
-  it('reports none for a zero DUST balance', () => {
-    // The case that hung: tokens held, no NIGHT, so no DUST was ever generated.
-    expect(midnightFeeCapacity(dust(0n))).toBe('none');
-    expect(blocksMidnightSend(dust(0n))).toBe(true);
-  });
-
-  it('reports ok for any positive balance', () => {
-    expect(midnightFeeCapacity(dust(1n))).toBe('ok');
-    expect(blocksMidnightSend(dust(1n))).toBe(false);
-  });
-
-  it('reports unknown — and never blocks — before dust state exists', () => {
-    // Blocking here would reject every send made before the dust state lands.
-    for (const v of [null, undefined]) {
-      expect(midnightFeeCapacity(v)).toBe('unknown');
-      expect(blocksMidnightSend(v)).toBe(false);
-    }
-  });
-
-  it('treats a malformed balance as unknown rather than as zero', () => {
-    // Persisted state round-trips through JSON, where a bigint can come back
-    // as a string. Reading that as "no DUST" would block a funded wallet.
-    const malformed = { ...dust(0n), current: '5000' } as unknown as MidnightDustState;
-    expect(midnightFeeCapacity(malformed)).toBe('unknown');
-    expect(blocksMidnightSend(malformed)).toBe(false);
-  });
-
-  it('does not judge whether the balance covers this particular fee', () => {
-    // 1 base unit is certainly too little for a real fee, but we have no fee
-    // estimate at this point — inventing a floor would reject valid sends.
-    expect(midnightFeeCapacity(dust(1n))).toBe('ok');
-  });
-});
+/** 1 DUST in Specks. */
+const DUST = 10n ** 15n;
 
 describe('midnightFeeCapacityLive — the guard the send surfaces use', () => {
   it('reports ok for a wallet whose DUST comes entirely from a Cardano cNIGHT registration', () => {
     // The mainnet case that motivated this: Path-A dustState reads 0 (no
     // native NIGHT registered), but the merged live balance is 3,381 DUST.
     // The old guard refused the send with "You need NIGHT".
-    expect(midnightFeeCapacityLive({ dustBalance: 3_381_912_800n, settled: true })).toBe('ok');
-    expect(blocksMidnightSendLive({ dustBalance: 3_381_912_800n, settled: true })).toBe(false);
-    expect(mayLackDustLive({ dustBalance: 3_381_912_800n, settled: true })).toBe(false);
+    const cNight = 3_381_912_800n * 10n ** 9n; // 3,381.9 DUST in Specks
+    expect(midnightFeeCapacityLive({ dustBalance: cNight, settled: true })).toBe('ok');
+    expect(blocksMidnightSendLive({ dustBalance: cNight, settled: true })).toBe(false);
+    expect(mayLackDustLive({ dustBalance: cNight, settled: true })).toBe(false);
   });
 
   it('reports a settled zero as unverified: it may lack DUST, but nothing blocks', () => {
@@ -85,7 +42,8 @@ describe('midnightFeeCapacityLive — the guard the send surfaces use', () => {
 
   it('lets a positive balance and an unsettled reading outrank verifiedZero', () => {
     // verifiedZero only speaks for a settled zero.
-    expect(midnightFeeCapacityLive({ dustBalance: 1n, settled: true, verifiedZero: true })).toBe('ok');
+    expect(midnightFeeCapacityLive({ dustBalance: DUST, settled: true, verifiedZero: true })).toBe('ok');
+    expect(midnightFeeCapacityLive({ dustBalance: 1n, settled: true, verifiedZero: true })).toBe('short');
     expect(midnightFeeCapacityLive({ dustBalance: 0n, settled: false, verifiedZero: true })).toBe('unknown');
     expect(blocksMidnightSendLive({ dustBalance: 0n, settled: false, verifiedZero: true })).toBe(false);
   });
@@ -104,7 +62,25 @@ describe('midnightFeeCapacityLive — the guard the send surfaces use', () => {
     }
   });
 
-  it('does not judge whether the balance covers this particular fee', () => {
-    expect(midnightFeeCapacityLive({ dustBalance: 1n, settled: true })).toBe('ok');
+  // A ledger 9 fee is around 0.6 DUST: under the 1 DUST the send review warns at
+  // (dustShortForFee), a positive balance may not pay it. Warn and offer a sponsor,
+  // never block: the chain decides.
+  it('reports a positive balance under a fee\'s worth as short: it may lack DUST, but nothing blocks', () => {
+    for (const dustBalance of [1n, 3n * 10n ** 14n, DUST - 1n]) {
+      expect(dustShortForFee(dustBalance)).toBe(true);
+      expect(midnightFeeCapacityLive({ dustBalance, settled: true })).toBe('short');
+      expect(mayLackDustLive({ dustBalance, settled: true })).toBe(true);
+      expect(blocksMidnightSendLive({ dustBalance, settled: true })).toBe(false);
+      expect(hasAnyDustLive({ dustBalance, settled: true })).toBe(true);
+    }
+    expect(midnightFeeCapacityLive({ dustBalance: DUST, settled: true })).toBe('ok');
+    expect(mayLackDustLive({ dustBalance: DUST, settled: true })).toBe(false);
+  });
+
+  it('says a wallet holds no DUST only for a settled zero', () => {
+    expect(hasAnyDustLive({ dustBalance: 0n, settled: true })).toBe(false);
+    expect(hasAnyDustLive({ dustBalance: 0n, settled: true, verifiedZero: true })).toBe(false);
+    expect(hasAnyDustLive({ dustBalance: 0n, settled: false })).toBe(true);
+    expect(hasAnyDustLive({ dustBalance: DUST, settled: true })).toBe(true);
   });
 });

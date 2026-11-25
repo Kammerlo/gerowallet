@@ -1,10 +1,11 @@
-import VueRouter, { RouteConfig } from 'vue-router';
+import { createRouter, createWebHashHistory, type RouteRecordRaw } from 'vue-router';
 import { walletStore } from '@/stores/walletStore';
-import { Blockchain } from '@/models/types';
 import { featureFlagsStore } from '@/stores/featureFlagsStore';
 import networks from '@/utils/networks';
+import { Blockchain } from '@/models/types';
+import { isMidnightSwapNetwork } from '@/chains/midnight/midnightSwapConfig';
 
-const routes: RouteConfig[] = [
+const routes: RouteRecordRaw[] = [
   { path: '/', name: 'home', component: () => import('./pages/HomePage.vue') },
   { path: '/staking', name: 'staking', component: () => import('./pages/StakingPage.vue') },
   { path: '/market', name: 'market', component: () => import('./pages/MarketPage.vue') },
@@ -12,22 +13,17 @@ const routes: RouteConfig[] = [
   { path: '/vaults', name: 'vaults', component: () => import('./pages/VaultsPage.vue') },
   { path: '/activity', name: 'activity', component: () => import('./pages/ActivityPage.vue') },
   { path: '/feed', name: 'feed', component: () => import('./pages/FeedPage.vue') },
-  { path: '*', redirect: '/' },
+  // Midnight P2P swap: preprod only (midnightSwapConfig.ts); the guard below sends any other wallet home.
+  { path: '/midnight-swap', name: 'midnightSwap', component: () => import('./pages/MidnightSwapPage.vue') },
+  { path: '/:pathMatch(.*)*', redirect: '/' },
 ];
 
-const APEX_ALLOWED_ROUTE_NAMES = new Set(['home', 'staking', 'activity']);
-
-const router = new VueRouter({ routes });
+const router = createRouter({ history: createWebHashHistory(), routes });
 
 router.beforeEach((to, _from, next) => {
   const chain = walletStore.loggedWallet?.chain;
-  const isApex = chain === Blockchain.APEX_PRIME || chain === Blockchain.APEX_VECTOR;
 
-  if (isApex && to.name && !APEX_ALLOWED_ROUTE_NAMES.has(to.name)) {
-    next({ name: 'home' });
-    return;
-  }
-  // Staking page only on chains that support delegated staking (Apex Vector doesn't).
+  // Staking page only on chains that support delegated staking.
   if (to.name === 'staking' &&
       !networks.resolveStakingSupport(chain ?? '', walletStore.loggedWallet?.network ?? '')) {
     next({ name: 'home' });
@@ -37,6 +33,10 @@ router.beforeEach((to, _from, next) => {
   // load, isCopilotEnabled() is false via the getFlag fallback, so /feed redirects
   // home until gero-sync turns it on.
   if (to.name === 'feed' && !featureFlagsStore.isCopilotEnabled()) {
+    next({ name: 'home' });
+    return;
+  }
+  if (to.name === 'midnightSwap' && !(chain === Blockchain.MIDNIGHT && isMidnightSwapNetwork(walletStore.loggedWallet?.network))) {
     next({ name: 'home' });
     return;
   }

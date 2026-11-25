@@ -6,7 +6,7 @@
           <v-img :src="walletIcon" />
         </v-avatar>
         <v-avatar v-if="networkIcon" size="14" class="chain-badge">
-          <v-img contain :src="networkIcon" />
+          <v-img  :src="networkIcon" />
         </v-avatar>
       </div>
 
@@ -22,7 +22,7 @@
       <v-img
         v-if="isMpcGoogleWallet"
         :src="assets.googleSvg"
-        contain
+
         width="14"
         height="14"
         class="google-badge mr-1"
@@ -30,37 +30,37 @@
       <v-icon size="14" color="var(--g-text-3)" class="chevron-icon">mdi-chevron-down</v-icon>
     </div>
     <div class="header-right">
-      <v-tooltip v-if="connectedSiteEntry" bottom content-class="custom-tooltip">
-        <template v-slot:activator="{ on }">
-          <v-btn icon x-small @click="disconnectActiveSite" class="toolbar-btn" v-on="on">
+      <v-tooltip location="bottom" v-if="connectedSiteEntry"  content-class="custom-tooltip">
+        <template v-slot:activator="{ props: activatorProps }">
+          <v-btn v-bind="activatorProps" icon variant="text" size="x-small" @click="disconnectActiveSite" class="toolbar-btn" >
             <v-icon size="16" color="success">mdi-link-variant</v-icon>
           </v-btn>
         </template>
         <span>{{ $t('miniGero.connectedToSite', { domain: connectedSiteEntry.domain }) }}</span>
       </v-tooltip>
-      <v-tooltip bottom content-class="custom-tooltip">
-        <template v-slot:activator="{ on }">
-          <v-btn icon x-small @click="toggleHideBalances()" class="toolbar-btn" v-on="on">
+      <v-tooltip location="bottom"  content-class="custom-tooltip">
+        <template v-slot:activator="{ props: activatorProps }">
+          <v-btn v-bind="activatorProps" icon variant="text" size="x-small" @click="toggleHideBalances()" class="toolbar-btn" >
             <v-icon size="18" color="var(--g-text-3)">{{ hideBalances ? 'mdi-eye-off-outline' : 'mdi-eye-outline' }}</v-icon>
           </v-btn>
         </template>
         <span>{{ hideBalances ? $t('dashboard.showBalances') : $t('dashboard.hideBalances') }}</span>
       </v-tooltip>
-      <v-tooltip bottom content-class="custom-tooltip">
-        <template v-slot:activator="{ on }">
-          <v-btn icon x-small @click="openFullDashboard" class="toolbar-btn" v-on="on">
+      <v-tooltip location="bottom"  content-class="custom-tooltip">
+        <template v-slot:activator="{ props: activatorProps }">
+          <v-btn v-bind="activatorProps" icon variant="text" size="x-small" @click="openFullDashboard" class="toolbar-btn" >
             <v-icon size="20" color="var(--g-text-3)">mdi-fullscreen</v-icon>
           </v-btn>
         </template>
         <span>{{ $t('miniGero.openFullDashboard') }}</span>
       </v-tooltip>
       <!-- The bell: the same inbox as the dashboard's, in a bottom sheet (B-M3). -->
-      <v-btn icon x-small @click="$emit('notifications')" class="toolbar-btn" :aria-label="$t('navigation.notifications')">
-        <v-badge :value="inboxUnread > 0" :content="String(inboxUnread)" color="var(--g-accent)" overlap>
+      <v-btn icon variant="text" size="x-small" @click="$emit('notifications')" class="toolbar-btn" :aria-label="$t('navigation.notifications')">
+        <v-badge :model-value="bellUnread > 0" :content="String(bellUnread)" color="var(--g-accent)" overlap>
           <v-icon size="18" color="var(--g-text-3)">mdi-bell-outline</v-icon>
         </v-badge>
       </v-btn>
-      <v-btn icon x-small @click="$emit('settings')" class="toolbar-btn">
+      <v-btn icon variant="text" size="x-small" @click="$emit('settings')" class="toolbar-btn">
         <v-icon size="18" color="var(--g-text-3)">mdi-cog-outline</v-icon>
       </v-btn>
     </div>
@@ -68,6 +68,8 @@
 </template>
 
 <script setup lang="ts">
+import { geroStore } from '@/stores/geroStore';
+import { walletDisplayName } from '@/shared/utils/walletAccount';
 import { computed, onMounted, onBeforeUnmount, ref } from 'vue';
 import { walletStore } from '@/stores/walletStore';
 import WalletStore, { matchesDappWhitelistEntry } from '@/stores/walletStore';
@@ -76,9 +78,11 @@ import assets from '@/utils/assets';
 import networks from '@/utils/networks';
 import { openFullDashboard as openFullDashboardTab } from '@/shared/utils/openFullDashboard';
 import { notifyInboxStore } from '@/stores/notifyInboxStore';
+import { announcementsStore } from '@/stores/announcementsStore';
 
-// Unread pushes for the bell's badge; the store mirrors the worker's inbox once subscribed.
-const inboxUnread = computed(() => notifyInboxStore.unread());
+// Unread pushes and unread announcements from Gero for the bell's badge; both stores mirror what
+// the worker keeps once subscribed.
+const bellUnread = computed(() => notifyInboxStore.unread() + announcementsStore.unread());
 
 // Connected-site visibility: no session management existed anywhere in the
 // panel before this — once whitelisted, enable() auto-approved silently
@@ -105,6 +109,7 @@ onMounted(() => {
   resolveActiveTabOrigin();
   document.addEventListener('visibilitychange', onVisibilityChange);
   notifyInboxStore.init();
+  announcementsStore.init();
 });
 onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', onVisibilityChange);
@@ -128,7 +133,8 @@ function disconnectActiveSite() {
 
 const ADA_HANDLE_POLICY = 'f0ff48bbb7bbe9d59a40f1ce90e9e9d0ff5002ec48f232b49ca0fb9a';
 
-const walletName = computed(() => walletStore.loggedWallet?.name || 'Wallet');
+// An added account shows as "Wallet · Account #1": its own name alone does not say whose it is.
+const walletName = computed(() => (walletStore.loggedWallet ? walletDisplayName(walletStore.loggedWallet, geroStore.wallets) : '') || 'Wallet');
 const walletIcon = computed(() => assets.resolveIcon(walletStore.loggedWallet?.icon));
 const isMpcGoogleWallet = computed(() => {
   const w = walletStore.loggedWallet;

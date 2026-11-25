@@ -20,11 +20,11 @@
             target="_blank"
             rel="noopener noreferrer"
           >
-            <v-icon small left>mdi-open-in-new</v-icon>
+            <v-icon size="small" start>mdi-open-in-new</v-icon>
             {{ $t('miniGero.viewOnExplorer') }}
           </GButton>
           <GButton v-if="isCardanoMainnet" tier="secondary" compact @click="isReportDialogOpen = true">
-            <v-icon small left>mdi-flag-outline</v-icon>
+            <v-icon size="small" start>mdi-flag-outline</v-icon>
             {{ $t('navigation.reportTransaction') }}
           </GButton>
         </div>
@@ -37,7 +37,7 @@
           <span v-if="fiatLine" class="t-caption g-num">{{ fiatLine }}</span>
         </div>
         <span :class="['tx-status', `tx-status--${status}`]">
-          <v-icon x-small>{{ statusIcon }}</v-icon>
+          <v-icon size="x-small">{{ statusIcon }}</v-icon>
           {{ statusLabel }}
         </span>
       </div>
@@ -91,7 +91,7 @@
       <h4 class="t-label tx-ledger__label">{{ $t('transactions.balanceChange') }}</h4>
       <div v-for="row in visibleLedger" :key="row.key" class="tx-ledger__row">
         <v-avatar size="28" class="tx-ledger__logo">
-          <v-img :src="row.img" :alt="row.name" contain />
+          <v-img :src="row.img" :alt="row.name"  />
         </v-avatar>
         <span class="tx-ledger__name">{{ row.name }}</span>
         <span :class="['tx-ledger__amount', 'g-num', { 'tx-ledger__amount--in': row.positive }]">{{ row.amount }}</span>
@@ -119,10 +119,10 @@
           :aria-expanded="isOpen(section.key) ? 'true' : 'false'"
           @click="toggleSection(section.key)"
         >
-          <span class="tx-section__icon"><v-icon small>{{ section.icon }}</v-icon></span>
+          <span class="tx-section__icon"><v-icon size="small">{{ section.icon }}</v-icon></span>
           <span class="tx-section__title">{{ section.title }}</span>
           <span v-if="section.count" class="tx-count g-num">{{ section.count }}</span>
-          <v-icon small class="tx-section__chevron">mdi-chevron-down</v-icon>
+          <v-icon size="small" class="tx-section__chevron">mdi-chevron-down</v-icon>
         </button>
 
         <div v-if="isOpen(section.key)" class="tx-section__body">
@@ -138,10 +138,12 @@
                   <div class="tx-utxo__line tx-utxo__line--primary">
                     <span class="g-mono">{{ filters.truncate(utxo.ref) }}</span>
                     <CopyButton v-if="utxo.ref" x-small :value="utxo.ref" />
+                    <ExplorerLink type="tx" :id="utxo.ref" x-small />
                   </div>
                   <div class="tx-utxo__line">
                     <span class="g-mono">{{ filters.truncate(utxo.address) }}</span>
                     <CopyButton v-if="utxo.address" x-small :value="utxo.address" />
+                    <ExplorerLink type="address" :id="utxo.address" x-small />
                     <span v-if="utxo.own" class="tx-you">{{ $t('governance.you') }}</span>
                   </div>
                 </div>
@@ -149,7 +151,7 @@
               </div>
               <div v-if="utxo.tokens.length" class="tx-pills">
                 <span v-for="token in utxo.tokens" :key="token.key" class="tx-pill">
-                  <v-avatar size="18"><v-img :src="token.img" :alt="token.name" contain /></v-avatar>
+                  <v-avatar size="18"><v-img :src="token.img" :alt="token.name"  /></v-avatar>
                   <span class="tx-pill__qty g-num">{{ token.quantity }}</span>
                   <span class="tx-pill__name">{{ token.name }}</span>
                 </span>
@@ -174,7 +176,7 @@
 
             <div class="tx-flow">
               <span class="tx-flow__rule"></span>
-              <v-icon x-small class="tx-flow__icon">mdi-arrow-down</v-icon>
+              <v-icon size="x-small" class="tx-flow__icon">mdi-arrow-down</v-icon>
               <span v-if="networkFee">{{ $t('signTx.networkFee') }} {{ networkFee }}</span>
               <span class="tx-flow__rule"></span>
             </div>
@@ -193,6 +195,7 @@
                   <div class="tx-utxo__line">
                     <span class="g-mono">{{ filters.truncate(utxo.address) }}</span>
                     <CopyButton v-if="utxo.address" x-small :value="utxo.address" />
+                    <ExplorerLink type="address" :id="utxo.address" x-small />
                     <span v-if="utxo.own" class="tx-you">{{ $t('governance.you') }}</span>
                   </div>
                 </div>
@@ -200,7 +203,7 @@
               </div>
               <div v-if="utxo.tokens.length" class="tx-pills">
                 <span v-for="token in utxo.tokens" :key="token.key" class="tx-pill">
-                  <v-avatar size="18"><v-img :src="token.img" :alt="token.name" contain /></v-avatar>
+                  <v-avatar size="18"><v-img :src="token.img" :alt="token.name"  /></v-avatar>
                   <span class="tx-pill__qty g-num">{{ token.quantity }}</span>
                   <span class="tx-pill__name">{{ token.name }}</span>
                 </span>
@@ -229,38 +232,39 @@
             <div v-for="(certificate, index) in certificates" :key="`certificate_${index}`" class="tx-block">
               <div class="tx-block__title">{{ getCertificateType(certificate) }}</div>
               <dl class="tx-kv">
-                <template v-if="certificate.stakeCredential?.hash">
+                <template v-if="'stakeCredential' in certificate && certificate.stakeCredential?.hash">
                   <dt>{{ $t('transactions.stakeCredential') }}</dt>
                   <dd>
                     <span class="g-mono">{{ filters.truncate(certificate.stakeCredential.hash) }}</span>
                     <CopyButton x-small :value="certificate.stakeCredential.hash" />
                   </dd>
                 </template>
-                <template v-if="getCredentialType(certificate.stakeCredential?.type)">
+                <template v-if="'stakeCredential' in certificate && getCredentialType(certificate.stakeCredential?.type)">
                   <dt>{{ $t('transactions.credentialType') }}</dt>
                   <dd>{{ getCredentialType(certificate.stakeCredential.type) }}</dd>
                 </template>
-                <template v-if="certificate.deposit">
+                <template v-if="'deposit' in certificate && certificate.deposit">
                   <dt>{{ $t('poolOperator.deposit') }}</dt>
-                  <dd class="g-num">{{ filters.toCurrency(certificate.deposit, false, 0, currencySymbol) }}</dd>
+                  <dd class="g-num">{{ filters.toCurrency(certificate.deposit.toString(), false, 0, currencySymbol) }}</dd>
                 </template>
-                <template v-if="certificate.poolId">
+                <template v-if="'poolId' in certificate && certificate.poolId">
                   <dt>{{ $t('swap.pool') }}</dt>
                   <dd>
-                    <v-avatar v-if="currentPoolMeta?.url_png_icon_64x64" size="20">
-                      <v-img :src="currentPoolMeta.url_png_icon_64x64" contain />
+                    <v-avatar v-if="currentPoolIcon" size="20">
+                      <v-img :src="currentPoolIcon"  />
                     </v-avatar>
                     <span v-if="txPoolTicker" class="tx-kv__strong">{{ txPoolTicker }}</span>
                     <span class="g-mono">{{ filters.truncate(certificate.poolId) }}</span>
                     <CopyButton x-small :value="certificate.poolId" />
+                    <ExplorerLink type="pool" :id="certificate.poolId" x-small />
                   </dd>
                 </template>
-                <template v-if="certificate.dRep">
+                <template v-if="'dRep' in certificate && certificate.dRep">
                   <dt>{{ $t('governance.dRep') }}</dt>
                   <dd class="tx-kv__stack">
                     <span class="tx-kv__row">
-                      <v-avatar v-if="txDRep?.metadata?.meta_json?.body?.image?.contentUrl" size="20">
-                        <v-img :src="txDRep.metadata.meta_json.body.image.contentUrl" contain />
+                      <v-avatar v-if="txDRepImage" size="20">
+                        <v-img :src="txDRepImage"  />
                       </v-avatar>
                       <span class="tx-kv__strong">
                         {{ txDRep?.metadata?.meta_json?.body?.givenName || txDRep?.drep_id || drepIds[index].cip129 }}
@@ -275,6 +279,7 @@
                       <a href="https://cips.cardano.org/cip/CIP-0129" target="_blank" rel="noopener noreferrer">CIP-129</a>
                       <span class="g-mono">{{ filters.truncate(drepIds[index].cip129) }}</span>
                       <CopyButton x-small :value="drepIds[index].cip129" />
+                      <ExplorerLink type="drep" :id="drepIds[index].cip129" x-small />
                     </span>
                   </dd>
                 </template>
@@ -300,11 +305,13 @@
                 <dd>
                   <span class="g-mono">{{ filters.truncate(mint.policyId) }}</span>
                   <CopyButton x-small :value="mint.policyId" />
+                  <ExplorerLink type="policy" :id="mint.policyId" x-small />
                 </dd>
                 <dt>{{ $t('assets.fingerprint') }}</dt>
                 <dd>
                   <span class="g-mono">{{ filters.truncate(mint.fingerprint) }}</span>
                   <CopyButton x-small :value="mint.fingerprint" />
+                  <ExplorerLink type="asset" :id="mint.fingerprint" x-small />
                 </dd>
               </dl>
             </div>
@@ -317,6 +324,7 @@
               <dd>
                 <span class="g-mono">{{ filters.truncate(withdrawal.stakeAddress) }}</span>
                 <CopyButton x-small :value="withdrawal.stakeAddress" />
+                <ExplorerLink type="stake" :id="withdrawal.stakeAddress" x-small />
               </dd>
               <dt>{{ $t('common.amount') }}</dt>
               <dd class="g-num">{{ filters.toCurrency(withdrawal.quantity, false, 0, currencySymbol) }}</dd>
@@ -384,6 +392,7 @@
             <div v-for="(collateral, index) in collaterals" :key="`collateral_${index}`" class="tx-ref-row">
               <span class="g-mono">{{ filters.truncate(`${collateral.txId}#${collateral.index}`) }}</span>
               <CopyButton x-small :value="`${collateral.txId}#${collateral.index}`" />
+              <ExplorerLink type="tx" :id="collateral.txId" x-small />
             </div>
             <div v-if="liveTx.body?.collateralReturn" class="tx-block">
               <div class="tx-block__title">{{ $t('transactions.collateralReturn') }}</div>
@@ -396,6 +405,7 @@
                     x-small
                     :value="liveTx.body.collateralReturn.address"
                   />
+                  <ExplorerLink type="address" :id="liveTx.body.collateralReturn.address" x-small />
                 </dd>
                 <dt>{{ $t('common.amount') }}</dt>
                 <dd class="g-num">
@@ -410,6 +420,7 @@
             <div v-for="(referenceInput, index) in referenceInputs" :key="`reference_input_${index}`" class="tx-ref-row">
               <span class="g-mono">{{ filters.truncate(`${referenceInput.txId}#${referenceInput.index}`) }}</span>
               <CopyButton x-small :value="`${referenceInput.txId}#${referenceInput.index}`" />
+              <ExplorerLink type="tx" :id="referenceInput.txId" x-small />
             </div>
           </template>
         </div>
@@ -422,12 +433,16 @@
 <script setup lang="ts">
 import { useTranslation } from '@/shared/composables/useTranslation';
 import { computed, ref, toRefs, watch } from 'vue';
+import { thirdPartyImageUrl } from '@/shared/utils/iconResolver';
+import { drepImageSource, toInAppImageUrl } from '@/modules/governance/utils/govAnchor';
 import CopyButton from '@/shared/components/CopyButton.vue';
+import ExplorerLink from '@/shared/components/ExplorerLink.vue';
 import GButton from '@/shared/components/GButton/GButton.vue';
 import TxGlyph from '@/modules/transactions/components/TxGlyph.vue';
 import TxTag from '@/modules/transactions/components/TxTag.vue';
 import filters from '@/shared/utils/filters';
 import { resolveAsset } from '@/shared/utils/resolver';
+import { getTokenByUnit } from '@/modules/market/composables/useMarketData';
 import ReportDialog from '@/shared/dialogs/ReportDialog.vue';
 import { Cardano, Serialization } from '@cardano-sdk/core';
 import { Buffer } from 'buffer';
@@ -441,7 +456,7 @@ import stakingStoreActions from '@/stores/stakingStore';
 import blockchainApi from '@/api/blockchain-api';
 import { getBlockchainDb } from '@/db';
 import { Blockchain, Network } from '@/models/types';
-import { getExplorerUrl } from '@/shared/utils/explorer';
+import { useExplorer } from '@/shared/composables/useExplorer';
 import { useCurrencyConverter } from '@/shared/composables/useCurrencyConverter';
 import { getCertificateBaseStatus } from '@/modules/dashboard/utils/transactionStatus';
 import {
@@ -521,9 +536,13 @@ const LEDGER_LIMIT = 6;
 
 const isReportDialogOpen = ref<boolean>(false);
 const currentPoolMeta = ref<{ url_png_icon_64x64?: string } | null>(null);
+// The pool's icon through Gero's proxies, so the operator's host never sees who looks.
+const currentPoolIcon = computed(() => thirdPartyImageUrl(currentPoolMeta.value?.url_png_icon_64x64));
 const txPoolTicker = ref<string | null>(null);
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const txDRep = ref<any>(null);
+// The DRep's CIP-119 avatar, the same way DRepAvatar loads one (IPFS or https, through Gero's proxies).
+const txDRepImage = computed(() => toInAppImageUrl(drepImageSource(txDRep.value)));
 
 const openSections = ref<Record<string, boolean>>({});
 const showAllInputs = ref(false);
@@ -594,8 +613,12 @@ const relativeTime = computed(() => time.format(txDate.value));
 const adaDelta = computed(() => Number(liveTx.value.ada ?? 0));
 
 const verb = computed(() => {
-  // A self transfer moves nothing out of the wallet but the fee
+  // A self transfer moves nothing out of the wallet but the fee; nor does a certificate
+  // transaction (a vote delegation) whose only outflow is exactly its fee. One that also
+  // paid a deposit did send more, and says so.
   if (kind.value === 'self') return t('signTx.networkFee');
+  const fee = Number(liveTx.value.body?.fee ?? 0);
+  if (fee > 0 && adaDelta.value === -fee) return t('signTx.networkFee');
   if (adaDelta.value > 0) return t('transactions.received');
   if (adaDelta.value < 0) return t('transactions.sent');
   return '';
@@ -633,6 +656,16 @@ const ioSummary = computed(() =>
 // ---------------------------------------------------------------------------
 // Assets
 // ---------------------------------------------------------------------------
+/**
+ * Gero's market logo over a token's own metadata image, as the holdings list shows it: the
+ * metadata can carry an old image (GERO's did). Reactive on the market list, so a logo that
+ * loads later replaces the metadata one.
+ */
+const withMarketImage = (info: ReturnType<typeof resolveAsset>) => {
+  const marketImg = info?.unit ? getTokenByUnit(info.unit)?.img : undefined;
+  return marketImg ? { ...info, img: marketImg } : info;
+};
+
 const txAssets = computed(() => {
   if (liveTx.value) {
     // Guard against missing asset arrays (pending transactions may not have these fields yet)
@@ -645,7 +678,7 @@ const txAssets = computed(() => {
         // Defense-in-depth: a single asset that fails to resolve must not crash
         // the entire transaction-details view.
         try {
-          map[asset.unit] = resolveAsset(asset);
+          map[asset.unit] = withMarketImage(resolveAsset(asset));
         } catch (e) {
           console.warn('[TransactionDetails] resolveAsset failed for', asset?.unit, e);
         }
@@ -660,7 +693,7 @@ const assetInfo = (asset: { unit: string; quantity: number }) => {
   const cached = txAssets.value[asset.unit];
   if (cached) return cached;
   try {
-    return resolveAsset(asset);
+    return withMarketImage(resolveAsset(asset));
   } catch {
     return null;
   }
@@ -835,7 +868,7 @@ const redeemerViews = computed(() => {
       purpose: String(redeemer.purpose).toUpperCase(),
       memory: filters.humanFileSize(redeemer.executionUnits.memory.toString()),
       steps: Number(redeemer.executionUnits.steps.toString()).toLocaleString('en-US'),
-      cbor: redeemer.data?.cbor?.toString() ?? '',
+      cbor: serialized?.data()?.toCbor() ?? '',
       dataHash: serialized?.data()?.hash() ?? '',
       dataJson: redeemer.data ? getRedeemerDataJson(redeemer.data) : '',
     };
@@ -953,7 +986,7 @@ const metadataJson = computed((): string | null => {
   if (!cbor) {
     return null;
   }
-  // Cardano Tx CBOR is array (major type 4). Skip non-array (e.g. Apex bare TxBody).
+  // Cardano Tx CBOR is array (major type 4). Skip non-array (e.g. a bare TxBody).
   const firstByte = parseInt(cbor.slice(0, 2), 16);
   if ((firstByte >> 5) !== 4) {
     return null;
@@ -1029,27 +1062,14 @@ function toggleSection(key: SectionKey) {
 // ---------------------------------------------------------------------------
 // Explorer links
 // ---------------------------------------------------------------------------
-// Use the shared explorer helper, which handles both Apex chains (Prime AND
-// Vector → apexscan) and Cardano networks. The previous inline branches only
-// special-cased APEX_PRIME, so a Vector wallet got a null tx link / a Cardano
-// cexplorer block link (bug 954).
-const transactionUrl = computed(() =>
-  getExplorerUrl(
-    loggedWallet.value?.chain ?? '',
-    liveTx.value['id'],
-    'tx',
-    loggedWallet.value?.network,
-  ) || null,
-);
+// The wallet's chosen explorer (Cardano) or its chain's only one. Inline
+// branches here once sent a wallet to another chain's explorer (bug 954);
+// keep every link on the shared helper.
+const { explorerUrl } = useExplorer();
 
-const blockUrl = computed(() =>
-  getExplorerUrl(
-    loggedWallet.value?.chain ?? '',
-    liveTx.value['block_hash'],
-    'block',
-    loggedWallet.value?.network,
-  ) || null,
-);
+const transactionUrl = computed(() => explorerUrl('tx', liveTx.value['id']) || null);
+
+const blockUrl = computed(() => explorerUrl('block', liveTx.value['block_hash']) || null);
 
 const getCertificateType = (certificate: Cardano.Certificate) => {
   const certificateType: Cardano.CertificateType = certificate.__typename;
@@ -1168,163 +1188,8 @@ watch(
 );
 </script>
 <style scoped lang="scss">
-/* Sits above BaseDialog's decorative rings, which are positioned. */
-.tx-details {
-  position: relative;
-  z-index: 1;
-  display: flex;
-  flex-direction: column;
-  gap: var(--g-s-5);
-  text-align: left;
-}
-
-/* ─── Hero ───────────────────────────────────────────────────── */
-.tx-hero {
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
-}
-
-.tx-hero__head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  gap: var(--g-s-3);
-}
-
-.tx-hero__heading {
-  flex: 1 1 220px;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--g-s-1);
-}
-
-.tx-hero__title-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--g-s-2);
-  min-height: 20px;
-}
-
-.tx-hero__title {
-  color: var(--g-text-1);
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.tx-hero__actions {
-  display: flex;
-  gap: var(--g-s-2);
-  margin-left: auto;
-}
-
-.tx-hero__value {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: var(--g-s-4);
-}
-
-.tx-hero__amount {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.tx-hero__amount-value {
-  line-height: 1.1;
-}
-
-.tx-hero__amount-value--in {
-  color: var(--g-success);
-}
-
-.tx-hero__amount-value--pending {
-  color: var(--g-warning);
-}
-
-.tx-hero__amount-value--failed {
-  color: var(--g-text-3);
-  text-decoration: line-through;
-}
-
-.tx-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 24px;
-  padding: 0 10px;
-  border-radius: var(--g-r-pill);
-  font-size: 12px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.tx-status .v-icon {
-  color: inherit;
-}
-
-.tx-status--confirmed {
-  background: var(--g-success-fill);
-  color: var(--g-success);
-}
-
-.tx-status--pending {
-  background: var(--g-warning-fill);
-  color: var(--g-warning);
-}
-
-.tx-status--failed {
-  background: var(--g-error-fill);
-  color: var(--g-error);
-}
-
-.tx-facts {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  column-gap: var(--g-s-5);
-  margin: 0;
-  border-top: 1px solid var(--g-hairline-1);
-}
-
-.tx-fact {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: var(--g-s-3) 0;
-  border-bottom: 1px solid var(--g-hairline-1);
-}
-
-.tx-fact--wide {
-  grid-column: span 2;
-}
-
-.tx-fact dd {
-  display: flex;
-  align-items: center;
-  gap: var(--g-s-1);
-  min-width: 0;
-  margin: 0;
-  color: var(--g-text-1);
-  font-size: 13px;
-  white-space: nowrap;
-}
-
-.tx-fact dd .g-mono {
-  color: var(--g-text-1);
-}
-
-.tx-fact .tx-fact__link {
-  text-decoration: none;
-}
-
-.tx-fact .tx-fact__link:hover {
-  color: var(--g-accent);
-}
+/* Hero, facts, sections, UTxO rows: shared with BitcoinTransactionDetails.vue. */
+@import '@/shared/styles/tx-details';
 
 /* ─── Balance change ─────────────────────────────────────────── */
 .tx-ledger__label {
@@ -1370,143 +1235,7 @@ watch(
   margin-top: var(--g-s-2);
 }
 
-/* ─── Sections ───────────────────────────────────────────────── */
-.tx-section + .tx-section {
-  border-top: 1px solid var(--g-hairline-1);
-}
-
-.tx-section__head {
-  display: flex;
-  align-items: center;
-  gap: var(--g-s-3);
-  width: 100%;
-  height: 52px;
-  padding: 0 var(--g-s-4);
-  border: 0;
-  border-radius: inherit;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition: background-color var(--g-dur-fast) var(--g-ease);
-}
-
-.tx-section__head:hover {
-  background: var(--g-hairline-1);
-}
-
-.tx-section__icon {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  border-radius: var(--g-r-control);
-  background: var(--g-hairline-1);
-}
-
-.tx-section__icon .v-icon {
-  color: var(--g-text-2);
-}
-
-.tx-section__title {
-  color: var(--g-text-1);
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.tx-section__head .tx-section__chevron {
-  margin-left: auto;
-  color: var(--g-text-3);
-  transition: transform var(--g-dur-base) var(--g-ease);
-}
-
-.tx-section--open .tx-section__head .tx-section__chevron {
-  transform: rotate(180deg);
-}
-
-.tx-section__body {
-  padding: 0 var(--g-s-4) var(--g-s-4);
-}
-
-.tx-count {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 20px;
-  height: 18px;
-  padding: 0 6px;
-  border-radius: var(--g-r-pill);
-  background: var(--g-hairline-2);
-  color: var(--g-text-2);
-  font-size: 11px;
-  font-weight: 600;
-}
-
-/* ─── UTxOs ──────────────────────────────────────────────────── */
-.tx-io-head {
-  display: flex;
-  align-items: center;
-  gap: var(--g-s-2);
-  padding: 6px 0 var(--g-s-2);
-}
-
-.tx-utxo {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: var(--g-s-3) 0;
-  border-top: 1px solid var(--g-hairline-1);
-}
-
-.tx-utxo__top {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--g-s-3);
-}
-
-.tx-utxo__ids {
-  flex: 1 1 auto;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.tx-utxo__line {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 22px;
-}
-
-.tx-utxo__line--primary .g-mono {
-  color: var(--g-text-1);
-}
-
-.tx-utxo__ada {
-  flex: 0 0 auto;
-  color: var(--g-text-1);
-  font-size: 13px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.tx-you {
-  display: inline-flex;
-  align-items: center;
-  height: 18px;
-  padding: 0 6px;
-  border-radius: var(--g-r-chip);
-  background: color-mix(in srgb, var(--g-accent) 12%, transparent);
-  color: var(--g-accent);
-  font-size: 11px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
+/* ─── Token pills ────────────────────────────────────────────── */
 .tx-pills {
   display: flex;
   flex-wrap: wrap;
@@ -1537,50 +1266,6 @@ watch(
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.tx-more {
-  display: inline-flex;
-  align-items: center;
-  height: 26px;
-  padding: 0 10px;
-  border: 1px dashed var(--g-hairline-3);
-  border-radius: var(--g-r-pill);
-  background: transparent;
-  color: var(--g-accent);
-  font: inherit;
-  font-size: 12px;
-  font-weight: 600;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: border-color var(--g-dur-fast) var(--g-ease);
-}
-
-.tx-more:hover {
-  border-color: var(--g-accent);
-}
-
-.tx-io-more {
-  margin-top: var(--g-s-1);
-}
-
-.tx-flow {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: var(--g-s-3) 0;
-  color: var(--g-text-3);
-  font-size: 12px;
-}
-
-.tx-flow__rule {
-  flex: 1 1 auto;
-  height: 1px;
-  background: var(--g-hairline-1);
-}
-
-.tx-flow .tx-flow__icon {
-  color: var(--g-text-3);
 }
 
 /* ─── Key/value blocks, code, references ─────────────────────── */

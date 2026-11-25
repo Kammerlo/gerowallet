@@ -1,13 +1,13 @@
 <template>
-  <v-tab-item>
-    <v-layout class="py-2" column>
+  <v-window-item>
+    <div class="d-flex flex-column py-2">
       <v-row no-gutters class="py-2" v-if="networks.resolveCashbackSupport(loggedWallet?.chain, loggedWallet?.network)">
         <v-col cols="9" class="text-left">
           <h3 style="color: white">{{ $t('settings.shopEarnPopups') }}</h3>
           <span class="helper my-0">{{ $t('settings.shopEarnPopupsHelper') }}</span>
         </v-col>
         <v-col cols="3" style="display: flex;">
-          <ToggleSwitch text-left="OFF" text-right="ON" font-size="10px" v-model="cashbackPopups" style="margin: auto" />
+          <ToggleSwitch text-left="OFF" text-right="ON" font-size="10px" v-model="cashbackPopups" :label="$t('settings.shopEarnPopups')" style="margin: auto" />
         </v-col>
       </v-row>
       <v-row no-gutters class="py-2">
@@ -16,7 +16,7 @@
           <span class="helper my-0">{{ $t('settings.txAutoSubmitHelper') }}</span>
         </v-col>
         <v-col cols="3" style="display: flex;">
-          <ToggleSwitch text-left="OFF" text-right="ON" font-size="10px" v-model="txAutoSubmit" style="margin: auto" />
+          <ToggleSwitch text-left="OFF" text-right="ON" font-size="10px" v-model="txAutoSubmit" :label="$t('settings.txAutoSubmit')" style="margin: auto" />
         </v-col>
       </v-row>
       <v-row
@@ -27,28 +27,37 @@
         <v-col cols="9" class="text-left">
           <h3 style="color: white">
             {{ $t('settings.autoWithdrawRewards') }}
-            <v-icon color="error" x-small class="ml-1" v-if="isAutoWithdrawRewardsNew">
+            <v-icon color="error" size="x-small" class="ml-1" v-if="isAutoWithdrawRewardsNew">
               mdi-circle
             </v-icon>
           </h3>
           <span class="helper my-0">{{ $t('settings.autoWithdrawRewardsHelper') }}</span>
         </v-col>
         <v-col cols="3" style="display: flex;">
-          <ToggleSwitch text-left="OFF" text-right="ON" font-size="10px" v-model="autoWithdrawRewards" style="margin: auto" />
+          <ToggleSwitch text-left="OFF" text-right="ON" font-size="10px" v-model="autoWithdrawRewards" :label="$t('settings.autoWithdrawRewards')" style="margin: auto" />
         </v-col>
       </v-row>
       <v-row no-gutters class="py-2">
         <v-col cols="9" class="text-left">
           <h3 style="color: white">
             {{ $t('settings.extensionClickAction') }}
-            <v-icon color="error" x-small class="ml-1" v-if="isDefaultExtensionModeNew">
+            <v-icon color="error" size="x-small" class="ml-1" v-if="isDefaultExtensionModeNew">
               mdi-circle
             </v-icon>
           </h3>
           <span class="helper my-0">{{ $t('settings.extensionClickActionHelper') }}</span>
         </v-col>
         <v-col cols="3" style="display: flex;">
-          <ToggleSwitch text-left="FULL" text-right="MINI" font-size="10px" v-model="openMiniGeroOnClick" style="margin: auto" />
+          <ToggleSwitch text-left="FULL" text-right="MINI" font-size="10px" v-model="openMiniGeroOnClick" :label="$t('settings.extensionClickAction')" style="margin: auto" />
+        </v-col>
+      </v-row>
+      <v-row no-gutters class="py-2">
+        <v-col cols="9" class="text-left">
+          <h3 style="color: white">{{ $t('settings.walletListBalances') }}</h3>
+          <span class="helper my-0">{{ $t('settings.walletListBalancesHelper') }}</span>
+        </v-col>
+        <v-col cols="3" style="display: flex;">
+          <ToggleSwitch text-left="OFF" text-right="ON" font-size="10px" v-model="walletListBalances" :label="$t('settings.walletListBalances')" style="margin: auto" />
         </v-col>
       </v-row>
       <!-- Only rendered when the dock could exist at all: with both flags off
@@ -59,7 +68,7 @@
           <span class="helper my-0">{{ $t('settings.supportChatButtonHelper') }}</span>
         </v-col>
         <v-col cols="3" style="display: flex;">
-          <ToggleSwitch text-left="OFF" text-right="ON" font-size="10px" v-model="supportChatButton" style="margin: auto" />
+          <ToggleSwitch text-left="OFF" text-right="ON" font-size="10px" v-model="supportChatButton" :label="$t('settings.supportChatButton')" style="margin: auto" />
         </v-col>
       </v-row>
       <v-row no-gutters class="py-2">
@@ -70,15 +79,15 @@
         <v-col cols="3" style="align-content: center;">
           <v-btn
             block
-            outlined
+            variant="outlined"
             color="white"
             @click="reSync"
             :disabled="reSyncLoading"
             :loading="reSyncLoading"
           >
             <v-icon
-              left
-              dark
+              start
+              theme="dark"
               class="mr-1"
             >
               mdi-sync
@@ -86,7 +95,7 @@
             <span class="capitalize">{{ $t('settings.reSync') }}</span>
             <template v-slot:loader>
               <span class="custom-loader">
-                <v-icon light>mdi-cached</v-icon>
+                <v-icon theme="light">mdi-cached</v-icon>
               </span>
             </template>
           </v-btn>
@@ -111,33 +120,33 @@
               {{ proofServerModeDisplay }}
             </p>
           </div>
-          <v-btn small outlined color="white" @click="router.push('/proof-server')">
+          <v-btn size="small" variant="outlined" color="white" @click="router.push('/proof-server')">
             {{ t('midnight.proofServerPage.openPage') }}
           </v-btn>
         </div>
       </template>
 
       <h2 class="text-left pb-2" style="color: #ff6464">{{ $t('settings.dangerZone') }}</h2>
-      <v-card outlined style="border-color: #ff6464; background-color: transparent!important;">
+      <v-card variant="outlined" style="border-color: #ff6464; background-color: transparent!important;">
         <v-card-text>
           <v-row no-gutters class="py-2">
             <v-col cols="9" class="text-left pr-1">
-              <h3 class="white--text">{{ $t('settings.deleteWallet') }}</h3>
-              <span class="helper my-0">{{ $t('settings.deleteWalletHelper') }}</span>
+              <h3 class="white--text">{{ $t(isAddedAccount ? 'accounts.removeAccount' : 'settings.deleteWallet') }}</h3>
+              <span class="helper my-0">{{ $t(isAddedAccount ? removeAccountCopy.helper : 'settings.deleteWalletHelper') }}</span>
             </v-col>
             <v-col cols="3" style="align-content: center;">
               <v-btn
-                text
+                variant="text"
                 class="px-1"
                 color="error"
                 @click="deleteWalletDialog = true"
                 :disabled="deleteWalletLoading"
                 :loading="deleteWalletLoading"
               >
-                <v-icon right class="mr-1 ml-0">
+                <v-icon end class="mr-1 ml-0">
                   mdi-delete
                 </v-icon>
-                {{ $t('settings.deleteWallet') }}
+                {{ $t(isAddedAccount ? 'accounts.removeAccount' : 'settings.deleteWallet') }}
               </v-btn>
             </v-col>
           </v-row>
@@ -147,18 +156,22 @@
         <v-card>
           <v-card-title>{{ $t('settings.deleteWalletConfirmTitle') }}</v-card-title>
           <v-card-text>
-            {{ $t('settings.deleteWalletConfirmMessage') }}
+            <template v-if="isAddedAccount">{{ $t(removeAccountCopy.explanation) }}</template>
+            <template v-else>{{ $t('settings.deleteWalletConfirmMessage') }}</template>
+            <p v-if="addedAccounts.length" class="mt-2 mb-0">
+              {{ $t('accounts.deleteGroupExplanation', { names: addedAccounts.map((account) => account.name).join(', ') }) }}
+            </p>
           </v-card-text>
           <v-card-actions>
             <v-spacer></v-spacer>
-            <v-btn color="error" text @click="deleteWalletDialog = false" :disabled="deleteWalletLoading">{{ $t('common.cancel') }}</v-btn>
+            <v-btn color="error" variant="text" @click="deleteWalletDialog = false" :disabled="deleteWalletLoading">{{ $t('common.cancel') }}</v-btn>
             <v-btn color="error" @click="deleteWalletConfirm" :disabled="deleteWalletLoading" :loading="deleteWalletLoading">{{ $t('common.yes') }}</v-btn>
             <v-spacer></v-spacer>
           </v-card-actions>
         </v-card>
       </v-dialog>
-    </v-layout>
-  </v-tab-item>
+    </div>
+  </v-window-item>
 </template>
 <script setup lang="ts">
 import { useTranslation } from '@/shared/composables/useTranslation';
@@ -166,6 +179,7 @@ const { t } = useTranslation();
 import { ref, computed, watch, onMounted, toRefs, getCurrentInstance } from 'vue';
 import snackbar from '@/plugins/snackbar';
 import { getTurnOff, setTurnOff } from '@bringweb3/chrome-extension-kit';
+import { forgetBringWalletAddress } from '@/chrome/bringAddressSharing';
 import networks from '@/utils/networks';
 import { Messaging } from '@/chrome/messaging';
 import { MessageTypes } from '@/models/MessageTypes';
@@ -173,13 +187,16 @@ import ToggleSwitch from '@/shared/components/ToggleSwitch.vue';
 import SubmitApiSettingsRow from '@/modules/dashboard/components/SubmitApiSettingsRow.vue';
 import { walletStore } from '@/stores/walletStore';
 import { midnightStore } from '@/stores/midnightStore';
-import { Blockchain } from '@/models/types';
+import { Blockchain, type Wallet } from '@/models/types';
 import { isFeatureNew, markFeatureAsSeen } from '@/shared/composables/useFeatureNotifications';
-import GeroStore from '@/stores/geroStore';
+import GeroStore, { geroStore } from '@/stores/geroStore';
+import { childAccounts, isHardwareWallet, parentWallet, walletDisplayName } from '@/shared/utils/walletAccount';
 import { agentDockPrefsStore } from '@/stores/agentDockPrefsStore';
 import { featureFlagsStore } from '@/stores/featureFlagsStore';
+import { geroProverOfferedHere, threadedProvingOfferedHere } from '@/chains/midnight/geroProverFlag';
 import { setWalletConfiguration } from '@/db/wallet-db';
 import cardStore from '@/stores/modules/card';
+import { clearCachedValues } from '@/services/walletLibrary/walletValues';
 
 // Define emits
 const emit = defineEmits(['loading']);
@@ -252,6 +269,20 @@ const isSupportChatAvailable = computed(
   () => featureFlagsStore.isCopilotEnabled() || featureFlagsStore.isLiveChatEnabled(),
 );
 
+// Wallet values in the wallet list (issue 1332), shown before any wallet is unlocked.
+// App-wide, so it is stored in gero-db, not in this wallet's config.
+const walletListBalances = computed({
+  get() {
+    return geroStore.config?.walletListBalances !== false;
+  },
+  set(on: boolean) {
+    if (!on) clearCachedValues();
+    GeroStore.setWalletListBalances(on).catch((error: unknown) => {
+      console.error('Failed to save the wallet list balances setting:', error);
+    });
+  },
+});
+
 const supportChatButton = computed({
   get() {
     return !agentDockPrefsStore.hidden;
@@ -283,6 +314,9 @@ const loadCashbackPopups = async () => {
 
 const updateCashbackPopups = async (val: boolean) => {
   await setTurnOff(val);
+  // Off also stops sharing the wallet address with Bring (the background checks
+  // the same opt-out): drop the copy Bring's worker already stored.
+  if (val) await forgetBringWalletAddress();
 };
 
 const reSync = async () => {
@@ -319,23 +353,50 @@ async function handleCardLogout(): Promise<void> {
   }
 }
 
+// Multi-account: an added account is removed on its own; deleting the wallet that
+// heads a group removes its added accounts with it, since they are listed under it.
+const loggedRecord = computed(() => (loggedWallet.value ? geroStore.wallets[loggedWallet.value.id] ?? loggedWallet.value : null));
+const isAddedAccount = computed(() => !!loggedRecord.value && !!parentWallet(loggedRecord.value, geroStore.wallets));
+// Where the removed account's funds stay: on the device, or with the recovery phrase.
+const removeAccountCopy = computed(() => (loggedRecord.value && isHardwareWallet(loggedRecord.value)
+  ? { helper: 'accounts.removeAccountHelper', explanation: 'accounts.removeAccountExplanation' }
+  : { helper: 'accounts.removeAccountHelperSeed', explanation: 'accounts.removeAccountExplanationSeed' }));
+const addedAccounts = computed(() => (loggedRecord.value && !isAddedAccount.value ? childAccounts(loggedRecord.value, geroStore.wallets) : []));
+
+// Logs in to `wallet`, as the drawer's account switcher does: within an unlocked
+// wallet, switching accounts asks for nothing.
+async function switchToWallet(wallet: Wallet): Promise<boolean> {
+  try {
+    const response = await Messaging.sendToBackgroundFromOptions({ method: MessageTypes.LOGIN, data: { wallet } });
+    return !!(response as { data?: { success?: boolean } } | undefined)?.data?.success;
+  } catch {
+    return false;
+  }
+}
+
 const deleteWalletConfirm = async () => {
   deleteWalletLoading.value = true;
-  const walletId = loggedWallet.value.id;
-  const name = loggedWallet.value.name;
+  const name = isAddedAccount.value ? walletDisplayName(loggedRecord.value!, geroStore.wallets) : loggedWallet.value.name;
+  const walletIds = [loggedWallet.value.id, ...addedAccounts.value.map((account) => account.id)];
+  // Removing an added account keeps the user in its wallet: switch to account #0 first,
+  // so the record being removed is never the logged one. Deleting account #0 logs out.
+  const head = isAddedAccount.value ? parentWallet(loggedRecord.value!, geroStore.wallets) : undefined;
 
   await handleCardLogout();
-  // Push notifications: queue the server-side unlink durably BEFORE the wallet record
-  // and its keys are deleted (the worker retries it on later starts if it fails now).
-  await Messaging.sendToBackgroundFromOptions({ method: MessageTypes.NOTIFY_WALLET_REMOVED, data: { walletId } });
-  // Midnight: drop this wallet's coin state, history and balances (PRIV-01).
-  // Also BEFORE removeWallet: the background reads the address from the record.
-  await Messaging.sendToBackgroundFromOptions({ method: MessageTypes.FORGET_MIDNIGHT_WALLET_DATA, data: { walletId } });
-  // Remove wallet from geroStore (this will also delete from database)
-  GeroStore.removeWallet(walletId);
+  const switched = head ? await switchToWallet(head) : false;
+  for (const walletId of walletIds) {
+    // Push notifications: queue the server-side unlink durably BEFORE the wallet record
+    // and its keys are deleted (the worker retries it on later starts if it fails now).
+    await Messaging.sendToBackgroundFromOptions({ method: MessageTypes.NOTIFY_WALLET_REMOVED, data: { walletId } });
+    // Midnight: drop this wallet's coin state, history and balances (PRIV-01).
+    // Also BEFORE removeWallet: the background reads the address from the record.
+    await Messaging.sendToBackgroundFromOptions({ method: MessageTypes.FORGET_MIDNIGHT_WALLET_DATA, data: { walletId } });
+    // Remove wallet from geroStore (this will also delete from database)
+    GeroStore.removeWallet(walletId);
+  }
 
-  // Then logout
-  await submitLogout();
+  // Then logout, unless the user is now on account #0
+  if (!switched) await submitLogout();
   deleteWalletDialog.value = false;
   deleteWalletLoading.value = false;
   snackbar.fireSuccess(t('settings.walletDeletedSuccess', { name }));
@@ -355,7 +416,11 @@ const { proofServer } = toRefs(midnightStore);
 
 const proofServerModeDisplay = computed(() => {
   switch (proofServer.value.mode) {
-    case 'local': return t('midnight.proofServer.localLabel');
+    // "This computer" is Gero Prover or the browser when the user chose that and it is on offer (walletProverFor's rule).
+    case 'local':
+      if (proofServer.value.localEngine === 'helper' && geroProverOfferedHere()) return t('midnight.prover.name');
+      if (proofServer.value.localEngine === 'browser' && threadedProvingOfferedHere()) return t('midnight.prover.engineBrowser');
+      return t('midnight.proofServer.localLabel');
     case 'zkpaas': return t('midnight.proofServer.zkpaasLabel');
     default: return t('midnight.proofServer.remoteLabel');
   }

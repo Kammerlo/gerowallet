@@ -1,7 +1,10 @@
-import { APIError, BITCOIN_METHOD, MIDNIGHT_METHOD, MidnightErrorCode, METHOD, SENDER, TARGET } from './config';
+import { APIError, APPROVAL_BUSY_MESSAGE, APPROVAL_LOCKED_MESSAGE, BITCOIN_METHOD, MIDNIGHT_METHOD, SOLANA_ACCOUNT_SIGNAL, SOLANA_METHOD, MidnightErrorCode, METHOD, SENDER, TARGET } from './config';
+import { toSolanaPageError } from '@/chains/solana/solanaDappProtocol';
 import { Cardano } from '@cardano-sdk/core';
 import { isOptionsSenderAllowed, isOwnExtensionPageSender, ownExtension } from './senderTrust';
 import { claimedOriginMatchesSender } from './originBinding';
+import { BITCOIN_DAPP_ENABLED, isDappMethodAvailable } from './bitcoinDappGate';
+import { toMidnightConnectorError } from './midnightConnectorError';
 
 interface Message {
   method?: string;
@@ -39,13 +42,6 @@ interface PortMessage {
 
 
 /**
- * Per-tab registry of side-panel onConnect listeners, so we can clean up
- * stale listeners when the same tab re-requests a side-panel interaction.
- */
-type PortConnectListener = (port: chrome.runtime.Port) => void;
-const sidePanelListeners: Map<number, PortConnectListener> = new Map();
-
-/**
  * Narrow an unknown background response to detect an `error` field without
  * resorting to `as any`.
  */
@@ -66,10 +62,12 @@ const MIDNIGHT_METHOD_VALUES: Set<string> = new Set(Object.values(MIDNIGHT_METHO
  * error shape depending on which connector originated the request:
  * CIP-30/Bitcoin/WalletConnect callers expect `APIError.Refused`
  * (`{code:-3, info:...}`); Midnight connector callers expect the
- * `@midnight-ntwrk/dapp-connector-api` shape
+ * `@midnightntwrk/dapp-connector-api` shape
  * (`{type:'DAppConnectorAPIError', code:'Rejected', reason, message}`) —
  * without this, a dapp doing spec-correct `error.code === 'Rejected'`
  * checking would fail to recognize a plain window-close as a normal decline.
+ * It stays a plain object here because chrome messaging cannot carry an
+ * Error; the page's `sendToContent` turns it into one (`toPageError`).
  */
 function popupDisconnectedError(request: Message): unknown {
   if (request.method && MIDNIGHT_METHOD_VALUES.has(request.method)) {
@@ -82,6 +80,37 @@ function popupDisconnectedError(request: Message): unknown {
   }
   return APIError.Refused;
 }
+
+/**
+ * The refusal for a request made while the approval popup still waits on another one.
+ * Same shapes as popupDisconnectedError, with the busy text instead of "disconnects".
+ */
+export function popupBusyError(request: Message): unknown {
+  if (request.method && MIDNIGHT_METHOD_VALUES.has(request.method)) {
+    return {
+      type: 'DAppConnectorAPIError',
+      code: MidnightErrorCode.Rejected,
+      reason: APPROVAL_BUSY_MESSAGE,
+      message: APPROVAL_BUSY_MESSAGE,
+    };
+  }
+  return { code: APIError.Refused.code, info: APPROVAL_BUSY_MESSAGE };
+}
+
+/**
+ * The rejection `sendToContent` hands the page for an error reply. Midnight
+ * connector methods get a spec `APIError` (an Error carrying type, code and
+ * reason; see midnightConnectorError.ts), since the reply crossed
+ * `window.postMessage` as a plain object. CIP-30, Bitcoin and WalletConnect
+ * callers keep the `{code, info}` object they expect.
+ */
+export function toPageError(method: string, error: unknown): unknown {
+  if (SOLANA_METHOD_VALUES.has(method)) return toSolanaPageError(error);
+  return MIDNIGHT_METHOD_VALUES.has(method) ? toMidnightConnectorError(error) : error;
+}
+
+/** Solana dApp methods: the page gets an Error carrying `code` (solanaDappProtocol.ts). */
+const SOLANA_METHOD_VALUES: ReadonlySet<string> = new Set(Object.values(SOLANA_METHOD));
 
 /**
  * Generic wrapper for responses from background script
@@ -208,62 +237,6 @@ class InternalController {
   };
 }
 
-class InternalSidePanelController {
-  port: chrome.runtime.Port;
-  tabId: number;
-
-  constructor(tabId: number) {
-    this.tabId = tabId;
-    if (chrome?.runtime) {
-      try {
-        this.port = chrome.runtime.connect({
-          name: 'internal-background-sidepanel-communication',
-        });
-
-        // Handle port disconnection
-        this.port.onDisconnect.addListener(() => {
-          if (chrome.runtime.lastError) {
-            console.warn('SidePanel port disconnected with error:', chrome.runtime.lastError.message);
-          }
-        });
-
-        if (!Number.isInteger(this.tabId)) {
-          console.error("SidePanelController: invalid or missing tabId in URL!");
-        }
-      } catch (error) {
-        console.warn('Error creating sidepanel runtime port:', error);
-      }
-    }
-  }
-
-  public async requestData(): Promise<PortMessage> {
-    return new Promise((resolve) => {
-      const self = this;
-
-      function messageHandler(response: PortMessage) {
-        self.port.onMessage.removeListener(messageHandler);
-        resolve(response);
-      }
-
-      self.port.onMessage.addListener(messageHandler);
-
-      self.port.postMessage({
-        tabId: this.tabId,
-        method: METHOD.requestData,
-      });
-    });
-  }
-
-  public async returnData({ data, error }: { data: unknown; error: unknown }) {
-    this.port.postMessage({
-      method: METHOD.returnData,
-      tabId: this.tabId,
-      data,
-      error,
-    });
-  }
-}
-
 type MessageSendResponse = (response?: unknown) => void;
 type BackgroundRequest = Message & { send?: chrome.runtime.MessageSender };
 type BackgroundHandler = (request: BackgroundRequest, sendResponse: MessageSendResponse) => void;
@@ -290,7 +263,9 @@ class BackgroundController {
           if (request.sender === SENDER.webpage && request.method && this.methodList[request.method]) {
             // The origin in the body is written inside the page's renderer; it
             // must match the browser-reported origin of the sending frame.
-            if (!claimedOriginMatchesSender(request.origin, sender)) {
+            // A gated-off dApp API stays off even when a page posts the request
+            // itself instead of going through a provider it can't see.
+            if (!claimedOriginMatchesSender(request.origin, sender) || !isDappMethodAvailable(request.method)) {
               sendResponse({ id: request.id, error: APIError.Refused, target: TARGET, sender: SENDER.extension });
               return true;
             }
@@ -339,6 +314,29 @@ export function toPageReply(response: unknown, requestId: unknown): Record<strin
     sender: SENDER.extension,
   };
 }
+
+/** Popup tabs waiting on a request: the method, and how many share it. */
+const popupWaiters = new Map<number, { method: string | undefined; count: number }>();
+/** Every request still waiting in a popup, with what declines it because the wallet locked. */
+const popupLockDecliners = new Set<() => void>();
+
+/**
+ * The refusal for a request still waiting in a popup when the wallet locks: Refused (-3)
+ * for CIP-30 and Bitcoin, Rejected for Midnight, saying the wallet was locked.
+ */
+export function popupLockedError(request: Message): unknown {
+  if (request.method && MIDNIGHT_METHOD_VALUES.has(request.method)) {
+    return {
+      type: 'DAppConnectorAPIError',
+      code: MidnightErrorCode.Rejected,
+      reason: APPROVAL_LOCKED_MESSAGE,
+      message: APPROVAL_LOCKED_MESSAGE,
+    };
+  }
+  return { code: APIError.Refused.code, info: APPROVAL_LOCKED_MESSAGE };
+}
+/** Connect prompts a dApp may fire several times; duplicates share one popup answer. */
+const POPUP_SHARED_METHODS = new Set<string | undefined>([METHOD.enable, MIDNIGHT_METHOD.connect, BITCOIN_METHOD.enable]);
 
 export const Messaging = {
   sendToBackgroundFromOptions: async function (request: Message) {
@@ -400,7 +398,7 @@ export const Messaging = {
         )
           return;
         window.removeEventListener('message', responseHandler);
-        if (response.error) reject(response.error);
+        if (response.error) reject(toPageError(method, response.error));
         else resolve(response);
       }
       window.addEventListener('message', responseHandler);
@@ -416,123 +414,105 @@ export const Messaging = {
       );
     });
   },
-  sendToPopupInternal: function (tabIdd: number, request: Message) {
-    return new Promise((resolve, _reject) => {
-      chrome.runtime.onConnect.addListener(function connectionHandler(port) {
+  /**
+   * Shows `request` in the approval popup open in tab `popupTabId` and answers
+   * exactly once: with the popup's returnData, or with the declined error when
+   * that popup closes (its tab is removed, or a port it used disconnects). The
+   * tab listener is registered up front, so a popup closed before its page
+   * connects still answers. A port belongs to this popup by its sender tab (or,
+   * without one, by the tab it speaks for): closing another request's popup
+   * never answers this one.
+   *
+   * One popup tab waits on one request. focusOrCreatePopup reuses an open popup
+   * with the same URL, so a second request for a tab already waiting would get
+   * the first one's answer (a signature made for another transaction); it is
+   * declined at once instead. Duplicate connect requests of the same method
+   * (dApps call enable() several times) may share the prompt and its answer.
+   */
+  sendToPopupInternal: function (popupTabId: number, request: Message) {
+    return new Promise((resolve) => {
+      const waiting = popupWaiters.get(popupTabId);
+      if (waiting && !(waiting.method === request.method && POPUP_SHARED_METHODS.has(request.method))) {
+        resolve({ target: TARGET, sender: SENDER.extension, error: popupBusyError(request) });
+        return;
+      }
+      popupWaiters.set(popupTabId, { method: request.method, count: (waiting?.count ?? 0) + 1 });
+      let answered = false;
+      const bound = new Map<chrome.runtime.Port, { message: (response: PortMessage) => void; disconnect: () => void }>();
+      const unbind = (port: chrome.runtime.Port) => {
+        const handlers = bound.get(port);
+        if (!handlers) return;
+        port.onMessage.removeListener(handlers.message);
+        port.onDisconnect.removeListener(handlers.disconnect);
+        bound.delete(port);
+      };
+      // A lock answers the dApp at once and closes the popup, which would otherwise
+      // sit on the wallet list with the dApp waiting until the user closed it.
+      const declineOnLock = () => {
+        answer({ target: TARGET, sender: SENDER.extension, error: popupLockedError(request) });
+        void Promise.resolve(chrome.tabs.remove(popupTabId)).catch(() => undefined);
+      };
+      popupLockDecliners.add(declineOnLock);
+      const answer = (response: unknown) => {
+        if (answered) return;
+        answered = true;
+        popupLockDecliners.delete(declineOnLock);
+        const entry = popupWaiters.get(popupTabId);
+        if (entry && --entry.count <= 0) popupWaiters.delete(popupTabId);
+        chrome.runtime.onConnect.removeListener(connectionHandler);
+        chrome.tabs.onRemoved.removeListener(tabsHandler);
+        for (const port of [...bound.keys()]) unbind(port);
+        resolve(response);
+      };
+      const declined = () => ({ target: TARGET, sender: SENDER.extension, error: popupDisconnectedError(request) });
+
+      function tabsHandler(tabId: number) {
+        if (tabId === popupTabId) answer(declined());
+      }
+
+      function connectionHandler(port: chrome.runtime.Port) {
         // Only handle connections from popup (not side panel)
         if (port.name !== 'internal-background-popup-communication') return;
         // Only our own extension pages may answer an approval: a content script
         // shares our sender.id, so the port name alone is not proof.
         if (!isOwnExtensionPageSender(port.sender, ownExtension())) return;
+        // A popup page's port names its tab: another popup's port is never ours.
+        const senderTab = port.sender?.tab?.id;
+        if (senderTab !== undefined && senderTab !== popupTabId) return;
 
-        let resolved = false;
-        function cleanup() {
-          if (!resolved) {
-            resolved = true;
-            chrome.runtime.onConnect.removeListener(connectionHandler);
-            port.onMessage.removeListener(messageHandler);
-          }
-        }
-
-        function messageHandler(response: PortMessage) {
-          if (response.tabId !== tabIdd) return;
+        let spokeForPopup = senderTab === popupTabId;
+        const message = (response: PortMessage) => {
+          if (response.tabId !== popupTabId) return;
+          spokeForPopup = true;
           if (response.method === METHOD.requestData) {
-            // Create a deep copy of the request to prevent mutations from affecting the original
-            // This is critical for transaction signing to ensure each signing attempt gets fresh data
-            const requestCopy = JSON.parse(JSON.stringify(request));
-            port.postMessage(requestCopy);
+            // Deep copy so a signing attempt never sees a mutated request.
+            port.postMessage(JSON.parse(JSON.stringify(request)));
           }
-          if (response.method === METHOD.returnData) {
-            cleanup();
-            resolve(response);
-          }
-          chrome.tabs.onRemoved.addListener(function tabsHandler(tabId) {
-            if (tabIdd !== tabId) return;
-            cleanup();
-            resolve({
-              target: TARGET,
-              sender: SENDER.extension,
-              error: popupDisconnectedError(request),
-            });
-            chrome.tabs.onRemoved.removeListener(tabsHandler);
-          });
-        }
-
-        // Resolve with a refused/declined error if the popup port disconnects
-        // without returning data (user closed the window).
-        port.onDisconnect.addListener(() => {
-          cleanup();
-          resolve({
-            target: TARGET,
-            sender: SENDER.extension,
-            error: popupDisconnectedError(request),
-          });
-        });
-
-        port.onMessage.addListener(messageHandler);
-      });
-    });
-  },
-  sendToSidePanelInternal: function (tabIdd: number, request: Message) {
-    return new Promise((resolve) => {
-      // Remove any existing listener for this tab before adding a new one
-      // This prevents old listeners from responding with stale request data
-      const staleListener = sidePanelListeners.get(tabIdd);
-      if (staleListener) {
-        chrome.runtime.onConnect.removeListener(staleListener);
+          if (response.method === METHOD.returnData) answer(response);
+        };
+        // The user closed this popup (or its page died) without answering.
+        const disconnect = () => {
+          if (spokeForPopup) answer(declined());
+          else unbind(port);
+        };
+        bound.set(port, { message, disconnect });
+        port.onMessage.addListener(message);
+        port.onDisconnect.addListener(disconnect);
       }
-
-      function connectionHandler(port: chrome.runtime.Port) {
-        // Approval answers must come from our own side panel page, never from a
-        // content-script port (same sender.id, http(s) url).
-        if (!isOwnExtensionPageSender(port.sender, ownExtension())) return;
-        function messageHandler(response: PortMessage) {
-          if (response.tabId !== tabIdd) return;
-          if (response.method === METHOD.requestData) {
-            // Create a deep copy of the request to prevent mutations
-            const requestCopy = JSON.parse(JSON.stringify(request));
-            port.postMessage(requestCopy);
-          }
-          if (response.method === METHOD.returnData) {
-            cleanup();
-            resolve(response);
-          }
-        }
-
-        function disconnectHandler() {
-          cleanup();
-          // Resolve with a refused/declined error when the side panel closes
-          // without a response.
-          resolve({
-            target: TARGET,
-            sender: SENDER.extension,
-            error: popupDisconnectedError(request),
-            data: undefined
-          });
-        }
-
-        function cleanup() {
-          port.onMessage.removeListener(messageHandler);
-          port.onDisconnect.removeListener(disconnectHandler);
-          chrome.runtime.onConnect.removeListener(connectionHandler);
-          // Clean up listener tracking
-          if (sidePanelListeners.get(tabIdd) === connectionHandler) {
-            sidePanelListeners.delete(tabIdd);
-          }
-        }
-
-        port.onMessage.addListener(messageHandler);
-        port.onDisconnect.addListener(disconnectHandler);
-      }
-
-      // Track the listener so we can remove it later
-      sidePanelListeners.set(tabIdd, connectionHandler);
 
       chrome.runtime.onConnect.addListener(connectionHandler);
+      chrome.tabs.onRemoved.addListener(tabsHandler);
     });
   },
+  /**
+   * The wallet locked: answer every request still waiting in an approval popup with
+   * the locked refusal and close its popup. Nothing was signed for them, and nothing
+   * can be until the user unlocks and the dApp asks again.
+   */
+  declinePopupApprovalsOnLock: function (): void {
+    for (const decline of [...popupLockDecliners]) decline();
+  },
   createInternalController: () => new InternalController(),
-  createInternalSidePanelController: (tabid: number) => new InternalSidePanelController(tabid),
   createProxyController: () => {
     // listen to events from background
     if (chrome?.runtime) {
@@ -551,6 +531,13 @@ export const Messaging = {
           !response.event
         )
           return;
+
+        // Carries no data (SOLANA_ACCOUNT_SIGNAL): every page gets it, and only a page connected
+        // to the new account learns anything, by asking (injectSolana.ts).
+        if (response.event === SOLANA_ACCOUNT_SIGNAL) {
+          window.dispatchEvent(new CustomEvent(`${TARGET}${SOLANA_ACCOUNT_SIGNAL}`));
+          return;
+        }
 
         const whitelisted = await Messaging.sendToBackground({
           method: METHOD.isWhitelisted,
@@ -598,11 +585,16 @@ export const Messaging = {
       // signData/BITCOIN_METHOD.signPsbt(s)/signMessage handlers in
       // background.ts). The encryption-keys calls open a side-panel prompt
       // the same way and are gated in background the same way.
+      const bitcoinFastPath = BITCOIN_DAPP_ENABLED && (
+        request.method === BITCOIN_METHOD.enable ||
+        request.method === BITCOIN_METHOD.isEnabled ||
+        request.method === BITCOIN_METHOD.signPsbt ||
+        request.method === BITCOIN_METHOD.signPsbts ||
+        request.method === BITCOIN_METHOD.signMessage
+      );
       if (
         request.method === METHOD.enable ||
         request.method === METHOD.isEnabled ||
-        request.method === BITCOIN_METHOD.enable ||
-        request.method === BITCOIN_METHOD.isEnabled ||
         request.method === MIDNIGHT_METHOD.connect ||
         request.method === METHOD.signTx ||
         request.method === METHOD.cip9002SignTx ||
@@ -615,9 +607,17 @@ export const Messaging = {
         request.method === MIDNIGHT_METHOD.signData ||
         request.method === MIDNIGHT_METHOD.makeTransfer ||
         request.method === MIDNIGHT_METHOD.balanceUnsealedTransaction ||
-        request.method === BITCOIN_METHOD.signPsbt ||
-        request.method === BITCOIN_METHOD.signPsbts ||
-        request.method === BITCOIN_METHOD.signMessage
+        request.method === MIDNIGHT_METHOD.balanceSealedTransaction ||
+        request.method === MIDNIGHT_METHOD.makeIntent ||
+        // Solana: `available` gates the page's own registration, `connect` is its own
+        // approval gate, and `signMessage` checks the whitelist in its handler.
+        request.method === SOLANA_METHOD.available ||
+        request.method === SOLANA_METHOD.connect ||
+        request.method === SOLANA_METHOD.signMessage ||
+        request.method === SOLANA_METHOD.signTransaction ||
+        request.method === SOLANA_METHOD.signAndSendTransaction ||
+        request.method === SOLANA_METHOD.signIn ||
+        bitcoinFastPath
       ) {
         Messaging.sendToBackground({
           ...request,

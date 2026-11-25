@@ -1,6 +1,5 @@
 import { ref, computed, toRefs, watch, onUnmounted } from 'vue';
 import { useTranslation } from '@/shared/composables/useTranslation';
-import i18n, { getLocaleCode } from '@/plugins/i18n';
 import snackbar from '@/plugins/snackbar';
 import { Messaging } from '@/chrome/messaging';
 import { MessageTypes } from '@/models/MessageTypes';
@@ -20,8 +19,17 @@ import {
  * importing this composable, which pulls in Vue, snackbar and the stores.
  */
 export { PROOF_SERVER_DOCKER_TAG, PROOF_SERVER_DOCKER_COMMAND } from '@/chains/midnight/midnightConfig';
-import { isLedger9Network, midnightProofServerCommand } from '@/chains/midnight/midnightConfig';
-import { isLoopbackProverUrl, localUrlForNetwork } from '@/chains/midnight/midnightProvingTarget';
+import {
+  isLedger9Network,
+  midnightProofServerCommand,
+  midnightProofServerTag,
+  midnightProofServerVersionLine,
+} from '@/chains/midnight/midnightConfig';
+import { midnightLedgerOrNewest, midnightNetworkName } from '@/chains/midnight/midnightLedger';
+import { markProofServerLedger9NoticeDone } from '@/chains/midnight/proofServerLedger9Notice';
+import { isLoopbackProverUrl, localUrlForNetwork, walletProverFor, type LocalProvingEngine } from '@/chains/midnight/midnightProvingTarget';
+import { geroProverOfferedHere, threadedProvingOfferedHere } from '@/chains/midnight/geroProverFlag';
+import { refreshGeroProver } from '@/chains/midnight/geroProverState';
 
 
 export type ProofServerMode = 'remote' | 'local' | 'zkpaas';
@@ -30,7 +38,8 @@ export type ProofServerMode = 'remote' | 'local' | 'zkpaas';
  * `notConfigured` is zkPaaS-only: the mode is selected but there is no API
  * key (and no override URL) yet, so there is nothing to health-check.
  */
-export type ProofServerHealthStatus = 'checking' | 'detected' | 'notDetected' | 'notConfigured';
+/** `wrongVersion`: a local server that answers but runs another ledger's release. */
+export type ProofServerHealthStatus = 'checking' | 'detected' | 'notDetected' | 'notConfigured' | 'wrongVersion';
 
 /** Health-poll cadence per mode: localhost is free to poll; the Arkhia
  * gateway is a metered third-party API, so poll it an order of magnitude
@@ -39,32 +48,14 @@ const HEALTH_POLL_INTERVAL_MS: Record<'local' | 'zkpaas', number> = {
   local: 4_000,
   zkpaas: 30_000,
 };
-
 /**
- * Coarse "Xs/Xm/Xh/Xd ago" label (matches the convention already used by
- * MidnightTransactionsCard/MempoolExplorer/etc. — extracted here so the
- * proof-server page and dashboard widget share one copy instead of adding a
- * sixth ad hoc version).
+ * Gero Prover is a program the browser starts to ask and stops again, so its
+ * status is read seldom: polling it like a URL would keep it running.
  */
-export function formatRelativeTime(timestamp: number): string {
-  if (!timestamp) return '';
-  const diffSec = Math.floor((Date.now() - timestamp) / 1000);
-  // Other languages get the platform's own short form ("hace 3 min", "ahora");
-  // English keeps the compact "3m ago" the rest of the app uses.
-  if (i18n.locale !== 'us') {
-    const rtf = new Intl.RelativeTimeFormat(getLocaleCode(i18n.locale), { numeric: 'auto', style: 'short' });
-    if (diffSec < 5) return rtf.format(0, 'second');
-    if (diffSec < 60) return rtf.format(-diffSec, 'second');
-    if (diffSec < 3600) return rtf.format(-Math.floor(diffSec / 60), 'minute');
-    if (diffSec < 86400) return rtf.format(-Math.floor(diffSec / 3600), 'hour');
-    return rtf.format(-Math.floor(diffSec / 86400), 'day');
-  }
-  if (diffSec < 5) return 'now';
-  if (diffSec < 60) return `${diffSec}s ago`;
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
-  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
-  return `${Math.floor(diffSec / 86400)}d ago`;
-}
+const HELPER_POLL_INTERVAL_MS = 5 * 60_000;
+
+// The coarse "3m ago" label, shared with the wallet list (src/shared/utils/relativeTime.ts).
+export { formatRelativeTime } from '@/shared/utils/relativeTime';
 
 /**
  * Shared proof-server settings logic (mode, local URL, Arkhia zkPaaS
@@ -103,13 +94,37 @@ export function useMidnightProofServer() {
     }
   }
 
+  /** Gero Prover (the desktop helper) is offered: the `isGeroProverEnabled` flag. */
+  const helperOffered = computed(() => geroProverOfferedHere());
+  /** "In this browser" is offered: the `isMidnightThreadedProvingEnabled` flag. */
+  const browserOffered = computed(() => threadedProvingOfferedHere());
+
   const proofServerMode = computed<ProofServerMode>({
     get: () => proofServer.value.mode,
     set: (mode) => {
       if (mode === proofServer.value.mode) return;
-      void saveProofServer({ mode });
+      // First time on "This computer" with a no-Docker way on offer: start with
+      // the one that needs no install, else Gero Prover. A stored choice
+      // (Docker included) is never changed here.
+      const first: LocalProvingEngine | undefined = browserOffered.value ? 'browser' : helperOffered.value ? 'helper' : undefined;
+      const firstLocal = mode === 'local' && !!first && proofServer.value.localEngine === undefined;
+      void saveProofServer(firstLocal ? { mode, localEngine: first } : { mode });
     },
   });
+
+  /** What "local" proves with, as the user chose it and as it is on offer. */
+  const localEngine = computed<LocalProvingEngine>(() => {
+    const stored = proofServer.value.localEngine;
+    if (stored === 'helper' && helperOffered.value) return 'helper';
+    if (stored === 'browser' && browserOffered.value) return 'browser';
+    return 'docker';
+  });
+
+  async function setLocalEngine(engine: LocalProvingEngine) {
+    if (proofServer.value.mode === 'local' && proofServer.value.localEngine === engine) return;
+    await saveProofServer({ mode: 'local', localEngine: engine });
+    restartHealthPollingIfActive();
+  }
 
   // ── Drafts: field edits buffer locally and persist on blur ──────────────
 
@@ -197,6 +212,19 @@ export function useMidnightProofServer() {
 
   const walletNetwork = computed(() => walletStore.loggedWallet?.network);
 
+  /**
+   * A send from the active wallet would be proved by Gero Prover: the same
+   * rule the send uses (`walletProverFor`), so the status shown is the status
+   * of the prover that would be used. A chain still on ledger 8 keeps the
+   * Docker server even with the helper chosen.
+   */
+  const localProver = computed(() => walletProverFor(
+    walletNetwork.value ?? '', proofServer.value, 'unshielded', { helper: helperOffered.value, browser: browserOffered.value },
+  ));
+  const usesHelper = computed(() => localProver.value === 'helper');
+  /** The same, for "In this browser": the prover inside the extension makes every proof. */
+  const usesBrowser = computed(() => proofServer.value.mode === 'local' && localProver.value === 'device');
+
   /** Effective Arkhia endpoint (override, else per-network default). Shown
    * as the URL field's placeholder so "automatic" is a visible URL, not a
    * mystery. */
@@ -218,8 +246,21 @@ export function useMidnightProofServer() {
   const lastCheckedAt = ref<number | null>(null);
   /** Round-trip time of the last health check, or null before the first one. */
   const lastCheckLatencyMs = ref<number | null>(null);
+  /** The release a local server reported at the last check, when it said. */
+  const serverVersion = ref<string | null>(null);
+  /** The releases the active wallet's chain needs: `9.0.x`. */
+  const requiredVersion = computed(() => midnightProofServerVersionLine(midnightLedgerOrNewest(walletNetwork.value)));
   let healthPollTimer: ReturnType<typeof setInterval> | null = null;
-  let healthCheckInFlight = false;
+  /**
+   * Each (re)start of polling is a new generation. A check reports only if no
+   * restart came while it ran, and a check of an older generation never holds
+   * back a new one. Otherwise a Docker probe started before the flag store
+   * loaded (or before the user switched engine) could finish after the switch
+   * to Gero Prover and leave "Not detected" until the next poll, minutes later.
+   */
+  let healthCheckGeneration = 0;
+  /** The generation of the check now running, or null. */
+  let inFlightGeneration: number | null = null;
 
   /**
    * The health-check target for the CURRENT mode, or null when there is
@@ -240,26 +281,66 @@ export function useMidnightProofServer() {
     return null;
   }
 
+  async function runHelperCheck(generation: number) {
+    inFlightGeneration = generation;
+    const startedAt = Date.now();
+    try {
+      const snapshot = await refreshGeroProver();
+      if (generation !== healthCheckGeneration) return;
+      serverVersion.value = snapshot.connection === 'wrong-version' ? snapshot.version ?? null : null;
+      healthStatus.value = snapshot.connection === 'connected' ? 'detected'
+        : snapshot.connection === 'wrong-version' ? 'wrongVersion' : 'notDetected';
+      lastCheckedAt.value = Date.now();
+      lastCheckLatencyMs.value = lastCheckedAt.value - startedAt;
+    } finally {
+      if (inFlightGeneration === generation) inFlightGeneration = null;
+    }
+  }
+
   async function runHealthCheck() {
-    if (healthCheckInFlight) return;
+    // A check of this generation is already running; an older one is not waited for.
+    if (inFlightGeneration === healthCheckGeneration) return;
+    const generation = healthCheckGeneration;
+    if (usesHelper.value) {
+      await runHelperCheck(generation);
+      return;
+    }
+    if (usesBrowser.value) {
+      // The prover is part of the extension: there is nothing to reach.
+      healthStatus.value = 'detected';
+      serverVersion.value = null;
+      lastCheckedAt.value = Date.now();
+      lastCheckLatencyMs.value = null;
+      return;
+    }
     const target = currentHealthTarget();
     if (!target) {
       healthStatus.value = proofServer.value.mode === 'zkpaas' ? 'notConfigured' : 'notDetected';
       return;
     }
-    healthCheckInFlight = true;
+    inFlightGeneration = generation;
     const startedAt = Date.now();
     try {
-      const { checkProofServerHealth } = await import('@/chains/midnight/midnightLocalProver');
+      const { checkProofServerHealth, checkProofServerVersion } = await import('@/chains/midnight/midnightLocalProver');
       const healthy = await checkProofServerHealth(target.url, {
         headers: target.headers,
         acceptNotFound: target.acceptNotFound,
       });
-      healthStatus.value = healthy ? 'detected' : 'notDetected';
+      // A local server's release must match the chain's ledger: one for the
+      // other ledger answers /health and only fails when it proves. zkPaaS is
+      // Arkhia's to keep current, and its gateway relays only the proving routes.
+      const version = healthy && proofServer.value.mode === 'local'
+        ? await checkProofServerVersion(target.url, midnightLedgerOrNewest(walletNetwork.value))
+        : null;
+      if (generation !== healthCheckGeneration) return;
+      serverVersion.value = version && version.status !== 'unknown' ? version.version : null;
+      // Already on a ledger 9 release: the update notice has nothing left to say.
+      if (version?.status === 'match' && midnightLedgerOrNewest(walletNetwork.value) === 9) markProofServerLedger9NoticeDone();
+      healthStatus.value = !healthy ? 'notDetected' : version?.status === 'mismatch' ? 'wrongVersion' : 'detected';
       lastCheckedAt.value = Date.now();
       lastCheckLatencyMs.value = lastCheckedAt.value - startedAt;
     } finally {
-      healthCheckInFlight = false;
+      if (inFlightGeneration === generation) inFlightGeneration = null;
     }
   }
 
@@ -272,13 +353,14 @@ export function useMidnightProofServer() {
 
   function startHealthPolling() {
     stopHealthPolling();
+    healthCheckGeneration += 1;
     healthStatus.value = 'checking';
     void runHealthCheck();
     const mode = proofServer.value.mode;
-    if (mode === 'remote') return;
+    if (mode === 'remote' || usesBrowser.value) return;
     healthPollTimer = setInterval(() => {
       void runHealthCheck();
-    }, HEALTH_POLL_INTERVAL_MS[mode]);
+    }, usesHelper.value ? HELPER_POLL_INTERVAL_MS : HEALTH_POLL_INTERVAL_MS[mode]);
   }
 
   function restartHealthPollingIfActive() {
@@ -288,6 +370,8 @@ export function useMidnightProofServer() {
   // Switching wallets across ledgers changes which local server is relevant,
   // so re-check rather than keep showing the other server's status.
   watch(() => isLedger9Network(walletNetwork.value), () => { restartHealthPollingIfActive(); });
+  // Docker and Gero Prover are checked differently and at different rates.
+  watch([usesHelper, usesBrowser], () => { restartHealthPollingIfActive(); });
 
   async function testConnection() {
     testingConnection.value = true;
@@ -303,6 +387,7 @@ export function useMidnightProofServer() {
       case 'detected': return t('midnight.proofServer.statusDetected');
       case 'notDetected': return t('midnight.proofServer.statusNotDetected');
       case 'notConfigured': return t('midnight.proofServer.zkpaasKeyMissing');
+      case 'wrongVersion': return t('midnight.proofServer.statusWrongVersion', { version: serverVersion.value ?? '' });
       default: return t('midnight.proofServer.statusChecking');
     }
   });
@@ -327,14 +412,27 @@ export function useMidnightProofServer() {
     proofServer,
     proofServerMode,
     proofServerSaving,
+    /** Gero Prover is offered (the flag). Off, every surface is as it was before the helper. */
+    helperOffered,
+    /** "In this browser" is offered (the flag). */
+    browserOffered,
+    localEngine,
+    setLocalEngine,
+    usesHelper,
+    usesBrowser,
     localUrlDraft,
     localUrlError,
     onLocalUrlBlur,
     localUrlLedger9Draft,
     localUrlLedger9Error,
     onLocalUrlLedger9Blur,
-    /** Which ledger the active wallet is on, so the page can label the relevant server. */
+    /** Which ledger the active wallet's chain runs, so the page can label the relevant server. */
     activeLedger9: computed(() => isLedger9Network(walletNetwork.value)),
+    /** The network and server release the page names for it. */
+    activeServer: computed(() => ({
+      network: midnightNetworkName(walletNetwork.value ?? ''),
+      tag: midnightProofServerTag(walletNetwork.value),
+    })),
     zkpaasUrlDraft,
     zkpaasUrlError,
     onZkpaasUrlBlur,
@@ -346,6 +444,9 @@ export function useMidnightProofServer() {
     zkpaasConfigured,
     arkhiaDashboardUrl: ARKHIA_DASHBOARD_URL,
     dockerRunCommand: computed(() => midnightProofServerCommand(walletStore.loggedWallet?.network)),
+    /** The release the last check read from a local server, when it said. */
+    serverVersion,
+    requiredVersion,
     healthStatus,
     healthStatusLabel,
     testingConnection,

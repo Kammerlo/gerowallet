@@ -1,18 +1,17 @@
 <template>
-  <v-btn class="px-1" :icon="!!!title" :text="!!title" :x-small="xSmall" :small="small" :large="large" :x-large="xLarge" :color="colorB" @click.stop="copy" :style="xSmall && !title ? { width: '16px', height: '16px', marginTop: '0px'} : {}">
+  <v-btn class="px-1" :icon="!title" variant="text" :size="buttonSize" :color="colorB" :aria-label="iconOnlyName" :title="iconOnlyName" @click.stop="copy" :style="xSmall && !title ? { width: '16px', height: '16px', marginTop: '0px'} : {}">
     <v-avatar v-if="avatar" :size="size" style="margin-right: 2px">
-      <v-img :src="avatar" :alt="$t('common.avatar')" contain />
+      <v-img :src="avatar" :alt="$t('common.avatar')"  />
     </v-avatar>
     <span v-if="title" class="mr-1" style="text-transform: none">{{title}}</span>
-    <v-icon :x-small="xSmall" :small="small" :large="large" :x-large="xLarge">
+    <v-icon :size="iconSize">
       {{ icon }}
     </v-icon>
   </v-btn>
 </template>
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue';
-
-
+import { useTranslation } from '@/shared/composables/useTranslation';
 
 const props = defineProps({
   value: {
@@ -48,13 +47,43 @@ const props = defineProps({
     required: false,
   },
   avatar: {
-    type: [Object, String],
+    type: String,
     required: false,
-  }
+  },
+  /** What an icon-only button is announced as and shows on hover ("Copy to clipboard" when omitted). A titled button is named by its title. */
+  label: {
+    type: String,
+    required: false,
+  },
 });
 
-const icon = ref('mdi-content-copy');
+const { t } = useTranslation();
+const copied = ref(false);
+const icon = computed(() => (copied.value ? 'mdi-check' : 'mdi-content-copy'));
 const colorB = ref<string | undefined>(undefined);
+
+// An icon has no text for a screen reader to read, so the button needs a name; it says "Copied" while the check mark shows.
+const iconOnlyName = computed(() => {
+  if (props.title) return undefined;
+  if (copied.value) return t('common.copied');
+  return props.label || t('common.copyToClipboard');
+});
+
+const buttonSize = computed(() => {
+  if (props.xSmall) return 'x-small';
+  if (props.small) return 'small';
+  if (props.large) return 'large';
+  if (props.xLarge) return 'x-large';
+  return 'default';
+});
+
+const iconSize = computed(() => {
+  if (props.xSmall) return 12;
+  if (props.small) return 16;
+  if (props.large) return 36;
+  if (props.xLarge) return 40;
+  return 24;
+});
 
 const size = computed(() => {
   if (props.xSmall) return 12
@@ -66,10 +95,10 @@ const size = computed(() => {
 
 const copy = async () => {
   await navigator.clipboard.writeText(props.value)
-  icon.value = 'mdi-check'
+  copied.value = true
   colorB.value = 'green'
   setTimeout(() => {
-    icon.value = 'mdi-content-copy'
+    copied.value = false
     colorB.value = props.color
   }, 1000)
 };

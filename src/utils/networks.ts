@@ -1,15 +1,85 @@
 import { Blockchain, Network, Provider } from '@/models/types';
+import { SLOTS_PER_EPOCH } from '@/shared/utils/transaction';
 import {
   CIP113_ALLOWED_NETWORKS,
   CIP113_BASE_MAINNET as CIP113_DEPLOYMENTS_MAINNET,
   CIP113_BASE_PREPROD as CIP113_DEPLOYMENTS_PREPROD,
   CIP113_BASE_PREVIEW as CIP113_DEPLOYMENTS_PREVIEW,
+  CIP113_GLOBAL_MAINNET as CIP113_GLOBAL_DEPLOYMENTS_MAINNET,
+  CIP113_GLOBAL_PREPROD as CIP113_GLOBAL_DEPLOYMENTS_PREPROD,
+  CIP113_GLOBAL_PREVIEW as CIP113_GLOBAL_DEPLOYMENTS_PREVIEW,
+  CIP113_REGISTRY_MAINNET as CIP113_REGISTRY_DEPLOYMENTS_MAINNET,
+  CIP113_REGISTRY_PREPROD as CIP113_REGISTRY_DEPLOYMENTS_PREPROD,
+  CIP113_REGISTRY_PREVIEW as CIP113_REGISTRY_DEPLOYMENTS_PREVIEW,
+  CIP113_SEND_ALLOWED_NETWORKS,
+  CIP113_TRANSFER_MAINNET as CIP113_TRANSFER_DEPLOYMENTS_MAINNET,
+  CIP113_TRANSFER_PREPROD as CIP113_TRANSFER_DEPLOYMENTS_PREPROD,
+  CIP113_TRANSFER_PREVIEW as CIP113_TRANSFER_DEPLOYMENTS_PREVIEW,
 } from '@/utils/cip113Deployments';
+import {
+  NFT_MARKET_ALLOWED_NETWORKS,
+  NFT_MARKET_DEPLOYMENTS_MAINNET as NFT_MARKET_LISTED_MAINNET,
+  NFT_MARKET_DEPLOYMENTS_PREPROD as NFT_MARKET_LISTED_PREPROD,
+  type NftMarketDeployment,
+} from '@/utils/nftMarketDeployments';
 import cardanoBlueLogo from '@/assets/svg/cardano-blue.svg';
 import cardanoSvg from '@/assets/svg/cardano.svg';
-import apexSvg from '@/assets/svg/ap3x.svg';
 import midnightLogo from '@/assets/svg/midnight.svg';
 import bitcoinLogo from '@/assets/bitcoin-logo.svg';
+import solanaLogo from '@/assets/svg/solana.svg';
+
+/** Solana entries share everything but their network, title and ticker. Every feature is off until it's built. */
+function solanaNetwork(network: string, title: string, networkId: number, ticker: string): NetworkInfo {
+  return {
+    icon: solanaLogo,
+    // The Solana gradient avatar (assets solanaSvg, iconResolver 'solana').
+    iconColor: 'solana',
+    title,
+    blockchain: Blockchain.SOLANA,
+    network,
+    // Ledger, Trezor and Keystone (chains/solana/solanaHardwarePolicy.ts).
+    supportedHardware: true,
+    networkId,
+    currencySymbol: ticker,
+    currencyTicker: ticker,
+    currencyName: network === Network.MAINNET ? 'Solana' : 'Solana Devnet',
+    currencyDescription: 'Solana Native Currency',
+    currencyImage: solanaLogo,
+    protocolParams: {
+      min_fee_a: 0,
+      min_fee_b: 0,
+      max_tx_size: 1232,
+      min_utxo_value: '0',
+      key_deposit: '0',
+      pool_deposit: '0',
+      max_val_size: 0,
+      price_mem: 0,
+      price_step: 0,
+      coins_per_utxo_size: '0',
+    },
+    geroPool: '',
+    defaultProvider: Provider.UNDEFINED,
+    cashbackSupport: false,
+    stakingSupport: false,
+    governanceSupport: false,
+    daoSupport: false,
+    // Off until the Solana send flow exists: every other send path is Cardano/Bitcoin-shaped.
+    transactionSupport: false,
+    swapSupport: false,
+    buySupport: false,
+    perpetualsSupport: false,
+    geroCardSupport: false,
+    goMiningSupport: false,
+    babylonSupport: false,
+    ordinalsSupport: false,
+    thorchainSupport: false,
+    mempoolSupport: false,
+    lightningSupport: false,
+    networkParams: {
+      networkMagic: 0,
+    },
+  };
+}
 
 export interface NetworkInfo {
   icon: string;
@@ -59,6 +129,16 @@ export interface NetworkInfo {
   // drain (see cip113Deployments.ts). Empty means CIP-113 is
   // unavailable on this network, and it fails closed.
   programmableLogicBaseScriptHashes?: string[];
+  // CIP-113 registry node policies: only a policy minted as a node NFT under one of these is
+  // a CIP-113 token (see cip113Deployments.ts). Empty means nothing is ever registered.
+  cip113RegistryPolicyIds?: string[];
+  // CIP-113 `programmable_logic_global` stake scripts, withdrawn in every transfer.
+  cip113GlobalScriptHashes?: string[];
+  // CIP-113 core `transfer` stake scripts. Empty where Gero's Send is unsupported.
+  cip113TransferScriptHashes?: string[];
+  // Gero NFT market listing-contract deployments, newest version first (see
+  // nftMarketDeployments.ts). Empty means the market is unavailable on this network.
+  nftMarketDeployments?: readonly NftMarketDeployment[];
   /**
    * RealFi Earn (USDr / sUSDr yield) availability for this network.
    *
@@ -70,6 +150,8 @@ export interface NetworkInfo {
   realFiSupport?: boolean;
   networkParams: {
     networkMagic: number;
+    /** Shelley genesis slotLength (converted to milliseconds) and epochLength. */
+    slotTiming?: { slotLengthMs: number; slotsPerEpoch: number };
   }
 }
 
@@ -89,6 +171,58 @@ function normalizeCip113BaseScriptHashes(hashes: readonly string[]): string[] {
 const CIP113_BASE_MAINNET: string[] = normalizeCip113BaseScriptHashes(CIP113_DEPLOYMENTS_MAINNET);
 const CIP113_BASE_PREPROD: string[] = normalizeCip113BaseScriptHashes(CIP113_DEPLOYMENTS_PREPROD);
 const CIP113_BASE_PREVIEW: string[] = normalizeCip113BaseScriptHashes(CIP113_DEPLOYMENTS_PREVIEW);
+// Same 56-hex shape check for the registry policies.
+const CIP113_REGISTRY_MAINNET: string[] = normalizeCip113BaseScriptHashes(CIP113_REGISTRY_DEPLOYMENTS_MAINNET);
+const CIP113_REGISTRY_PREPROD: string[] = normalizeCip113BaseScriptHashes(CIP113_REGISTRY_DEPLOYMENTS_PREPROD);
+const CIP113_REGISTRY_PREVIEW: string[] = normalizeCip113BaseScriptHashes(CIP113_REGISTRY_DEPLOYMENTS_PREVIEW);
+// And for the PLG and core transfer stake scripts.
+const CIP113_GLOBAL_MAINNET: string[] = normalizeCip113BaseScriptHashes(CIP113_GLOBAL_DEPLOYMENTS_MAINNET);
+const CIP113_GLOBAL_PREPROD: string[] = normalizeCip113BaseScriptHashes(CIP113_GLOBAL_DEPLOYMENTS_PREPROD);
+const CIP113_GLOBAL_PREVIEW: string[] = normalizeCip113BaseScriptHashes(CIP113_GLOBAL_DEPLOYMENTS_PREVIEW);
+const CIP113_TRANSFER_MAINNET: string[] = normalizeCip113BaseScriptHashes(CIP113_TRANSFER_DEPLOYMENTS_MAINNET);
+const CIP113_TRANSFER_PREPROD: string[] = normalizeCip113BaseScriptHashes(CIP113_TRANSFER_DEPLOYMENTS_PREPROD);
+const CIP113_TRANSFER_PREVIEW: string[] = normalizeCip113BaseScriptHashes(CIP113_TRANSFER_DEPLOYMENTS_PREVIEW);
+
+// Deployments come from nftMarketDeployments.ts. Re-validated here for the same reason as the
+// CIP-113 hashes (the script hash and out-ref are taken as granted downstream), plus the
+// contract's parameter review rules from docs/rules.md, which the contract does not enforce
+// itself. An entry that fails any check is dropped, so a mistyped literal fails closed. The
+// result is a copy, newest version first, one entry per script hash.
+function normalizeNftMarketDeployments(
+  deployments: readonly NftMarketDeployment[],
+  feeAddressPattern: RegExp,
+): NftMarketDeployment[] {
+  const byScriptHash = new Map<string, NftMarketDeployment>();
+  for (const entry of deployments) {
+    const scriptHash = typeof entry.scriptHash === 'string' ? entry.scriptHash.trim().toLowerCase() : '';
+    const referenceScript = typeof entry.referenceScript === 'string' ? entry.referenceScript.trim().toLowerCase() : '';
+    const feeAddress = typeof entry.feeAddress === 'string' ? entry.feeAddress.trim() : '';
+    const { version, feeBps, minFeeLovelace, maxFeeLovelace } = entry;
+    if (
+      !/^[0-9a-f]{56}$/.test(scriptHash)
+      || !/^[0-9a-f]{64}#\d+$/.test(referenceScript)
+      || !feeAddressPattern.test(feeAddress)
+      || !Number.isInteger(version) || version < 1
+      || !Number.isInteger(feeBps) || feeBps <= 0 || feeBps > 1000
+      || typeof minFeeLovelace !== 'bigint' || minFeeLovelace < 0n
+      || !(maxFeeLovelace === null || (typeof maxFeeLovelace === 'bigint' && maxFeeLovelace >= minFeeLovelace))
+    ) {
+      continue;
+    }
+    if (!byScriptHash.has(scriptHash)) {
+      byScriptHash.set(scriptHash, { ...entry, scriptHash, referenceScript, feeAddress });
+    }
+  }
+  return Array.from(byScriptHash.values()).sort((a, b) => b.version - a.version);
+}
+
+// A fee address is checked by its prefix (a mainnet list takes `addr1`, the testnet lists
+// `addr_test1`), its bech32 character set and a minimum length; the bech32 checksum is not
+// verified here.
+const MAINNET_ADDRESS = /^addr1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{50,}$/;
+const TESTNET_ADDRESS = /^addr_test1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{50,}$/;
+const NFT_MARKET_MAINNET: NftMarketDeployment[] = normalizeNftMarketDeployments(NFT_MARKET_LISTED_MAINNET, MAINNET_ADDRESS);
+const NFT_MARKET_PREPROD: NftMarketDeployment[] = normalizeNftMarketDeployments(NFT_MARKET_LISTED_PREPROD, TESTNET_ADDRESS);
 
 
 export default {
@@ -136,11 +270,16 @@ export default {
       mempoolSupport: false,
       lightningSupport: false,
       programmableLogicBaseScriptHashes: CIP113_BASE_MAINNET,
+      cip113RegistryPolicyIds: CIP113_REGISTRY_MAINNET,
+      cip113GlobalScriptHashes: CIP113_GLOBAL_MAINNET,
+      cip113TransferScriptHashes: CIP113_TRANSFER_MAINNET,
+      nftMarketDeployments: NFT_MARKET_MAINNET,
       // RealFi launched on mainnet 2026-10-01. Still behind isRealFiEnabled: this says
       // the network CAN reach RealFi, the flag says whether it is switched on.
       realFiSupport: true,
       networkParams: {
-        networkMagic: 764824073
+        networkMagic: 764824073,
+        slotTiming: { slotLengthMs: 1_000, slotsPerEpoch: SLOTS_PER_EPOCH },
       }
     },
     {
@@ -185,11 +324,16 @@ export default {
       mempoolSupport: false,
       lightningSupport: false,
       programmableLogicBaseScriptHashes: CIP113_BASE_PREPROD,
+      cip113RegistryPolicyIds: CIP113_REGISTRY_PREPROD,
+      cip113GlobalScriptHashes: CIP113_GLOBAL_PREPROD,
+      cip113TransferScriptHashes: CIP113_TRANSFER_PREPROD,
+      nftMarketDeployments: NFT_MARKET_PREPROD,
       // RealFi runs its public testnet on Cardano preprod; this is the only
       // network the Earn surface is reachable from today.
       realFiSupport: true,
       networkParams: {
-        networkMagic: 1
+        networkMagic: 1,
+        slotTiming: { slotLengthMs: 1_000, slotsPerEpoch: SLOTS_PER_EPOCH },
       }
     },
     {
@@ -234,102 +378,11 @@ export default {
       mempoolSupport: false,
       lightningSupport: false,
       programmableLogicBaseScriptHashes: CIP113_BASE_PREVIEW,
+      cip113RegistryPolicyIds: CIP113_REGISTRY_PREVIEW,
+      cip113GlobalScriptHashes: CIP113_GLOBAL_PREVIEW,
+      cip113TransferScriptHashes: CIP113_TRANSFER_PREVIEW,
       networkParams: {
         networkMagic: 2
-      }
-    },
-    {
-      icon: apexSvg,
-      iconColor: 'orange',
-      title: 'Apex Prime Mainnet',
-      blockchain: Blockchain.APEX_PRIME,
-      network: Network.MAINNET,
-      supportedHardware: false,
-      networkId: 1,
-      currencySymbol: 'Â',
-      currencyTicker: 'AP3X',
-      currencyName: 'Apex Fusion',
-      currencyDescription: 'Apex Fusion Native Token',
-      currencyImage: apexSvg,
-      protocolParams: {
-        min_fee_a: 47,
-        min_fee_b: 158298,
-        max_tx_size: 16384,
-        min_utxo_value: "0",
-        key_deposit: "2000000",
-        pool_deposit: "300000000",
-        max_val_size: 5000,
-        price_mem: 0.0577,
-        price_step: 0.0000721,
-        coins_per_utxo_size: "4310"
-      },
-      geroPool: 'pool13k76f7tt46psnhp75cwnfg5dtkjvwq64fg53tp2zthnzqyge58k',
-      defaultProvider: Provider.KOIOS,
-      cashbackSupport: false,
-      stakingSupport: true,
-      governanceSupport: false,
-      daoSupport: false,
-      transactionSupport:true,
-      swapSupport: false,
-      buySupport: false,
-      perpetualsSupport: false,
-      geroCardSupport: false,
-      goMiningSupport: false,
-      babylonSupport: false,
-      ordinalsSupport: false,
-      thorchainSupport: false,
-      mempoolSupport: false,
-      lightningSupport: false,
-      networkParams: {
-        networkMagic: 764824073
-      }
-    },
-    {
-      icon: apexSvg,
-      iconColor: 'orange',
-      title: 'Apex Vector Mainnet',
-      blockchain: Blockchain.APEX_VECTOR,
-      network: Network.MAINNET,
-      supportedHardware: false,
-      networkId: 1,
-      currencySymbol: 'Â',
-      currencyTicker: 'AP3X',
-      currencyName: 'Apex Fusion',
-      currencyDescription: 'Apex Fusion Native Token',
-      currencyImage: apexSvg,
-      // Live values from yaci-apex-vector-mainnet /api/v1/epochs/latest/parameters (epoch 233)
-      protocolParams: {
-        min_fee_a: 45,
-        min_fee_b: 156253,
-        max_tx_size: 16384,
-        min_utxo_value: "0",
-        key_deposit: "500000000",
-        pool_deposit: "5000000000000",
-        max_val_size: 5000,
-        price_mem: 0.0577,
-        price_step: 0.0000721,
-        coins_per_utxo_size: "4310"
-      },
-      geroPool: '',
-      defaultProvider: Provider.KOIOS,
-      cashbackSupport: false,
-      // Apex Vector has no delegated staking — hide the Staking page/nav on it.
-      stakingSupport: false,
-      governanceSupport: false,
-      daoSupport: false,
-      transactionSupport:true,
-      swapSupport: false,
-      buySupport: false,
-      perpetualsSupport: false,
-      geroCardSupport: false,
-      goMiningSupport: false,
-      babylonSupport: false,
-      ordinalsSupport: false,
-      thorchainSupport: false,
-      mempoolSupport: false,
-      lightningSupport: false,
-      networkParams: {
-        networkMagic: 764824073  // Apex Vector cardano-node shelley/byron genesis (RequiresNoMagic)
       }
     },
     // Bitcoin visibility is gated by the isBitcoinEnabled feature flag (gero-sync),
@@ -427,7 +480,9 @@ export default {
       buySupport: false,
       perpetualsSupport: false,
       geroCardSupport: false,
-      goMiningSupport: false,
+      // GoMining's sandbox takes order payments in testnet BTC. The page asks
+      // gero-backend which network it serves and refuses any other.
+      goMiningSupport: true,
       babylonSupport: true,
       ordinalsSupport: false,
       thorchainSupport: false,
@@ -437,21 +492,22 @@ export default {
         networkMagic: 0x0709110B  // Bitcoin testnet magic bytes
       }
     },
-    // Midnight Stagenet (testnet — replaced preview, retired by Nexus 2026-09-06)
+    // Midnight Preview (testnet, relaunched as a new ledger 9 chain on
+    // 2026-11-06). It replaced Stagenet, whose wallets moved here (gero-db v18).
     {
       icon: midnightLogo,
       iconColor: 'grey',
-      title: 'Midnight Stagenet',
+      title: 'Midnight Preview',
       blockchain: Blockchain.MIDNIGHT,
-      network: Network.STAGENET,
+      network: Network.PREVIEW,
       // No hardware wallet support: Midnight ZK proof generation requires the
       // secret key in cleartext, which Ledger/Trezor cannot expose.
       supportedHardware: false,
       networkId: 0,
       currencySymbol: 'tNIGHT',
       currencyTicker: 'tNIGHT',
-      currencyName: 'Midnight Stagenet',
-      currencyDescription: 'Midnight Stagenet Network Token',
+      currencyName: 'Midnight Preview',
+      currencyDescription: 'Midnight Preview Network Token',
       currencyImage: midnightLogo,
       // Midnight uses Substrate fee model (DUST), not Cardano protocol params.
       // These fields stay zeroed; Midnight-specific parameters live elsewhere.
@@ -584,6 +640,12 @@ export default {
         networkMagic: 0
       }
     },
+    // Solana: behind isSolanaEnabled. While it is off, NetworkSelector leaves the family
+    // out entirely (no "Soon" tile). Nexus and Gero Sync serve mainnet and devnet only.
+    // Mainnet stays comingSoon until sync and send ship; Devnet is pickable in dev mode only
+    // (NetworkSelector needs a live mainnet for regular users).
+    { ...solanaNetwork(Network.MAINNET, 'Solana Mainnet', 0, 'SOL'), comingSoon: true },
+    solanaNetwork(Network.DEVNET, 'Solana Devnet', 1, 'SOL'),
   ]  as NetworkInfo[],
   resolveNetwork(chain: string, network: string): NetworkInfo {
     return this.networks.find(element => element.blockchain === chain && element.network === network);
@@ -710,8 +772,55 @@ export default {
     }
     return this.resolveNetwork(chain, network)?.programmableLogicBaseScriptHashes || []
   },
+  // Behind the same two gates as the PLB hashes: with no PLB there is nothing to check.
+  resolveCip113RegistryPolicyIds(chain: string, network: string): string[] {
+    if (this.resolveProgrammableLogicBaseScriptHashes(chain, network).length === 0) {
+      return []
+    }
+    return this.resolveNetwork(chain, network)?.cip113RegistryPolicyIds || []
+  },
+  // Behind the same two gates as the PLB hashes.
+  resolveCip113GlobalScriptHashes(chain: string, network: string): string[] {
+    if (this.resolveProgrammableLogicBaseScriptHashes(chain, network).length === 0) {
+      return []
+    }
+    return this.resolveNetwork(chain, network)?.cip113GlobalScriptHashes || []
+  },
+  /**
+   * The scripts Gero's own Send runs, or null where Send is unsupported. Four gates, all
+   * build-time: the two PLB gates, CIP113_SEND_ALLOWED_NETWORKS, and a listed PLG and core
+   * transfer hash.
+   */
+  resolveCip113TransferScripts(chain: string, network: string): { base: string[]; global: string[]; transfer: string[] } | null {
+    if (!CIP113_SEND_ALLOWED_NETWORKS.includes(network)) {
+      return null
+    }
+    const base = this.resolveProgrammableLogicBaseScriptHashes(chain, network)
+    const global = this.resolveCip113GlobalScriptHashes(chain, network)
+    const transfer = base.length === 0 ? [] : this.resolveNetwork(chain, network)?.cip113TransferScriptHashes || []
+    if (base.length === 0 || global.length === 0 || transfer.length === 0) {
+      return null
+    }
+    return { base, global, transfer }
+  },
   resolveProgrammableTokenSupport(chain: string, network: string): boolean {
     return this.resolveProgrammableLogicBaseScriptHashes(chain, network).length > 0
+  },
+  // The Gero NFT market's listing-contract deployments, newest first: new listings use index 0,
+  // older ones stay listed until their listings drain. Support is derived from the list.
+  resolveNftMarketDeployments(chain: string, network: string): readonly NftMarketDeployment[] {
+    if (!chain || !network) {
+      return []
+    }
+    // Allowlist first, before the configured deployments are even consulted: a list on its own
+    // must never be enough to bring a network up. See NFT_MARKET_ALLOWED_NETWORKS.
+    if (!NFT_MARKET_ALLOWED_NETWORKS.includes(network)) {
+      return []
+    }
+    return this.resolveNetwork(chain, network)?.nftMarketDeployments || []
+  },
+  isNftMarketSupported(chain: string, network: string): boolean {
+    return this.resolveNftMarketDeployments(chain, network).length > 0
   },
   resolveDaoSupport(chain: string, network: string): boolean {
     if (!chain || !network) {
@@ -724,6 +833,15 @@ export default {
       return false
     }
     return this.resolveNetwork(chain, network)?.transactionSupport
+  },
+  /**
+   * Whether the Transactions page has a history view for this chain: every chain with
+   * transactionSupport, and Solana, whose history page needs no Cardano-shaped send path
+   * (its transactionSupport stays off for those).
+   */
+  resolveTransactionHistorySupport(chain: string, network: string): boolean {
+    return this.resolveTransactionsSupport(chain, network)
+      || (chain === Blockchain.SOLANA && !!this.resolveNetwork(chain, network));
   },
   resolveSwapSupport(chain: string, network: string): boolean {
     if (!chain || !network) {

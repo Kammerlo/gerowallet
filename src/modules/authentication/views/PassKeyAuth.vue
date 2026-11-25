@@ -1,31 +1,32 @@
 <template>
   <v-app>
     <v-container fluid fill-height class="pa-0">
-      <v-row align="center" justify="center" class="fill-height">
+      <v-row   class="fill-height align-center justify-center">
         <v-col cols="12" class="text-center">
           <v-card flat class="transparent">
             <v-card-text>
-              <div class="mb-4">
-                <v-avatar size="80" color="primary">
-                  <v-img :src="assets.passKeySvg" contain width="50" height="50" />
-                </v-avatar>
+              <!-- A small tinted tile, not a solid disc: the popup window is small, and the mark
+                   only says which kind of check this is. -->
+              <div class="passkey-mark mb-4" aria-hidden="true">
+                <img :src="assets.passKeySvg" alt="" class="passkey-mark__icon" />
               </div>
 
-              <h2 class="mb-2">{{ $t('security.authenticateWithPassKey') }}</h2>
-              <p class="text--secondary">{{ $t('security.passkeyAuthInProgress') }}</p>
+              <h2 class="t-heading mb-2">{{ $t('security.authenticateWithPassKey') }}</h2>
+              <p class="t-body-sm passkey-sub">{{ $t('security.passkeyAuthInProgress') }}</p>
 
               <v-progress-circular
                 v-if="loading"
                 indeterminate
                 color="primary"
-                size="50"
+                size="32"
+                width="3"
                 class="mt-4"
               />
 
               <v-alert
                 v-if="error"
                 type="error"
-                text
+                variant="text"
                 class="mt-4"
               >
                 {{ error }}
@@ -45,6 +46,7 @@ import assets from '@/utils/assets';
 import { getDb } from '@/db/wallet-db';
 import { decryptSpendingPasswordWithPrf, decryptPrivateKeyWithPrf } from '@/shared/utils/webauthn-prf';
 import { evaluateWalletPrf } from '@/shared/utils/passkeyPrf';
+import { secretsWallet, secretsWalletId } from '@/shared/utils/walletAccount';
 
 const loading = ref(true);
 const error = ref('');
@@ -87,18 +89,21 @@ onMounted(async () => {
       // wallet. Resolve it by explicit `walletId`, exactly as mpcPrf does for
       // its pre-switch unlock; without the param this is the logged-in wallet
       // as before.
+      // An added account's PassKey and secrets are its account #0's.
       const rawTargetId = urlParams.get('walletId');
-      let target: { id: number; webAuthnCredentialId?: string; webAuthnTransports?: AuthenticatorTransport[] } | undefined = wallet;
+      let target: { id: number; secretsWalletId?: number; webAuthnCredentialId?: string; webAuthnTransports?: AuthenticatorTransport[] } | undefined = wallet;
       if (rawTargetId) {
         const { getAllWallets } = await import('@/db/gero-db');
-        target = (await getAllWallets())[Number(rawTargetId)];
-        if (!target) throw new Error('Wallet not found');
+        const wallets = await getAllWallets();
+        const record = wallets[Number(rawTargetId)];
+        if (!record) throw new Error('Wallet not found');
+        target = secretsWallet(record, wallets);
       }
       if (!target?.webAuthnCredentialId) {
         throw new Error('PRF wallet not properly configured');
       }
       const prfOutput = await evaluateWalletPrf({
-        id: target.id,
+        id: secretsWalletId(target),
         webAuthnCredentialId: target.webAuthnCredentialId,
         webAuthnTransports: target.webAuthnTransports,
       });
@@ -115,7 +120,7 @@ onMounted(async () => {
       const privateKeyBytes = await decryptPrivateKeyWithPrf(
         wallet.prfEncryptedPrivateKey,
         wallet.webAuthnCredentialId,
-        wallet.id.toString()
+        secretsWalletId(wallet).toString()
       );
 
       resultPayload = {
@@ -136,7 +141,9 @@ onMounted(async () => {
       const targetWalletId = urlParams.get('walletId');
       if (targetWalletId) {
         const { getAllWallets } = await import('@/db/gero-db');
-        const target = (await getAllWallets())[Number(targetWalletId)];
+        const wallets = await getAllWallets();
+        const record = wallets[Number(targetWalletId)];
+        const target = record ? secretsWallet(record, wallets) : undefined;
         credentialId = target?.webAuthnCredentialId;
         saltId = target?.mpcPrfSaltId;
       }
@@ -153,8 +160,8 @@ onMounted(async () => {
       };
     } else {
       // Default: Decrypt spending password using PRF
-      // Get database config
-      const db = await getDb(wallet.id);
+      // Get database config (account #0's for an added account)
+      const db = await getDb(secretsWalletId(wallet));
       const configTable = db.table('config');
 
       // Get WebAuthn credential ID
@@ -173,7 +180,7 @@ onMounted(async () => {
       const decryptedPassword = await decryptSpendingPasswordWithPrf(
         encryptedPasswordConfig.value,
         credentialConfig.value,
-        wallet.id
+        secretsWalletId(wallet).toString()
       );
 
       resultPayload = {
@@ -264,5 +271,26 @@ onMounted(async () => {
 <style scoped>
 .fill-height {
   min-height: 100vh;
+}
+
+.passkey-mark {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 56px;
+  height: 56px;
+  margin: 0 auto;
+  border: 1px solid var(--g-hairline-2);
+  border-radius: var(--g-r-card);
+  background: color-mix(in srgb, var(--g-accent) 14%, transparent);
+}
+
+.passkey-mark__icon {
+  width: 26px;
+  height: 26px;
+}
+
+.passkey-sub {
+  color: var(--g-text-2);
 }
 </style>

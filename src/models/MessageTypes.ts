@@ -8,6 +8,22 @@ export enum MessageTypes {
   SIGN_BITCOIN_TX_HARDWARE = 'SIGN_BITCOIN_TX_HARDWARE',
   SEND_BITCOIN = 'SEND_BITCOIN',
   SYNC_BITCOIN = 'SYNC_BITCOIN',
+  /** Fee per level for a SOL transfer (chrome/solanaSend.ts). */
+  SOLANA_SEND_QUOTE = 'SOLANA_SEND_QUOTE',
+  /** Gero's own SOL send: the worker checks, signs and submits (chrome/solanaSend.ts). */
+  SEND_SOLANA = 'SEND_SOLANA',
+  /** What an SPL token send would do (the worker plans and simulates it; nothing is held). */
+  SOLANA_TOKEN_SEND_QUOTE = 'SOLANA_TOKEN_SEND_QUOTE',
+  /** Gero's own SPL token send from a password or PassKey wallet (chrome/solanaTokenSend.ts). */
+  SEND_SOLANA_TOKEN = 'SEND_SOLANA_TOKEN',
+  /** Hardware Solana send, step 1: the worker checks and builds the transfer message for the device. */
+  PREPARE_SOLANA_SEND = 'PREPARE_SOLANA_SEND',
+  /** Hardware Solana send, step 2: the device's signature over that message; the worker submits. */
+  SUBMIT_SOLANA_SEND = 'SUBMIT_SOLANA_SEND',
+  /** Side panel only: sign a dApp's approved `solana:signMessage` bytes with the logged Solana account. */
+  SIGN_SOLANA_MESSAGE = 'SIGN_SOLANA_MESSAGE',
+  /** Side panel only: sign a dApp transaction the worker previewed (consumes its allowance). */
+  SIGN_SOLANA_TRANSACTION = 'SIGN_SOLANA_TRANSACTION',
   BABYLON_STAKE = 'BABYLON_STAKE',
   SUBMIT_TX = 'SUBMIT_TX',
   REQUEST_CROSS_DEVICE_SIGNATURE = 'REQUEST_CROSS_DEVICE_SIGNATURE',
@@ -26,6 +42,9 @@ export enum MessageTypes {
   GET_PAIRING_QR = 'GET_PAIRING_QR',
   GET_PAIRING_STATUS = 'GET_PAIRING_STATUS',
   VERIFY_SPENDING_PASSWORD = 'VERIFY_SPENDING_PASSWORD',
+  // "Add account" for a recovery-phrase or Google wallet: the xpub of another of
+  // its accounts. Only the public key comes back; see chrome/addAccountKeys.ts.
+  DERIVE_ACCOUNT_XPUB = 'DERIVE_ACCOUNT_XPUB',
   // Live support chat: one-time-per-wallet identity handshake. BG asks Nexus for a
   // nonce, CIP-8 signs the challenge subject with the wallet's STAKE key (same
   // machinery as PRODUCE_DEVICE_REGISTER_PROOF), and returns the pseudonymous
@@ -48,6 +67,7 @@ export enum MessageTypes {
   LOGOUT = 'LOGOUT',
   LOCK = 'LOCK',
   UNLOCK = 'UNLOCK',
+  BACKGROUND_READY = 'BACKGROUND_READY',
   VERIFY_PRE_LOGIN_UNLOCK = 'VERIFY_PRE_LOGIN_UNLOCK',
   RESYNC = 'RESYNC',
   SYNC_VIA_REST = 'SYNC_VIA_REST',
@@ -123,6 +143,8 @@ export enum MessageTypes {
   // connected browser context, mirroring ACCEPT_MIDNIGHT_SHIELDED_PROVING_CONSENT
   // above. See midnightStore.setProofServer.
   SET_MIDNIGHT_PROOF_SERVER = 'SET_MIDNIGHT_PROOF_SERVER',
+  /** Gero Prover (desktop helper for Midnight proofs): status and controls. Extension pages only. */
+  GERO_PROVER = 'GERO_PROVER',
   // Midnight: submit a fully-signed (and proven, for shielded) transaction via
   // Nexus's /tx/submit relay. Nexus forwards to the Midnight RPC node and
   // returns the txHash + status (Submitted / InBlock / Finalized).
@@ -140,7 +162,7 @@ export enum MessageTypes {
   //   2. Derives the Cardano payment key at CIP-1852 / 1815' / account / 0 / 0.
   //   3. Signs the supplied Cardano tx CBOR with that key.
   //   4. Submits the signed tx to the Cardano network corresponding to the
-  //      Midnight wallet's network (midnight-stagenet → cardano-preprod, etc.).
+  //      Midnight wallet's network (midnight-preview → cardano-preview, etc.).
   // Returns the tx hash. Used by `DustRegistrationDialog` for native registration.
   SIGN_AND_SUBMIT_DUST_REGISTRATION_TX = 'SIGN_AND_SUBMIT_DUST_REGISTRATION_TX',
   // Midnight: force a full re-sync from block 0. Clears both halves of the warm
@@ -154,6 +176,8 @@ export enum MessageTypes {
   // and push it back. Deduplicated by hash: the confirmed entry from gero-sync
   // replaces it when it arrives.
   ADD_MIDNIGHT_PENDING_TX = 'ADD_MIDNIGHT_PENDING_TX',
+  DISMISS_MIDNIGHT_PENDING_TX = 'DISMISS_MIDNIGHT_PENDING_TX',
+  CHECK_MIDNIGHT_PENDING_TX = 'CHECK_MIDNIGHT_PENDING_TX',
   // DApp Connector: called by DAppOverlay.vue's Midnight signData branch
   // (side-panel bundle, after the user approves + authenticates) to actually
   // sign the dapp's data with the mandatory midnight_signed_message: prefix.
@@ -163,6 +187,27 @@ export enum MessageTypes {
   // dapp's proven, unbound tx + the user's credential to the background,
   // which funds, fee-pays, signs and seals it (walletBg.balanceMidnightConnectorTransaction).
   BALANCE_MIDNIGHT_CONNECTOR_TX = 'BALANCE_MIDNIGHT_CONNECTOR_TX',
+  // Side panel → background: build, sign and seal the DApp Connector
+  // `makeIntent` swap intent the user approved. The worker re-validates the
+  // request and answers `{ tx, segmentId }`.
+  BUILD_MIDNIGHT_CONNECTOR_INTENT = 'BUILD_MIDNIGHT_CONNECTOR_INTENT',
+  // Gero's fee station (Gero pays the DUST fee of a send for an ADA staker, midnightStation.ts).
+  // STATUS: can it be offered (no credential). SEAL: check, sign and seal the send with no fee,
+  // getting the day's vouchers first when none is held. REDEEM: spend one voucher on the sealed bytes.
+  MIDNIGHT_STATION_STATUS = 'MIDNIGHT_STATION_STATUS',
+  MIDNIGHT_STATION_SEAL = 'MIDNIGHT_STATION_SEAL',
+  MIDNIGHT_STATION_REDEEM = 'MIDNIGHT_STATION_REDEEM',
+  // Direct P2P swap of public Midnight tokens (midnightSwap9.ts), extension pages only.
+  // MAKE: seal an offer from the logged wallet's coins (payFees false) and record it.
+  // INSPECT: read an offer's terms from its bytes, for the taker. TAKE: complete a reviewed
+  // offer, pay the DUST fee and submit. WITHDRAW: re-send the offered coins to the wallet
+  // itself. LIST: the wallet's own offers with their status. LISTED: note an offer as listed with Gero.
+  MIDNIGHT_SWAP_MAKE_OFFER = 'MIDNIGHT_SWAP_MAKE_OFFER',
+  MIDNIGHT_SWAP_INSPECT_OFFER = 'MIDNIGHT_SWAP_INSPECT_OFFER',
+  MIDNIGHT_SWAP_TAKE_OFFER = 'MIDNIGHT_SWAP_TAKE_OFFER',
+  MIDNIGHT_SWAP_WITHDRAW_OFFER = 'MIDNIGHT_SWAP_WITHDRAW_OFFER',
+  MIDNIGHT_SWAP_LIST_OFFERS = 'MIDNIGHT_SWAP_LIST_OFFERS',
+  MIDNIGHT_SWAP_MARK_LISTED = 'MIDNIGHT_SWAP_MARK_LISTED',
   // Sent by ChangePasswordDialog after a spending-password change. The DB
   // ciphertext is rotated, but the in-memory copies still hold the OLD blob:
   // the background WalletBg (used to sign) and walletStore.loggedWallet (used to
@@ -183,7 +228,18 @@ export enum MessageTypes {
   NOTIFY_INBOX_READ = 'NOTIFY_INBOX_READ', // page -> worker: one e, or all (B-M3 bell)
   NOTIFY_INBOX_CLEAR = 'NOTIFY_INBOX_CLEAR',
   NOTIFY_WATCH_ORDERS = 'NOTIFY_WATCH_ORDERS', // swap widget -> worker: register a submitted swap for fill/cancel alerts
+  // Market dialog -> worker, after a list, reprice or move went through: have gero-sync watch the new Gero
+  // listing for a sale (`nft_sold`). `{ walletId?, ownerPkh?, listingRefs }`; the worker uses the LOGGED wallet and
+  // a listing it verified itself, and only compares what the page names (listingWatch.ts). Extension pages only.
+  NOTIFY_WATCH_LISTINGS = 'NOTIFY_WATCH_LISTINGS',
   NOTIFY_INTRO_ANSWER = 'NOTIFY_INTRO_ANSWER', // page -> worker: the offer to turn notifications on was answered (notifyIntro.ts)
+  // Broadcast announcements (services/announcements). Extension pages only. The worker is the only
+  // one that fetches, verifies and stores them; a page can only ask for a refresh, mark one read,
+  // dismiss the banner and set which kinds it wants. No message carries announcement content.
+  ANNOUNCEMENTS_REFRESH = 'ANNOUNCEMENTS_REFRESH',
+  ANNOUNCEMENT_READ = 'ANNOUNCEMENT_READ', // { id } or {} for all
+  ANNOUNCEMENT_DISMISS_BANNER = 'ANNOUNCEMENT_DISMISS_BANNER', // { id }
+  ANNOUNCEMENTS_SET_PREFS = 'ANNOUNCEMENTS_SET_PREFS', // { off: ('product' | 'news')[] }
   // The CIP-113 signing refusal for a signer outside the worker (Trezor over WebUSB,
   // trezorDispatch.ts): the refusal index lives in the worker, so it asks before signing.
   // Answers { success, refused }. Extension-page-only (senderTrust).
@@ -194,6 +250,32 @@ export enum MessageTypes {
   CIP113_SIGN_HOLD = 'CIP113_SIGN_HOLD',
   // The dashboard's Reveal: spending password in, per-unit confidential note aggregates out (cip113RevealRequest.ts).
   CIP113_REVEAL_AMOUNTS = 'CIP113_REVEAL_AMOUNTS',
+  // Gero's own Send of a CIP-113 token: { unit, quantity, recipientAddress } → the worker
+  // chooses the inputs, has Nexus build, verifies, and allows that one transaction id to be
+  // signed once. Answers { success, result: { txCbor, txId, summary } } or { success: false,
+  // error, errorCode }. Extension-page-only (senderTrust).
+  CIP113_PREPARE_TRANSFER = 'CIP113_PREPARE_TRANSFER',
+  // NFT rescue: cancel the wallet's own stuck listings and offers at the closed marketplace's
+  // two legacy contracts. { refs: ['txHash#index', ...] } (1 to 10) → the worker checks the
+  // refs belong to the wallet, has Nexus build the cancel, and verifies the CBOR (legacyCancelVerify).
+  // Answers { success, result: { txCbor, txId, summary } } or { success: false, error, errorCode }.
+  // The page then signs those exact bytes. Extension-page-only (senderTrust).
+  LEGACY_LISTING_PREPARE_CANCEL = 'LEGACY_LISTING_PREPARE_CANCEL',
+  // Gero NFT market: the worker turns what the user asked for into one verified, unsigned market
+  // transaction (nftMarket/marketPrepare.ts) and allows exactly that transaction id to be signed
+  // once. The page sends the thing and the price, never an address, key or input:
+  //   LIST     { unit, priceLovelace (decimal text), confirmRoyaltyAboveCap? }
+  //   REPRICE  { ref: 'txHash#index', priceLovelace, confirmRoyaltyAboveCap? }
+  //   CANCEL   { ref }
+  //   BUY      { ref }
+  //   MIGRATE  { legacyRef, priceLovelace, confirmRoyaltyAboveCap? }   (mainnet only)
+  // Answers { success, result: { txCbor, txId, summary } } or { success: false, error, errorCode,
+  // ...details }; the page then signs those exact bytes. Extension-page-only (senderTrust).
+  NFT_MARKET_PREPARE_LIST = 'NFT_MARKET_PREPARE_LIST',
+  NFT_MARKET_PREPARE_REPRICE = 'NFT_MARKET_PREPARE_REPRICE',
+  NFT_MARKET_PREPARE_CANCEL = 'NFT_MARKET_PREPARE_CANCEL',
+  NFT_MARKET_PREPARE_BUY = 'NFT_MARKET_PREPARE_BUY',
+  NFT_MARKET_PREPARE_MIGRATE = 'NFT_MARKET_PREPARE_MIGRATE',
   // Submit API (Settings → Advanced): the per-wallet custom Cardano submit endpoint.
   // Extension-page-only (addToOptions, default-deny for content scripts); each acts on
   // the logged-in wallet and refuses a request naming another wallet id.

@@ -19,7 +19,7 @@
       <div class="drep-profile__header">
         <div class="drep-profile__identity">
           <v-avatar rounded size="56" color="var(--g-raised)" class="drep-profile__avatar">
-            <v-img v-if="image" :src="image" contain>
+            <v-img v-if="imageSrc" :src="imageSrc" >
               <template v-slot:error>
                 <v-icon size="26" color="var(--g-text-3)">mdi-account</v-icon>
               </template>
@@ -34,12 +34,12 @@
               </span>
               <!-- Tri-state, and it never says "invalid" for "nobody checked". -->
               <span class="t-caption drep-profile__pill" :class="`drep-profile__pill--${anchorTone}`">
-                <v-icon x-small class="drep-profile__pill-icon">{{ anchorIcon }}</v-icon>
+                <v-icon size="x-small" class="drep-profile__pill-icon">{{ anchorIcon }}</v-icon>
                 {{ anchorLabel }}
               </span>
             </div>
             <div class="t-caption g-mono drep-profile__id">
-              {{ truncate(drepId) }}<CopyButton v-if="drepId" class="ml-1" x-small :value="drepId" />
+              {{ truncate(drepId) }}<CopyButton v-if="drepId" class="ml-1" x-small :value="drepId" /><ExplorerLink type="drep" :id="drepId" x-small />
             </div>
             <p v-if="bio" class="t-body drep-profile__bio">{{ bio }}</p>
           </div>
@@ -117,9 +117,9 @@
         <section class="drep-profile__record glass-panel">
           <div class="drep-profile__record-head">
             <span class="t-label">{{ $t('governance.votingRecord') }}</span>
-            <v-chip-group :value="voteFilter" column @change="onVoteFilter">
-              <v-chip :value="'all'" small outlined>{{ $t('common.all') }}</v-chip>
-              <v-chip :value="'rationale'" small outlined>{{ $t('governance.filterWithRationale') }}</v-chip>
+            <v-chip-group :model-value="voteFilter" column @update:model-value="onVoteFilter">
+              <v-chip :value="'all'" size="small" variant="outlined">{{ $t('common.all') }}</v-chip>
+              <v-chip :value="'rationale'" size="small" variant="outlined">{{ $t('governance.filterWithRationale') }}</v-chip>
             </v-chip-group>
           </div>
 
@@ -153,7 +153,7 @@
                 class="t-caption drep-profile__rationale"
                 @click="openRationale(vote)"
               >
-                {{ $t('governance.readWhy') }}<v-icon x-small class="ml-1">mdi-message-text-outline</v-icon>
+                {{ $t('governance.readWhy') }}<v-icon size="x-small" class="ml-1">mdi-message-text-outline</v-icon>
               </button>
             </div>
           </div>
@@ -210,7 +210,7 @@
               target="_blank"
               rel="noopener noreferrer"
             >
-              <v-icon x-small class="mr-1">{{ link.icon }}</v-icon>{{ link.href }}
+              <v-icon size="x-small" class="mr-1">{{ link.icon }}</v-icon>{{ link.href }}
             </a>
             <span class="t-caption">{{ $t('governance.externalLinksNote') }}</span>
           </div>
@@ -239,7 +239,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
-import { useRoute, useRouter } from 'vue-router/composables';
+import { useRoute, useRouter } from 'vue-router';
 import { walletStore } from '@/stores/walletStore';
 import NetworkStore, { networkStore } from '@/stores/networkStore';
 import governanceActionsStore from '@/stores/governanceActionsStore';
@@ -255,7 +255,7 @@ import {
   eligibleActionIdsFor,
   epochInflow,
 } from '@/shared/utils/drepView';
-import { drepImageSource } from '@/modules/governance/utils/govAnchor';
+import { drepImageSource, toInAppImageUrl } from '@/modules/governance/utils/govAnchor';
 import { parseDRepId, sameDRep, toCip129 } from '@/shared/utils/drepId';
 import {
   drepRecordFetchedAt,
@@ -269,6 +269,7 @@ import filters from '@/shared/utils/filters';
 import networks from '@/utils/networks';
 import { debugLog } from '@/utils/debug';
 import CopyButton from '@/shared/components/CopyButton.vue';
+import ExplorerLink from '@/shared/components/ExplorerLink.vue';
 import GButton from '@/shared/components/GButton/GButton.vue';
 import EmptyState from '@/shared/components/feedback/EmptyState.vue';
 import ErrorState from '@/shared/components/feedback/ErrorState.vue';
@@ -417,6 +418,7 @@ const drepId = computed(() => String(record.value?.drep_id ?? routeDRepId.value)
 const name = computed(() => drepDisplayName(record.value) ?? truncate(drepId.value));
 const bio = computed(() => drepBio(record.value));
 const image = computed(() => drepImageSource(record.value));
+const imageSrc = computed(() => toInAppImageUrl(image.value));
 const isCurrent = computed(() => sameDRep(drepId.value, walletStore.account?.drep_id));
 const links = computed(() => toSafeLinks(record.value?.metadata?.meta_json?.body?.['references']));
 

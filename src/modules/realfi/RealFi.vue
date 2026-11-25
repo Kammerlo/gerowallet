@@ -1,5 +1,5 @@
 <template>
-  <v-layout>
+  <div class="d-flex flex-wrap flex-grow-1">
     <v-row no-gutters>
       <v-col cols="12" class="realfi-page">
         <!-- Header: the partner lockup is the only place the RealFi brand appears -->
@@ -113,13 +113,15 @@
                 <GButton v-if="canTransact && !ordersLocked && hasUsdr" tier="primary" compact @click="openAmount('stake')">
                   {{ $t('realfi.stakeAction') }}
                 </GButton>
+                <!-- Unstaking hands off to RealFi's app: the wallet refuses to sign an
+                     unstake order it builds (orderRecipients.ts realfiStakeRequest). -->
                 <GButton
                   v-if="canTransact && !ordersLocked && canUnstake"
                   tier="secondary"
                   compact
-                  @click="openAmount('unstake')"
+                  @click="openRealFiApp()"
                 >
-                  {{ $t('staking.unstake') }}
+                  {{ $t('realfi.unstakeOnRealfi') }}
                 </GButton>
               </div>
             </div>
@@ -134,6 +136,9 @@
                 </p>
                 <p v-if="apyLabel && !showYieldChart" class="t-caption realfi-hero__apy">
                   {{ apyLabel }}
+                </p>
+                <p v-if="canTransact && !ordersLocked && canUnstake" class="t-caption realfi-hero__apy">
+                  {{ $t('realfi.unstakeOnRealfiNote') }}
                 </p>
               </div>
               <RealFiYieldChart
@@ -249,7 +254,7 @@
               <p class="t-body-lg mb-1">{{ $t('realfi.attention.title') }}</p>
               <p class="t-body-sm realfi-notice__body">
                 {{
-                  $tc(
+                  $t(
                     canTransact ? 'realfi.attention.bodyInWallet' : 'realfi.attention.body',
                     actionableOrders.length,
                   )
@@ -265,7 +270,7 @@
                 compact
                 @click="cancelOrders(actionableOrders)"
               >
-                {{ $tc('realfi.attention.cancelCta', actionableOrders.length) }}
+                {{ $t('realfi.attention.cancelCta', actionableOrders.length) }}
               </GButton>
             </template>
             <GButton v-else tier="secondary" compact @click="openRealFiApp()">
@@ -278,7 +283,7 @@
             <div class="realfi-notice__text">
               <p class="t-body-lg mb-1">{{ $t('realfi.failed.title') }}</p>
               <p class="t-body-sm realfi-notice__body">
-                {{ $tc('realfi.failed.body', failedOrders.length) }}
+                {{ $t('realfi.failed.body', failedOrders.length) }}
               </p>
             </div>
             <GButton tier="secondary" compact @click="openRealFiSupport()">
@@ -291,7 +296,7 @@
             <div class="realfi-notice__text">
               <p class="t-body-lg mb-1">{{ $t('realfi.review.title') }}</p>
               <p class="t-body-sm realfi-notice__body">
-                {{ $tc('realfi.review.body', reviewOrders.length) }}
+                {{ $t('realfi.review.body', reviewOrders.length) }}
               </p>
             </div>
           </section>
@@ -448,6 +453,11 @@
             </section>
           </div>
 
+          <!-- What backs USDrf. Last, and with or without a stake: it informs the choice
+               to stake rather than asking for anything, and it hides itself wherever
+               Nexus has no feed (every network but mainnet, today). -->
+          <RealFiReserves v-if="reserves && showReserves" :report="reserves" />
+
           <p v-if="isTestnet" class="t-caption realfi-foot">{{ $t('realfi.preview') }}</p>
         </template>
 
@@ -474,7 +484,7 @@
         />
       </v-col>
     </v-row>
-  </v-layout>
+  </div>
 </template>
 
 <script setup lang="ts">
@@ -490,6 +500,7 @@ import featureFlagsStore from '@/stores/featureFlagsStore';
 import { useRealFi } from './composables/useRealFi';
 import RealFiYieldChart from './components/RealFiYieldChart.vue';
 import RealFiGettingStarted from './components/RealFiGettingStarted.vue';
+import RealFiReserves from './components/RealFiReserves.vue';
 import { heldUnits, MAINNET_USDCX_UNIT, usdcxAssetIdFor, usdrAssetIdFor } from './assets';
 import { useRealFiSwapAvailability } from './composables/useRealFiSwapAvailability';
 import type { RealFiBuildRequest, RealFiOrderKind } from './services/realfiOrders';
@@ -546,9 +557,13 @@ const {
   susdrUnits,
   susdrBalance,
   currentSlot,
+  reserves,
 } = useRealFi();
 
 const t = (key: string, values?: Record<string, unknown>) => i18n.t(key, values) as string;
+
+/** Something worth a section: custody positions or a published NAV. */
+const showReserves = computed(() => !!reserves.value && !!(reserves.value.reserves || reserves.value.nav));
 
 /* ── Network ──────────────────────────────────────────────────────────────── */
 
@@ -789,8 +804,12 @@ function pillClass(status: RealFiOrderStatus): string {
 
 /* ── In-wallet orders ── */
 
-/** An unstake binds to the protocol's next cooldown boundary; without it, none can be built. */
-const canUnstake = computed(() => susdrBalance.value > 0 && !!protocol.value?.nextCooldownSlot);
+/**
+ * Holds sUSDrf to unstake. The unstake itself happens in RealFi's app: its order pays a
+ * per-order timelock script the wallet cannot verify, so the signer refuses one Gero
+ * would build (orderRecipients.ts realfiStakeRequest).
+ */
+const canUnstake = computed(() => susdrBalance.value > 0);
 
 const amountMode = ref<'stake' | 'unstake' | null>(null);
 const flow = ref<{ run(req: RealFiBuildRequest): Promise<void> } | null>(null);
@@ -1298,7 +1317,10 @@ onMounted(load);
   color: var(--g-text-2);
 }
 
+/* The top margin keeps the chart's heading clear of the action buttons above it:
+   the figure beside it has its own (realfi-hero__value), the chart had none. */
 .realfi-hero__yield {
+  margin-top: var(--g-s-4);
   padding-left: var(--g-s-5);
   border-left: 1px solid var(--g-hairline-1);
 }

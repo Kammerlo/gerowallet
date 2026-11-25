@@ -3,11 +3,13 @@
        hierarchy + class names so the design language is identical; only the
        data source (midnightStore.transactions) and tx-type semantics differ. -->
   <v-card
-    outlined
+    variant="outlined"
     class="fill-height d-flex flex-column glass-panel recent-tx-card"
+    data-pending-list
   >
     <div class="recent-tx-header flex-grow-0">
-      <span class="recent-tx-heading">{{ $t('dashboard.recentTransactions') }}</span>
+      <!-- Focus lands here after a pending row is dismissed (MidnightPendingRowStatus.vue). -->
+      <span class="recent-tx-heading" tabindex="-1" data-pending-list-heading>{{ $t('dashboard.recentTransactions') }}</span>
       <router-link to="/transactions" class="recent-tx-view-all">
         {{ $t('dashboard.viewAll') }}
       </router-link>
@@ -18,7 +20,7 @@
         v-if="recent.length === 0"
         class="recent-tx-empty d-flex flex-column align-center justify-center flex-grow-1"
       >
-        <v-icon small color="grey">mdi-clipboard-text-outline</v-icon>
+        <v-icon size="small" color="grey">mdi-clipboard-text-outline</v-icon>
         <span class="text-caption text--secondary mt-1">
           {{ $t('transactions.noTransactionsFound') }}
         </span>
@@ -37,21 +39,23 @@
                    as ordinary otherwise, on the one screen the user actually
                    scans. -->
               <span v-if="sponsorFor(tx.hash)" class="tx-chip">
-                <v-icon x-small>mdi-lightning-bolt</v-icon>
+                <v-icon size="x-small">mdi-lightning-bolt</v-icon>
                 {{ $t('midnight.sponsor.feeInline', { name: sponsorFor(tx.hash) }) }}
               </span>
             </div>
             <div class="recent-tx-time">
               <span v-if="tx.counterparty">{{ shortAddress(tx.counterparty) }} · </span>{{ formatTime(tx.timestamp) }}
             </div>
+            <!-- A pending send past its time limit: "Not confirmed", Check again, Dismiss. -->
+            <MidnightPendingRowStatus v-if="tx.status === 'pending' || hasPendingOutcome(tx)" :tx="tx" />
           </div>
           <div class="recent-tx-amount-wrap">
             <span class="recent-tx-amount" :style="{ color: amountColor(tx.type) }">
               {{ formatAmountSigned(tx) }}
             </span>
-            <v-tooltip v-if="isUnscaled(tx.token)" top content-class="custom-tooltip">
-              <template v-slot:activator="{ on, attrs }">
-                <v-icon x-small color="warning" v-bind="attrs" v-on="on">mdi-help-circle-outline</v-icon>
+            <v-tooltip location="top" v-if="isUnscaled(tx.token)"  content-class="custom-tooltip">
+              <template v-slot:activator="{ props: activatorProps }">
+                <v-icon size="x-small" color="warning" v-bind="activatorProps" >mdi-help-circle-outline</v-icon>
               </template>
               {{ $t('midnight.rawBalanceNotice') }}
             </v-tooltip>
@@ -73,9 +77,13 @@ import { midnightTokenMeta } from '@/chains/midnight/midnightTokenRegistry';
 import { sponsoredTxFor } from '@/chains/midnight/midnightSponsorLinks';
 import type { SponsoredTxMap } from '@/chains/midnight/midnightSponsorLinks';
 import { useTranslation } from '@/shared/composables/useTranslation';
+import { useMidnightRefresh } from '@/shared/composables/useMidnightRefresh';
 import { useNow } from '@/shared/composables/useNow';
+import MidnightPendingRowStatus from './MidnightPendingRowStatus.vue';
+import { hasPendingOutcome } from '@/shared/composables/useMidnightPendingActions';
 
 const { t } = useTranslation();
+const { refreshing: midnightRefreshing } = useMidnightRefresh();
 
 const { transactions } = toRefs(midnightStore);
 const { loggedWallet } = toRefs(walletStore);
@@ -144,6 +152,8 @@ function statusLabel(tx: MidnightTransaction): string {
 }
 
 function amountColor(type: MidnightTransactionType): string {
+  // While Midnight data is rebuilt these are the last rows the wallet knew: metadata, not news.
+  if (midnightRefreshing.value) return 'var(--g-text-3)';
   if (type === 'receive') return '#47CD89';
   if (type === 'send') return '#F97066';
   return '#c4c4c4';
@@ -223,7 +233,7 @@ watch(() => recent.value.length, loadAttribution);
 .recent-tx-heading {
   font-size: 13px;
   font-weight: 600;
-  color: #ffffff;
+  color: var(--g-text-1);
   line-height: 1;
 }
 
@@ -278,7 +288,7 @@ watch(() => recent.value.length, loadAttribution);
 .recent-tx-status {
   font-size: 11px;
   font-weight: 500;
-  color: #ffffff;
+  color: var(--g-text-1);
   line-height: 1.2;
   white-space: nowrap;
   overflow: hidden;

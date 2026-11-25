@@ -1,5 +1,5 @@
 <template>
-  <v-layout>
+  <div class="d-flex flex-wrap flex-grow-1">
     <v-row no-gutters>
       <v-col cols="12">
         <div class="proof-server-page">
@@ -74,12 +74,12 @@
                 <div class="ps-mode-icon"><v-icon size="22">mdi-laptop</v-icon></div>
                 <div class="ps-mode-body">
                   <div class="ps-mode-title-row">
-                    <span class="t-body-lg">{{ t('midnight.proofServerPage.compareLocalTitle') }}</span>
+                    <span class="t-body-lg">{{ t(engineChoice ? 'midnight.prover.thisComputerTitle' : 'midnight.proofServerPage.compareLocalTitle') }}</span>
                     <span v-if="proofServerMode === 'local'" class="ps-active-badge">
                       <v-icon size="12">mdi-check</v-icon>{{ t('midnight.proofServerPage.activeBadge') }}
                     </span>
                   </div>
-                  <p class="t-caption ps-mode-hint">{{ t('midnight.proofServerPage.localCardBody') }}</p>
+                  <p class="t-caption ps-mode-hint">{{ t(engineChoice ? 'midnight.prover.thisComputerBody' : 'midnight.proofServerPage.localCardBody') }}</p>
                 </div>
               </button>
             </div>
@@ -110,14 +110,41 @@
               @accepted="consentOpen = false"
             />
 
+            <!-- This computer, without Docker: the prover inside the browser
+                 (isMidnightThreadedProvingEnabled) or the Gero Prover app
+                 (isGeroProverEnabled). With neither flag on, none of this
+                 renders and the page is the Docker guide it always was. -->
+            <template v-if="proofServerMode === 'local' && engineChoice">
+              <ProvingEngineChooser
+                :model-value="localEngine"
+                :browser-offered="browserOffered"
+                :helper-offered="helperOffered"
+                :disabled="proofServerSaving"
+                @update:model-value="setLocalEngine($event)"
+              />
+              <GeroProverCard v-if="usesHelper" @use-docker="setLocalEngine('docker')" />
+              <BrowserProverCard v-else-if="usesBrowser" />
+              <!-- A chain still on ledger 8 is proved by the Docker server whatever
+                   was chosen, so its guide shows below instead. -->
+              <GNote v-else-if="localEngine !== 'docker'" icon="mdi-information-outline" role="status" class="mb-4" data-testid="ps-engine-ledger8">
+                {{ t('midnight.prover.ledger8Note', activeServer) }}
+              </GNote>
+              <ProverSpeedCompare
+                v-if="usesHelper || usesBrowser"
+                :browser-offered="browserOffered"
+                :helper-offered="helperOffered"
+              />
+            </template>
+
             <!-- Local setup guide -->
-            <div v-if="proofServerMode === 'local'" class="ps-card">
+            <div v-if="proofServerMode === 'local' && !usesHelper && !usesBrowser" class="ps-card">
               <h2 class="t-heading mb-3">{{ t('midnight.proofServerPage.setupTitle') }}</h2>
               <!-- No profile to choose: the active wallet's network picks the
                    server. Say which one so the steps below make sense. -->
               <p class="t-caption mb-4">
-                {{ activeLedger9 ? t('midnight.proofServer.activeServerLedger9') : t('midnight.proofServer.activeServerLedger8') }}
+                {{ t(activeLedger9 ? 'midnight.proofServer.activeServerLedger9' : 'midnight.proofServer.activeServerLedger8', activeServer) }}
               </p>
+              <ProofServerLedger9Notice :network="loggedWallet?.network" class="mb-4" />
 
               <div class="ps-step">
                 <div class="ps-step-badge">1</div>
@@ -145,10 +172,7 @@
                   <div class="ps-step-title-row">
                     <span class="t-body-lg">{{ t('midnight.proofServerPage.step2Title') }}</span>
                   </div>
-                  <div class="proof-server-command-row">
-                    <code class="proof-server-command g-mono">{{ dockerRunCommand }}</code>
-                    <CopyButton :value="dockerRunCommand" small />
-                  </div>
+                  <CommandBlock :command="dockerRunCommand" class="ps-command" />
                   <p class="t-caption ps-step-hint">{{ t('midnight.proofServer.firstRunNote') }}</p>
                 </div>
               </div>
@@ -183,20 +207,24 @@
                       · {{ t('midnight.proofServerPage.latencyMs', { ms: lastCheckLatencyMs }) }}
                     </template>
                   </p>
+                  <!-- Answers, but runs the other ledger's release: it would fail at proving. -->
+                  <GNote v-if="healthStatus === 'wrongVersion'" tone="error" icon="mdi-alert-circle-outline" role="status" class="ps-check-detail" data-test="proof-server-wrong-version">
+                    {{ t('midnight.proofServer.wrongVersion', { version: serverVersion ?? '', required: requiredVersion }) }}
+                  </GNote>
                 </div>
               </div>
 
               <v-expansion-panels flat class="ps-advanced">
                 <v-expansion-panel>
-                  <v-expansion-panel-header class="t-caption ps-advanced-header">
+                  <v-expansion-panel-title class="t-caption ps-advanced-header">
                     {{ t('midnight.proofServerPage.advancedUrl') }}
-                  </v-expansion-panel-header>
-                  <v-expansion-panel-content>
+                  </v-expansion-panel-title>
+                  <v-expansion-panel-text>
                     <v-text-field
                       v-model="localUrlDraft"
                       :label="t('midnight.proofServer.urlLabelLedger8')"
-                      outlined
-                      dense
+                      variant="outlined"
+                      density="compact"
                       hide-details="auto"
                       class="mt-2 proof-server-url-field"
                       :error-messages="localUrlError ? [localUrlError] : []"
@@ -206,8 +234,8 @@
                     <v-text-field
                       v-model="localUrlLedger9Draft"
                       :label="t('midnight.proofServer.urlLabelLedger9')"
-                      outlined
-                      dense
+                      variant="outlined"
+                      density="compact"
                       hide-details="auto"
                       class="mt-2 proof-server-url-field"
                       :error-messages="localUrlLedger9Error ? [localUrlLedger9Error] : []"
@@ -215,7 +243,7 @@
                       @blur="onLocalUrlLedger9Blur"
                     />
                     <p class="t-caption mt-2">{{ t('midnight.proofServer.urlPerLedgerHint') }}</p>
-                  </v-expansion-panel-content>
+                  </v-expansion-panel-text>
                 </v-expansion-panel>
               </v-expansion-panels>
             </div>
@@ -260,8 +288,8 @@
                     :type="showZkpaasKey ? 'text' : 'password'"
                     :append-icon="showZkpaasKey ? 'mdi-eye-off' : 'mdi-eye'"
                     autocomplete="off"
-                    outlined
-                    dense
+                    variant="outlined"
+                    density="compact"
                     hide-details="auto"
                     class="mt-2 proof-server-url-field"
                     :disabled="proofServerSaving"
@@ -274,8 +302,8 @@
                     :type="showZkpaasSecret ? 'text' : 'password'"
                     :append-icon="showZkpaasSecret ? 'mdi-eye-off' : 'mdi-eye'"
                     autocomplete="off"
-                    outlined
-                    dense
+                    variant="outlined"
+                    density="compact"
                     hide-details="auto"
                     class="mt-3 proof-server-url-field"
                     :disabled="proofServerSaving"
@@ -326,10 +354,10 @@
 
               <v-expansion-panels flat class="ps-advanced">
                 <v-expansion-panel>
-                  <v-expansion-panel-header class="t-caption ps-advanced-header">
+                  <v-expansion-panel-title class="t-caption ps-advanced-header">
                     {{ t('midnight.proofServerPage.advancedUrl') }}
-                  </v-expansion-panel-header>
-                  <v-expansion-panel-content>
+                  </v-expansion-panel-title>
+                  <v-expansion-panel-text>
                     <!-- Empty = automatic: the per-network Arkhia endpoint
                          shows as the placeholder so "automatic" is a
                          visible URL, not a mystery. -->
@@ -338,15 +366,15 @@
                       :label="t('midnight.proofServer.urlLabel')"
                       :placeholder="zkpaasEffectiveUrl"
                       persistent-placeholder
-                      outlined
-                      dense
+                      variant="outlined"
+                      density="compact"
                       hide-details="auto"
                       class="mt-2 proof-server-url-field"
                       :error-messages="zkpaasUrlError ? [zkpaasUrlError] : []"
                       :disabled="proofServerSaving"
                       @blur="onZkpaasUrlBlur"
                     />
-                  </v-expansion-panel-content>
+                  </v-expansion-panel-text>
                 </v-expansion-panel>
               </v-expansion-panels>
             </div>
@@ -371,8 +399,12 @@
                       ? t('midnight.proofServerPage.provedIn', { seconds: (entry.durationMs / 1000).toFixed(1) })
                       : t('midnight.proofServerPage.provingFailed') }}
                   </div>
-                  <p v-if="!entry.success && entry.error" class="t-caption ps-proving-error">{{ entry.error }}</p>
+                  <p v-if="!entry.success && entry.error" class="t-caption ps-proving-error">{{ provingErrorText(entry.error) }}</p>
                 </div>
+                <!-- Gero Prover says which processor made the proofs. -->
+                <span v-if="entry.processor" class="t-caption ps-proving-chip" :class="{ 'ps-proving-chip--gpu': entry.processor === 'gpu' }">
+                  {{ t(entry.processor === 'gpu' ? 'midnight.prover.gpu' : 'midnight.prover.cpu') }}
+                </span>
                 <span class="t-caption ps-proving-time">{{ formatRelativeTime(entry.timestamp) }}</span>
               </div>
             </div>
@@ -412,8 +444,8 @@
               <h2 class="t-heading mb-2">{{ t('midnight.proofServerPage.faqTitle') }}</h2>
               <v-expansion-panels flat class="ps-panels">
                 <v-expansion-panel v-for="faq in faqs" :key="faq.q">
-                  <v-expansion-panel-header class="t-body-lg">{{ faq.q }}</v-expansion-panel-header>
-                  <v-expansion-panel-content class="t-body">{{ faq.a }}</v-expansion-panel-content>
+                  <v-expansion-panel-title class="t-body-lg">{{ faq.q }}</v-expansion-panel-title>
+                  <v-expansion-panel-text class="t-body">{{ faq.a }}</v-expansion-panel-text>
                 </v-expansion-panel>
               </v-expansion-panels>
             </div>
@@ -421,7 +453,7 @@
         </div>
       </v-col>
     </v-row>
-  </v-layout>
+  </div>
 </template>
 
 <script setup lang="ts">
@@ -431,8 +463,15 @@ import { useTranslation } from '@/shared/composables/useTranslation';
 import { walletStore } from '@/stores/walletStore';
 import { Blockchain } from '@/models/types';
 import { useMidnightProofServer, formatRelativeTime } from '@/chains/midnight/useProofServerSettings';
-import CopyButton from '@/shared/components/CopyButton.vue';
+import CommandBlock from '@/shared/components/CommandBlock.vue';
 import GButton from '@/shared/components/GButton/GButton.vue';
+import GNote from '@/shared/components/GNote.vue';
+import ProofServerLedger9Notice from '@/modules/midnight/ProofServerLedger9Notice.vue';
+import GeroProverCard from '@/modules/midnight/GeroProverCard.vue';
+import BrowserProverCard from '@/modules/midnight/BrowserProverCard.vue';
+import ProvingEngineChooser from '@/modules/midnight/ProvingEngineChooser.vue';
+import ProverSpeedCompare from '@/modules/midnight/ProverSpeedCompare.vue';
+import { helperErrorCopyKey } from '@/chains/midnight/geroProverState';
 import ShieldedProvingConsentDialog from '@/modules/dashboard/dialogs/ShieldedProvingConsentDialog.vue';
 import { midnightStore } from '@/stores/midnightStore';
 import { hasMidnightProvingConsent } from '@/chains/midnight/midnightProvingConsent';
@@ -445,6 +484,12 @@ const isMidnight = computed(() => loggedWallet.value?.chain === Blockchain.MIDNI
 const {
   proofServerMode,
   proofServerSaving,
+  helperOffered,
+  browserOffered,
+  localEngine,
+  setLocalEngine,
+  usesHelper,
+  usesBrowser,
   localUrlDraft,
   localUrlError,
   onLocalUrlBlur,
@@ -452,6 +497,7 @@ const {
   localUrlLedger9Error,
   onLocalUrlLedger9Blur,
   activeLedger9,
+  activeServer,
   zkpaasUrlDraft,
   zkpaasUrlError,
   onZkpaasUrlBlur,
@@ -469,6 +515,8 @@ const {
   testConnection,
   lastCheckedAt,
   lastCheckLatencyMs,
+  serverVersion,
+  requiredVersion,
   provingHistory,
 } = useMidnightProofServer();
 
@@ -481,6 +529,15 @@ const remoteProverName = computed(() => t(remoteProver.value === 'zkpaas'
 const remoteProverConsented = computed(() => !!remoteProver.value
   && hasMidnightProvingConsent(midnightStore.shieldedProvingConsent, remoteProver.value));
 const consentOpen = ref(false);
+
+/** There is a choice of how this computer proves: at least one no-Docker way is on offer. */
+const engineChoice = computed(() => !!helperOffered?.value || !!browserOffered?.value);
+
+/** A history row's error: Gero Prover records a code, said here in the user's language. */
+function provingErrorText(error: string): string {
+  const key = helperErrorCopyKey(error);
+  return key ? t(key) : error;
+}
 
 const showZkpaasKey = ref(false);
 const showZkpaasSecret = ref(false);
@@ -694,24 +751,8 @@ const faqs = computed(() => ([
   text-decoration: underline;
 }
 
-.proof-server-command-row {
-  display: flex;
-  align-items: center;
-  gap: var(--g-s-2);
-  background: var(--g-canvas);
-  border: 1px solid var(--g-hairline-1);
-  border-radius: var(--g-r-control);
-  padding: var(--g-s-2) var(--g-s-3);
+.ps-command {
   margin-top: var(--g-s-2);
-  overflow-x: auto;
-}
-
-.proof-server-command {
-  color: var(--g-text-1);
-  font-size: 12.5px;
-  white-space: pre;
-  flex: 1;
-  min-width: 0;
 }
 
 .proof-server-status-row {
@@ -738,8 +779,10 @@ const faqs = computed(() => ([
 .status-dot--detected { background: var(--g-success); }
 .status-dot--notDetected { background: var(--g-text-3); }
 .status-dot--notConfigured { background: var(--g-text-3); }
+.status-dot--wrongVersion { background: var(--g-error); }
 
 .status-pill--detected .status-pill-label { color: var(--g-success); }
+.status-pill--wrongVersion .status-pill-label { color: var(--g-error); }
 
 .ps-check-detail {
   margin-top: var(--g-s-2);
@@ -774,6 +817,21 @@ const faqs = computed(() => ([
   flex: none;
   white-space: nowrap;
 }
+
+/* Which processor proved it: a chip is a justified solid (a control-sized label). */
+.ps-proving-chip {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: var(--g-r-chip);
+  background: var(--g-raised);
+  color: var(--g-text-2);
+  white-space: nowrap;
+}
+
+.ps-proving-chip--gpu {
+  color: var(--g-accent);
+}
+
 
 .ps-advanced {
   margin-top: var(--g-s-2);

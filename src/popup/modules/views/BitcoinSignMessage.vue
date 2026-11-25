@@ -3,32 +3,25 @@
     <PopupHeader :title="$t('bitcoin.signMessage')" :show-website="hasWebsite" :disabled="loading">
       <v-card-text class="d-flex flex-column pa-0 fill-height">
         <EmbeddedSiteWarning class="mb-2" :embedded-in="request?.embeddedIn" />
-        <v-card-title class="pa-0 mb-2" style="color: white; font-size: 14px">
-          {{ $t('bitcoin.signMessageRequest') }}
-        </v-card-title>
-
-        <!-- Signing type badge -->
-        <div class="mb-2">
-          <v-chip x-small color="orange darken-2" text-color="white">
-            {{ signingType === 'bip322-simple' ? 'BIP-322' : 'ECDSA' }}
-          </v-chip>
+        <div class="btc-message__head">
+          <p class="t-body-lg btc-message__title">{{ $t('bitcoin.signMessageRequest') }}</p>
+          <!-- The signature scheme, named like a transaction tag (neutral, not painted) -->
+          <span class="btc-message__scheme">{{ signingType === 'bip322-simple' ? 'BIP-322' : 'ECDSA' }}</span>
         </div>
 
-        <!-- Message content -->
-        <v-card flat outlined style="background-color: #141414!important; flex: 1 1 auto; overflow-y: auto; max-height: 120px;" class="pa-2 mb-3">
-          <v-card-text class="btc-message-text pa-0">{{ messageText }}</v-card-text>
-        </v-card>
+        <!-- The message is a read-only control: solid raised fill so long text stays legible -->
+        <div class="btc-message__text">{{ messageText }}</div>
       </v-card-text>
 
       <v-card-actions class="justify-center pb-0 pt-2 px-0">
-        <v-layout>
+        <div class="flex-grow-1">
           <v-row>
             <!-- Password field for normal wallets -->
             <v-col cols="12" v-if="isNormalWallet && !isPrfWallet" class="pb-0">
               <PassKeyPasswordField
                 ref="passwordField"
-                :value="spendingPassword"
-                @input="spendingPassword = $event"
+                :model-value="spendingPassword"
+                @update:model-value="spendingPassword = $event"
                 dense outlined hide-details="auto"
                 :placeholder="$t('navigation.typeYourSpendingPassword')"
                 :label="$t('wallet.spendingPassword')"
@@ -43,41 +36,43 @@
               <PassKeyAuthButton
                 v-if="!signed"
                 :disabled="loading"
+                @prf-output="handlePrfOutput"
                 @success="handlePassKeyAuthSuccess"
                 @error="handlePassKeyAuthError"
                 block class="mb-2"
               />
-              <v-btn v-else block class="geroButton" style="color: black!important;" @click="sign" :disabled="loading" :loading="loading">
+              <v-btn v-else block class="geroButton" @click="sign" :disabled="loading" :loading="loading">
                 {{ $t('common.confirm') }}
               </v-btn>
             </v-col>
 
             <!-- Hardware wallets: not supported for message signing -->
             <v-col cols="12" v-else class="pb-0">
-              <v-alert type="warning" dense text border="left" class="py-1 my-0">
+              <v-alert type="warning" density="compact" variant="text" border="start" class="py-1 my-0">
                 <span style="font-size: 12px">{{ $t('bitcoin.hardwareMessageSigningNotSupported') }}</span>
               </v-alert>
             </v-col>
 
             <!-- Decline / Sign -->
             <v-col :cols="isPrfWallet ? 12 : 6">
-              <v-btn block outlined color="error" style="text-transform: capitalize;" @click="decline" :disabled="loading">
+              <v-btn block variant="outlined" color="error" style="text-transform: capitalize;" @click="decline">
                 {{ $t('common.decline') }}
               </v-btn>
             </v-col>
             <v-col cols="6" v-if="!isPrfWallet && isNormalWallet">
-              <v-btn block class="geroButton" style="color: black!important;" @click="sign" :loading="loading" :disabled="!valid || loading">
+              <v-btn block class="geroButton" @click="sign" :loading="loading" :disabled="!valid || loading">
                 {{ $t('wallet.sign') }}
               </v-btn>
             </v-col>
           </v-row>
-        </v-layout>
+        </div>
       </v-card-actions>
     </PopupHeader>
   </v-form>
 </template>
 
 <script setup lang="ts">
+import { useApprovalFreshness, awaitFreshApproval, StaleApprovalError } from "@/shared/composables/useApprovalFreshness";
 import { computed, getCurrentInstance, onMounted, ref } from 'vue';
 import { useTranslation } from '@/shared/composables/useTranslation';
 import rules from '@/utils/rules';
@@ -108,8 +103,12 @@ const form = ref(null);
 const valid = ref(false);
 const loading = ref(false);
 const spendingPassword = ref('');
-const passwordField = ref(null);
-const privateKeyBytes = ref<Uint8Array | null>(null);
+/**
+ * The PassKey's raw PRF output: the Bitcoin signer decrypts the recovery phrase with it
+ * (WalletBg.signBitcoinDappMessage). PassKeyAuthButton emits it as `prf-output` just before `success`,
+ * whose PRF-decrypted private key cannot open the phrase and is wiped on arrival.
+ */
+const prfOutput = ref<Uint8Array | null>(null);
 const controller = ref(null);
 const request = ref<BtcSignMessageRequest | null>(null);
 const messageText = ref('');
@@ -118,7 +117,7 @@ const signed = ref(false);
 
 const hasWebsite = computed(() => {
   const q = vmProxy.$route?.query;
-  return !(q?.website === 'undefined' || !q || Object.keys(q).length === 0);
+  return !(q?.['website'] === 'undefined' || !q || Object.keys(q).length === 0);
 });
 
 const isNormalWallet = computed(() => loggedWallet.value?.type === WalletType.Normal);
@@ -127,22 +126,43 @@ const isPrfWallet = computed(() =>
   (!!loggedWallet.value?.prfEncryptedPrivateKey && !!loggedWallet.value?.webAuthnCredentialId)
 );
 
-const handlePassKeyAuthSuccess = (pkBytes: Uint8Array) => {
-  privateKeyBytes.value = pkBytes;
-  setTimeout(() => sign(), 300);
+
+const approval = useApprovalFreshness(
+  () => [request.value, loggedWallet.value?.id, loggedWallet.value?.chain, loggedWallet.value?.network, loggedWallet.value?.webAuthnCredentialId, loggedWallet.value?.encryptionMethod],
+  () => !!request.value && !!loggedWallet.value && !walletStore.isLocked,
+  () => { prfOutput.value?.fill(0); prfOutput.value = null; signed.value = false; },
+);
+// A copy: the button's array is a view over the buffer it goes on to decrypt with.
+const handlePrfOutput = (bytes: Uint8Array) => {
+  prfOutput.value?.fill(0);
+  prfOutput.value = new Uint8Array(bytes);
+};
+
+const handlePassKeyAuthSuccess = (decryptedKey: Uint8Array) => {
+  decryptedKey.fill(0);
+  if (!prfOutput.value) {
+    snackbar.setError(t('security.passKeyAuthFailed'));
+    return;
+  }
+  const approvalCurrent = approval.capture();
+  setTimeout(() => approvalCurrent() && sign(), 300);
 };
 
 const handlePassKeyAuthError = (error: Error) => {
   snackbar.setError(error.message || t('security.passKeyAuthFailed'));
-  privateKeyBytes.value = null;
+  prfOutput.value?.fill(0);
+  prfOutput.value = null;
 };
 
 const decline = async () => {
+  approval.invalidate();
   await controller.value.returnData({ error: { code: 4001, message: 'User rejected the request' } });
   window.close();
 };
 
-const sign = async () => {
+const sign = () => approval.run(async () => {
+  const approvalCurrent = approval.capture();
+  if (!approvalCurrent()) return;
   if (signed.value) {
     // Already signed — confirm was already done in handlePassKeyAuthSuccess path
     return;
@@ -155,27 +175,29 @@ const sign = async () => {
       type: signingType.value,
     };
 
-    if (isPrfWallet.value && privateKeyBytes.value) {
-      signingData.privateKeyBytes = Array.from(privateKeyBytes.value);
+    // `privateKeyBytes` is the wire name the background reads the raw PRF output under.
+    if (isPrfWallet.value && prfOutput.value) {
+      signingData.privateKeyBytes = Array.from(prfOutput.value);
     } else {
-      if (!form.value?.validate()) { loading.value = false; return; }
+      if (!(await awaitFreshApproval(async () => (form.value?.validate()), approvalCurrent))?.valid) { loading.value = false; return; }
       signingData.password = spendingPassword.value;
     }
 
-    const response = await Messaging.sendToBackgroundFromOptions({
+    const response = await awaitFreshApproval(async () => (Messaging.sendToBackgroundFromOptions({
       method: MessageTypes.BITCOIN_DAPP_SIGN_MESSAGE,
       data: signingData,
-    }) as { data: { success: boolean; error?: string; signature?: string } };
+    })), approvalCurrent) as { data: { success: boolean; error?: string; signature?: string } };
 
     if (!response.data.success) throw new Error(response.data.error || 'Signing failed');
 
-    await controller.value.returnData({ data: response.data.signature });
+    await awaitFreshApproval(async () => (controller.value.returnData({ data: response.data.signature })), approvalCurrent);
     window.close();
   } catch (e: unknown) {
+    if (e instanceof StaleApprovalError) { loading.value = false; return; }
     snackbar.setError(getErrorMessage(e, 'Failed to sign message') || 'Failed to sign message');
     loading.value = false;
   }
-};
+});
 
 onMounted(async () => {
   // This view is only ever opened inside a standalone popup window (see the
@@ -200,13 +222,45 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.btc-message-text {
+.btc-message__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--g-s-2);
+  margin-bottom: var(--g-s-2);
+}
+
+.btc-message__title {
+  margin: 0;
+}
+
+.btc-message__scheme {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border: 1px solid var(--g-hairline-3);
+  border-radius: var(--g-r-chip);
+  color: var(--g-text-2);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.btc-message__text {
+  flex: 1 1 auto;
+  max-height: 120px;
+  margin-bottom: var(--g-s-3);
+  overflow-y: auto;
+  padding: var(--g-s-2) var(--g-s-3);
+  border: 1px solid var(--g-hairline-2);
+  border-radius: var(--g-r-control);
+  background: var(--g-raised);
+  color: var(--g-text-1);
   font-size: 14px;
-  font-weight: 400;
-  text-align: left;
   line-height: 1.5;
-  word-wrap: break-word;
+  text-align: left;
   white-space: pre-wrap;
-  color: white !important;
+  overflow-wrap: anywhere;
 }
 </style>

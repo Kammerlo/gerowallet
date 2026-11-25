@@ -1,3 +1,5 @@
+import filters from '@/shared/utils/filters';
+
 /**
  * Canonical number/price formatting. This is the ONE home for these functions.
  *
@@ -5,6 +7,11 @@
  * formatUsd outside this file as `formatFnForks` and ratchets that number down,
  * so new forks fail the build. Re-point a fork here rather than copying it.
  */
+
+/** Lovelace as ADA with the symbol and up to six decimals, grouped: 1200489603 → "₳1,200.489603". */
+export function formatAda(lovelace: number | bigint): string {
+  return filters.toCurrency(Number(lovelace), false, 6, '₳', '', false, 6);
+}
 
 /** Format a number in compact notation (e.g. 1.20B, 3.50M, 800.0K) — 2dp for B/M, 1dp for K */
 export function formatCompact(value: number): string {
@@ -43,6 +50,19 @@ export function formatBalance(value: number): string {
   if (value >= 1e6) return (value / 1e6).toFixed(2) + 'M';
   if (value >= 1e3) return (value / 1e3).toFixed(2) + 'K';
   return value.toFixed(2);
+}
+
+/**
+ * A token quantity in a holdings list, already divided by the token's decimals. Under 1,000 it
+ * keeps the token's own decimals (at most 6), so 2.00457 stays "2.00457" instead of rounding to
+ * "2"; from 1,000 up two decimals are plenty. Trailing zeros are dropped, and anything below
+ * 0.001 reads "<0.001".
+ */
+export function formatTokenQuantity(amount: number, decimals: number): string {
+  if (!Number.isFinite(amount) || amount === 0) return '0';
+  if (amount < 0.001) return '<0.001';
+  const digits = amount < 1e3 ? Math.min(Math.max(Math.trunc(decimals) || 0, 0), 6) : 2;
+  return amount.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: digits });
 }
 
 /** Unicode subscript digits for micro-price leading-zero notation */
@@ -98,6 +118,48 @@ export function formatUsd(value: number | string | null | undefined, opts: { sym
   return opts.symbol === false ? body : `$${body}`;
 }
 
+/** Satoshis in one bitcoin. */
+export const SATS_PER_BTC = 100_000_000;
+
+/** A satoshi amount in BTC, always eight decimals (123456 → "0.00123456", 1234e8 → "1,234.00000000"). */
+export function formatBtc(sats: number | bigint): string {
+  return (Number(sats) / SATS_PER_BTC).toLocaleString('en-US', { minimumFractionDigits: 8, maximumFractionDigits: 8 });
+}
+
+/** A bitcoin amount from an API that reports BTC, not sats, on the same format (0.0012 → "0.00120000"). */
+export function formatBtcFromBtc(btc: number): string {
+  return formatBtc(Math.round(btc * SATS_PER_BTC));
+}
+
+/** A satoshi amount as a grouped integer (1234567 → "1,234,567"). */
+export function formatSats(sats: number | bigint): string {
+  return Number(sats).toLocaleString('en-US');
+}
+
+/**
+ * A fraction of one as a percent number for a locale code ("en-US", "de-DE"): at most two
+ * decimals, no trailing zeros, the locale's own decimal separator (0.128125 → "12.81", and
+ * "12,81" in de-DE). No % sign: the caller's copy carries it.
+ */
+export function formatPercentOfFraction(fraction: number, localeCode: string = 'en-US'): string {
+  return (fraction * 100).toLocaleString(localeCode, { maximumFractionDigits: 2 });
+}
+
+/**
+ * An exact lovelace amount as ADA (en-US, like every ADA amount in the wallet): the whole part
+ * grouped by thousands, up to six decimals with no trailing zeros. Worked in bigint end to end,
+ * so a price near the ADA supply keeps every digit and a breakdown always adds up to the lovelace.
+ * Use it where an amount is money being agreed to (a price, a fee, a deposit); formatTokenQuantity
+ * rounds to two decimals above 1,000 and goes through a float.
+ */
+export function formatLovelaceAsAda(lovelace: bigint): string {
+  const negative = lovelace < 0n;
+  const absolute = negative ? -lovelace : lovelace;
+  const whole = (absolute / 1_000_000n).toLocaleString('en-US');
+  const fraction = (absolute % 1_000_000n).toString().padStart(6, '0').replace(/0+$/, '');
+  return `${negative ? '-' : ''}${whole}${fraction ? `.${fraction}` : ''}`;
+}
+
 /** Format a percentage change (absolute value + %) */
 export function formatChange(change: number): string {
   return Math.abs(change).toFixed(1) + '%';
@@ -111,6 +173,16 @@ export function formatChange(change: number): string {
 export function formatSignedChange(change: number): string {
   if (!Number.isFinite(change) || change === 0) return '0.0%';
   return `${change > 0 ? '▲' : '▼'} ${formatChange(change)}`;
+}
+
+/**
+ * The 'YYYY-MM-DD' day a v-date-picker selection stands for. Vuetify 4 emits a
+ * local-midnight Date; Vuetify 2 emitted this string, which date filters expect.
+ */
+export function toPickerDay(value: Date | string | null): string | null {
+  if (!(value instanceof Date)) return value;
+  const pad = (part: number) => String(part).padStart(2, '0');
+  return `${value.getFullYear()}-${pad(value.getMonth() + 1)}-${pad(value.getDate())}`;
 }
 
 /** Return a color string for positive/negative/zero change. Canon token values. */

@@ -2,7 +2,9 @@ import { coin_type, Key, Keys, purpose } from '@/models/types';
 import { Cardano, Serialization } from '@cardano-sdk/core';
 import { hdPathToArray, toStakeAddress, getPublicKey } from '@/chrome/serialization';
 import TrezorConnect from '@trezor/connect-webextension';
-import * as Trezor from '@trezor/connect';
+import type * as Trezor from '@trezor/connect-webextension';
+// The protobuf enums only: the package root also builds a ProtobufManager.
+import * as PROTO from '@trezor/protobuf/lib/definitions';
 import {
   AccountKeyDerivationPath,
   AddressType,
@@ -10,14 +12,35 @@ import {
   GroupedAddress,
   KeyPurpose,
   KeyRole,
-  TxInId,
   util,
 } from '@cardano-sdk/key-management';
 import { bech32 } from 'bech32';
 import { NetworkInfo } from '@/utils/networks';
-import { BIP32Path, Ed25519KeyHashHex, Ed25519PublicKeyHex, Ed25519SignatureHex } from '@cardano-sdk/crypto';
+import { BIP32Path, Ed25519PublicKeyHex, Ed25519SignatureHex } from '@cardano-sdk/crypto';
 import { areStringsEqualInConstantTime, HexBlob } from '@cardano-sdk/util';
-import { debugLog } from '@/utils/debug';
+import type { BitcoinHardwareAccount } from '@/chains/bitcoin/bitcoinKeyManager';
+// Static: this module lives in the background's single bundle, where a dynamic import
+// splits nothing and is read before it is declared (scripts/check-bundle-tdz.mjs).
+import { mergeTrezorSignatures, parseBitcoinPsbt, trezorSignTransactionParams } from '@/chains/bitcoin/trezorPsbt';
+import { toAccountXpub } from '@/chains/bitcoin/bitcoinKeyManager';
+import { bitcoinAccountPath, bitcoinAddressPath, trezorCoin } from '@/chains/bitcoin/bitcoinPaths';
+import {
+  accountKeyIndices,
+  assertTrezorCanSign,
+  extraWitnessRequests,
+  trezorCertificates,
+  trezorInputs,
+  trezorKeyContext,
+  trezorReferenceInputs,
+  trezorRequiredSigners,
+  trezorWithdrawals,
+  walletWitnessPaths,
+  type TrezorKeyContext,
+} from '@/shared/utils/trezorWitnesses';
+import { solanaAccountPath } from '@/chains/solana/solanaPaths';
+import { solanaDeviceAccount, type SolanaDeviceAccount } from '@/chains/solana/solanaHardwarePolicy';
+import { isValidSolanaAddress } from '@/chains/solana/solanaKeyManager';
+import { accountIndexFromKeys, assertAccountIndices, cardanoAccountPath, accountXpub, type AccountXpub } from '@/shared/utils/walletAccount';
 
 /**
  * Trezor transaction transformer context
@@ -30,19 +53,55 @@ interface TrezorTxTransformerContext {
     networkMagic: number;
   };
   knownAddresses: GroupedAddress[];
-  txInKeyPathMap: Record<string, AccountKeyDerivationPath>;
-  outputsFormat?: Trezor.PROTO.CardanoTxOutputSerializationFormat[];
-  collateralReturnFormat?: Trezor.PROTO.CardanoTxOutputSerializationFormat;
+  /** The key set and UTxOs that decide which keys sign (trezorWitnesses.ts). */
+  keyContext: TrezorKeyContext;
+  outputsFormat?: PROTO.CardanoTxOutputSerializationFormat[];
+  collateralReturnFormat?: PROTO.CardanoTxOutputSerializationFormat;
   tagCborSets?: boolean;
 }
 
 /**
  * Trezor Connect Wrapper
- * Clean wrapper around @trezor/connect-webextension for Cardano operations
- * Works in Chrome extension service worker context
+ * Clean wrapper around @trezor/connect-webextension (Connect 10) for Cardano and Bitcoin.
+ * Connect 10 is a thin client: Trezor Suite runs the core and shows every prompt.
+ * It reaches Suite desktop over ws://127.0.0.1:21335 when it is running, otherwise
+ * it opens Suite Web (https://suite.trezor.io/web/connect-popup) in a tab or window
+ * and talks to it through `externally_connectable` (scripts/manifest.ts). Both work
+ * from the service worker and from an extension page, so this one module serves both.
  */
 
-// Trezor Connect manifest configuration
+/**
+ * The error of a failed Connect call. Connect 10 answers `{ success: false, error: { message, code } }`
+ * (Connect 9 put a string in `payload.error`). Read through this, because the union does not narrow
+ * on `success` under this project's compiler settings.
+ */
+const connectError = (result: { success: boolean; error?: { message?: string; code?: string } }): { message: string; code?: string } =>
+  ({ message: result.error?.message ?? '', code: result.error?.code });
+
+/**
+ * How soon a `Method_Interrupted` ("Popup closed") answer counts as the previous call's popup
+ * closing rather than the user's. Without Suite desktop, Connect closes its Suite Web popup when a
+ * call ends; a call sent straight after goes to that closing tab and fails within milliseconds
+ * (issue 1653). Nobody closes the popup on purpose this fast.
+ */
+export const POPUP_CLOSE_RACE_MS = 1500;
+
+/**
+ * Run a Connect call that follows another one, sending it again once if it met the previous
+ * call's popup closing. A popup the user closes, or any other failure, is answered as it came.
+ */
+export async function callAfterPopup<T extends { success: boolean; error?: { message?: string; code?: string } }>(
+  call: () => Promise<T>,
+  now: () => number = Date.now,
+): Promise<T> {
+  const sentAt = now();
+  const result = await call();
+  const metClosingPopup = !result.success && connectError(result).code === 'Method_Interrupted' && now() - sentAt <= POPUP_CLOSE_RACE_MS;
+  return metClosingPopup ? call() : result;
+}
+
+// Trezor Connect manifest. Connect 10 requires appName; Suite shows it, the icon
+// and the origin in its permission prompt.
 const TREZOR_MANIFEST = {
   appName: 'Gero Dashboard',
   appIcon: 'https://raw.githubusercontent.com/Gero-Labs/staking-pool/refs/heads/main/logo-64.png',
@@ -50,14 +109,15 @@ const TREZOR_MANIFEST = {
   email: 'support@gerowallet.io',
 };
 
-const multiSigWitnessPaths: BIP32Path[] = [
-  util.accountKeyDerivationPathToBip32Path(0, { index: 0, role: KeyRole.External }, KeyPurpose.MULTI_SIG)
+/** The CIP-1854 multisig witness of the wallet's own account (the SDK's agent always asks for account 0's). */
+const multiSigWitnessPaths = (accountIndex: number): BIP32Path[] => [
+  util.accountKeyDerivationPathToBip32Path(accountIndex, { index: 0, role: KeyRole.External }, KeyPurpose.MULTI_SIG)
 ];
 
-const stakeCredentialCert = (certificateType: Trezor.PROTO.CardanoCertificateType): boolean =>
-  certificateType === Trezor.PROTO.CardanoCertificateType.STAKE_REGISTRATION ||
-  certificateType === Trezor.PROTO.CardanoCertificateType.STAKE_DEREGISTRATION ||
-  certificateType === Trezor.PROTO.CardanoCertificateType.STAKE_DELEGATION;
+const stakeCredentialCert = (certificateType: PROTO.CardanoCertificateType): boolean =>
+  certificateType === PROTO.CardanoCertificateType.STAKE_REGISTRATION ||
+  certificateType === PROTO.CardanoCertificateType.STAKE_DEREGISTRATION ||
+  certificateType === PROTO.CardanoCertificateType.STAKE_DELEGATION;
 
 const containsOnlyScriptHashCredentials = (tx: Omit<Trezor.CardanoSignTransaction, 'signingMode'>): boolean => {
   if (tx['certificates']) {
@@ -120,39 +180,6 @@ const bip32PathToString = (path: BIP32Path): string => {
     return isHardened ? `${value}'` : `${value}`;
   }).join('/');
 };
-
-/**
- * Trezor transaction transformer - converts Cardano SDK transaction to Trezor format
- * This is adapted from @cardano-sdk/hardware-trezor internal transformers
- */
-const resolvePaymentKeyPathForTxIn = (txIn: Cardano.TxIn, context: TrezorTxTransformerContext): string | undefined => {
-  if (!context) return undefined;
-
-  // Use official TxInId utility from key-management package
-  const txInId = TxInId(txIn);
-  const keyPath = context.txInKeyPathMap[txInId];
-  if (!keyPath) return undefined;
-
-  const bip32Path = util.accountKeyDerivationPathToBip32Path(
-    context.accountIndex,
-    keyPath,
-    KeyPurpose.STANDARD
-  );
-
-  return bip32PathToString(bip32Path);
-};
-
-const toTrezorTxIn = (txIn: Cardano.TxIn, context: TrezorTxTransformerContext): Trezor.CardanoInput => {
-  const path = resolvePaymentKeyPathForTxIn(txIn, context);
-  return {
-    path,
-    prev_hash: txIn.txId,
-    prev_index: txIn.index
-  };
-};
-
-const mapTxIns = (txIns: Cardano.TxIn[], context: TrezorTxTransformerContext): Trezor.CardanoInput[] =>
-  txIns.map((txIn) => toTrezorTxIn(txIn, context));
 
 /**
  * Compare asset names canonically for sorting
@@ -261,7 +288,7 @@ const toTxOut = (output: { index: number; txOut: Serialization.TransactionOutput
   const knownAddress = knownAddresses.find((addr: GroupedAddress) => addr.address === txOut.address);
 
   const format = output.isCollateral ? collateralReturnFormat : outputsFormat?.[output.index];
-  const isBabbage = format === Trezor.PROTO.CardanoTxOutputSerializationFormat.MAP_BABBAGE;
+  const isBabbage = format === PROTO.CardanoTxOutputSerializationFormat.MAP_BABBAGE;
 
   const baseOutput: MutableCardanoOutput = {
     amount: txOut.value.coins.toString(),
@@ -287,17 +314,17 @@ const toTxOut = (output: { index: number; txOut: Serialization.TransactionOutput
   if (knownAddress && !isScriptAddress) {
     // Change output (our address, not a script) - use address parameters
     const stakeKeyPathArray = knownAddress.stakeKeyDerivationPath
-      ? util.accountKeyDerivationPathToBip32Path(0, knownAddress.stakeKeyDerivationPath, KeyPurpose.STANDARD)
+      ? util.accountKeyDerivationPathToBip32Path(context.accountIndex, knownAddress.stakeKeyDerivationPath, KeyPurpose.STANDARD)
       : undefined;
 
     const paymentKeyPathArray = util.accountKeyDerivationPathToBip32Path(
-      0,
+      context.accountIndex,
       { role: knownAddress.type === AddressType.External ? KeyRole.External : KeyRole.Internal, index: knownAddress.index },
       KeyPurpose.STANDARD
     );
 
     baseOutput.addressParameters = {
-      addressType: Trezor.PROTO.CardanoAddressType.BASE,
+      addressType: PROTO.CardanoAddressType.BASE,
       path: bip32PathToString(paymentKeyPathArray),
       stakingPath: stakeKeyPathArray ? bip32PathToString(stakeKeyPathArray) : undefined,
     };
@@ -312,363 +339,10 @@ const toTxOut = (output: { index: number; txOut: Serialization.TransactionOutput
 const mapTxOuts = (outputs: Serialization.TransactionOutput[], context: TrezorTxTransformerContext): Trezor.CardanoOutput[] =>
   outputs.map((txOut, index) => toTxOut({ index, txOut }, context));
 
-const mapDRep = (dRep: Cardano.DelegateRepresentative | undefined): Trezor.CardanoDRep | undefined => {
-  if (!dRep) return undefined;
-
-  // DelegateRepresentative is a discriminated union of Credential | AlwaysAbstain | AlwaysNoConfidence
-  if ('__typename' in dRep) {
-    switch (dRep.__typename) {
-      case 'AlwaysAbstain':
-        return { type: Trezor.PROTO.CardanoDRepType.ABSTAIN };
-      case 'AlwaysNoConfidence':
-        return { type: Trezor.PROTO.CardanoDRepType.NO_CONFIDENCE };
-    }
-  }
-
-  // If it's a Credential type (has 'type' and 'hash' properties)
-  if ('type' in dRep && 'hash' in dRep) {
-    return {
-      type: dRep.type === Cardano.CredentialType.KeyHash
-        ? Trezor.PROTO.CardanoDRepType.KEY_HASH
-        : Trezor.PROTO.CardanoDRepType.SCRIPT_HASH,
-      keyHash: dRep.type === Cardano.CredentialType.KeyHash ? dRep.hash : undefined,  // Note: Trezor uses snake_case
-      scriptHash: dRep.type === Cardano.CredentialType.ScriptHash ? dRep.hash : undefined,  // Note: Trezor uses snake_case
-    };
-  }
-
-  return undefined;
-};
-
-const mapCerts = (certificates: Cardano.Certificate[]): Trezor.CardanoCertificate[] | undefined => {
-  if (!certificates || certificates.length === 0) return undefined;
-
-  return certificates.map((cert: Cardano.Certificate, index) => {
-    debugLog(`[TREZOR] Processing certificate ${index}: ${cert.__typename}`);
-    const stakeKeyPathArray = util.accountKeyDerivationPathToBip32Path(0, { role: KeyRole.Stake, index: 0 }, KeyPurpose.STANDARD);
-    const stakeKeyPath = bip32PathToString(stakeKeyPathArray);
-
-    // Vote delegation (Conway-era)
-    if (cert.__typename === Cardano.CertificateType.VoteDelegation) {
-      debugLog('[TREZOR] Mapping VoteDelegation certificate');
-
-      return {
-        type: Trezor.PROTO.CardanoCertificateType.VOTE_DELEGATION,
-        path: stakeKeyPath,
-        dRep: mapDRep(cert.dRep),
-      };
-    }
-
-    // Standard stake delegation
-    if (cert.__typename === Cardano.CertificateType.StakeDelegation) {
-      debugLog('[TREZOR] Mapping StakeDelegation certificate');
-      // Convert pool ID from bech32 to hex
-      const poolIdHex = Cardano.PoolId.toKeyHash(cert.poolId);
-
-      return {
-        type: Trezor.PROTO.CardanoCertificateType.STAKE_DELEGATION,
-        path: stakeKeyPath,
-        pool: poolIdHex,
-        dRep: undefined,
-        deposit: undefined,
-        keyHash: undefined,
-        poolParameters: undefined,
-        scriptHash: undefined,
-      };
-    }
-
-    // Conway-era registration
-    if (cert.__typename === Cardano.CertificateType.Registration) {
-      debugLog('[TREZOR] Mapping Registration certificate (Conway)');
-      return {
-        type: Trezor.PROTO.CardanoCertificateType.STAKE_REGISTRATION_CONWAY,
-        path: stakeKeyPath,
-        deposit: cert.deposit?.toString(),
-        dRep: undefined,
-        keyHash: undefined,
-        pool: undefined,
-        poolParameters: undefined,
-        scriptHash: undefined,
-      };
-    }
-
-    // Legacy registration
-    if (cert.__typename === Cardano.CertificateType.StakeRegistration) {
-      return {
-        type: Trezor.PROTO.CardanoCertificateType.STAKE_REGISTRATION,
-        path: stakeKeyPath,
-        dRep: undefined,
-        deposit: undefined,
-        keyHash: undefined,
-        pool: undefined,
-        poolParameters: undefined,
-        scriptHash: undefined,
-      };
-    }
-
-    // Conway-era unregistration
-    if (cert.__typename === Cardano.CertificateType.Unregistration) {
-      return {
-        type: Trezor.PROTO.CardanoCertificateType.STAKE_DEREGISTRATION_CONWAY,
-        path: stakeKeyPath,
-        deposit: cert.deposit?.toString(),
-        dRep: undefined,
-        keyHash: undefined,
-        pool: undefined,
-        poolParameters: undefined,
-        scriptHash: undefined,
-      };
-    }
-
-    // Legacy deregistration
-    if (cert.__typename === Cardano.CertificateType.StakeDeregistration) {
-      return {
-        type: Trezor.PROTO.CardanoCertificateType.STAKE_DEREGISTRATION,
-        path: stakeKeyPath,
-        dRep: undefined,
-        deposit: undefined,
-        keyHash: undefined,
-        pool: undefined,
-        poolParameters: undefined,
-        scriptHash: undefined,
-      };
-    }
-
-    // Combined certificates are not supported by Trezor firmware
-    // These must be decomposed into individual certificates for Trezor compatibility
-    if (cert.__typename === Cardano.CertificateType.StakeVoteRegistrationDelegation) {
-      throw new Error(
-        `[Trezor] Combined certificate type '${cert.__typename}' is not supported by Trezor hardware. ` +
-        'This operation requires separate certificates for registration and delegation. ' +
-        'Please try again or contact support if the issue persists.'
-      );
-    }
-
-    if (cert.__typename === Cardano.CertificateType.StakeVoteDelegation) {
-      throw new Error(
-        `[Trezor] Combined certificate type '${cert.__typename}' is not supported by Trezor hardware. ` +
-        'This operation requires separate certificates for stake and vote delegation. ' +
-        'Please try again or contact support if the issue persists.'
-      );
-    }
-
-    if (cert.__typename === Cardano.CertificateType.StakeRegistrationDelegation) {
-      throw new Error(
-        `[Trezor] Combined certificate type '${cert.__typename}' is not supported by Trezor hardware. ` +
-        'This operation requires separate certificates for registration and delegation. ' +
-        'Please try again or contact support if the issue persists.'
-      );
-    }
-
-    if (cert.__typename === Cardano.CertificateType.VoteRegistrationDelegation) {
-      throw new Error(
-        `[Trezor] Combined certificate type '${cert.__typename}' is not supported by Trezor hardware. ` +
-        'This operation requires separate certificates for registration and delegation. ' +
-        'Please try again or contact support if the issue persists.'
-      );
-    }
-
-    throw new Error(`Unsupported certificate type: ${cert.__typename}`);
-  });
-};
-
-/**
- * Resolve stake key path for a withdrawal reward address
- * Matches official SDK implementation from keyPaths.ts
- */
-const resolveStakeKeyPath = (
-  rewardAddress: Cardano.RewardAddress,
-  knownAddresses: GroupedAddress[]
-): string | null => {
-  // Find matching known address by reward account
-  const knownAddress = knownAddresses.find(
-    ({ rewardAccount }) => rewardAccount === rewardAddress.toAddress().toBech32()
-  );
-
-  // Get the stake key path from the matched address
-  if (!knownAddress) return null;
-
-  const stakeKeyPath = util.stakeKeyPathFromGroupedAddress(knownAddress);
-  if (!stakeKeyPath) return null;
-
-  // Type guard: ensure we have a valid AccountKeyDerivationPath (not a BIP32Path array)
-  if (typeof stakeKeyPath === 'object' && !Array.isArray(stakeKeyPath) && 'role' in stakeKeyPath && 'index' in stakeKeyPath) {
-    // Convert to BIP32 path string
-    const bip32Path: BIP32Path = util.accountKeyDerivationPathToBip32Path(
-      0,
-      stakeKeyPath as AccountKeyDerivationPath,
-      KeyPurpose.STANDARD
-    );
-
-    return bip32PathToString(bip32Path);
-  }
-
-  return null;
-};
-
-/**
- * Transform Cardano withdrawal to Trezor format
- * Matches official SDK implementation from withdrawals.ts
- */
-const toTrezorWithdrawal = (withdrawal: Cardano.Withdrawal, context: TrezorTxTransformerContext): Trezor.CardanoWithdrawal => {
-  const address = Cardano.Address.fromString(withdrawal.stakeAddress);
-  const rewardAddress = address?.asReward();
-
-  if (!rewardAddress) {
-    throw new Error('Invalid withdrawal stake address');
-  }
-
-  // Use constant-time comparison for credential type (prevents timing attacks)
-  if (areStringsEqualInConstantTime(
-    rewardAddress.getPaymentCredential().type.toString(),
-    Cardano.CredentialType.KeyHash.toString()
-  )) {
-    // Key hash credential - try to resolve path
-    const keyPath = context?.knownAddresses
-      ? resolveStakeKeyPath(rewardAddress, context.knownAddresses)
-      : null;
-
-    return keyPath
-      ? {
-          amount: withdrawal.quantity.toString(),
-          keyHash: undefined,
-          path: keyPath,
-          scriptHash: undefined,
-        }
-      : {
-          amount: withdrawal.quantity.toString(),
-          keyHash: rewardAddress.getPaymentCredential().hash.toString(),
-          path: undefined,
-          scriptHash: undefined,
-        };
-  } else {
-    // Script hash credential
-    return {
-      amount: withdrawal.quantity.toString(),
-      keyHash: undefined,
-      path: undefined,
-      scriptHash: rewardAddress.getPaymentCredential().hash.toString(),
-    };
-  }
-};
-
-/**
- * Map withdrawals array to Trezor format
- * Matches official SDK implementation from withdrawals.ts
- */
-const mapWithdrawals = (withdrawals?: Cardano.Withdrawal[], context?: TrezorTxTransformerContext): Trezor.CardanoWithdrawal[] | undefined => {
-  return withdrawals
-    ? withdrawals.map((withdrawal) => toTrezorWithdrawal(withdrawal, context!))
-    : undefined;
-};
-
 const mapAuxiliaryData = (hash: string): Trezor.CardanoAuxiliaryData => ({
   hash,
   cVoteRegistrationParameters: undefined,
 });
-
-/**
- * Map required signers to Trezor format
- * Tries to match keyHash against both payment and stake credentials
- * Returns keyPath if found in known addresses, otherwise returns keyHash
- */
-const toRequiredSigner = (keyHash: Ed25519KeyHashHex, context?: TrezorTxTransformerContext): Trezor.CardanoRequiredSigner => {
-  if (!context || !context.knownAddresses) {
-    return { keyHash, keyPath: undefined };
-  }
-
-  // Try to match against payment credentials
-  const paymentCredKnownAddress = context.knownAddresses.find((address: GroupedAddress) => {
-    const addr = Cardano.Address.fromBech32(address.address)?.asBase();
-    const paymentCredential = addr?.getPaymentCredential().hash;
-    return !!paymentCredential && areStringsEqualInConstantTime(paymentCredential.toString(), keyHash);
-  });
-
-  // Try to match against stake credentials
-  const stakeCredKnownAddress = context.knownAddresses.find((address: GroupedAddress) => {
-    const stakeCredential = Cardano.RewardAccount.toHash(address.rewardAccount);
-    return !!stakeCredential && areStringsEqualInConstantTime(stakeCredential.toString(), keyHash);
-  });
-
-  // If we found a payment credential match, return payment key path
-  if (paymentCredKnownAddress) {
-    const paymentKeyPath = util.paymentKeyPathFromGroupedAddress(paymentCredKnownAddress);
-    if (paymentKeyPath && typeof paymentKeyPath === 'object' && !Array.isArray(paymentKeyPath) && 'role' in paymentKeyPath && 'index' in paymentKeyPath) {
-      const bip32Path: BIP32Path = util.accountKeyDerivationPathToBip32Path(
-        context.accountIndex,
-        paymentKeyPath as AccountKeyDerivationPath,
-        KeyPurpose.STANDARD
-      );
-      return {
-        keyHash: undefined,
-        keyPath: bip32PathToString(bip32Path),
-      };
-    }
-  }
-
-  // If we found a stake credential match, return stake key path
-  if (stakeCredKnownAddress) {
-    const stakeKeyPath = util.stakeKeyPathFromGroupedAddress(stakeCredKnownAddress);
-    if (stakeKeyPath && typeof stakeKeyPath === 'object' && !Array.isArray(stakeKeyPath) && 'role' in stakeKeyPath && 'index' in stakeKeyPath) {
-      const bip32Path: BIP32Path = util.accountKeyDerivationPathToBip32Path(
-        context.accountIndex,
-        stakeKeyPath as AccountKeyDerivationPath,
-        KeyPurpose.STANDARD
-      );
-      return {
-        keyHash: undefined,
-        keyPath: bip32PathToString(bip32Path),
-      };
-    }
-  }
-
-  // If no match found, return the keyHash
-  return {
-    keyHash,
-    keyPath: undefined,
-  };
-};
-
-const mapRequiredSigners = (requiredSigners?: Ed25519KeyHashHex[], context?: TrezorTxTransformerContext): Trezor.CardanoRequiredSigner[] | undefined => {
-  if (!requiredSigners || requiredSigners.length === 0) return undefined;
-
-  return requiredSigners.map(keyHash => toRequiredSigner(keyHash, context));
-};
-
-/**
- * Map additional witness requests (stake key path when needed)
- * Additional witnesses are signatures that Trezor cannot automatically derive from transaction inputs
- *
- * NOTE: Payment key paths should NOT be included here because they are already in the inputs!
- * Including them here causes invalid signatures.
- *
- * Stake key signature is only required for transactions with certificates or withdrawals
- */
-const mapAdditionalWitnessRequests = (body: Cardano.TxBody, context: TrezorTxTransformerContext): string[] | undefined => {
-  if (!context || !context.knownAddresses || context.knownAddresses.length === 0) {
-    return undefined;
-  }
-
-  // Only add stake key path if transaction has certificates or withdrawals
-  // These are the only cases where stake key signature is required as an ADDITIONAL witness
-  const hasCertificates = body.certificates && body.certificates.length > 0;
-  const hasWithdrawals = body.withdrawals && body.withdrawals.length > 0;
-
-  if (hasCertificates || hasWithdrawals) {
-    // util.stakeKeyPathFromGroupedAddress sometimes returns a BIP32Path array instead of AccountKeyDerivationPath,
-    // so we manually construct the stake key path for reliability
-    const stakeKeyPath = util.accountKeyDerivationPathToBip32Path(
-      context.accountIndex,
-      { role: KeyRole.Stake, index: 0 } as AccountKeyDerivationPath,
-      KeyPurpose.STANDARD
-    );
-    const stakeKeyPathString = bip32PathToString(stakeKeyPath);
-    return [stakeKeyPathString];
-  }
-
-  // For transactions without certificates/withdrawals, no additional witnesses needed
-  // Payment key signatures are handled via input paths automatically
-  return undefined;
-};
 
 /**
  * Transform Cardano SDK transaction body to Trezor format
@@ -681,23 +355,23 @@ const txToTrezor = async (
   const body = txBody.toCore();
   const collateralReturn = txBody.collateralReturn();
   return {
-    inputs: mapTxIns(body.inputs, context),
+    inputs: trezorInputs(body.inputs, context.keyContext),
     outputs: mapTxOuts(txBody.outputs(), context),
     fee: body.fee.toString(),
     ttl: body.validityInterval?.invalidHereafter?.toString(),
     protocolMagic: context.chainId.networkMagic,
     networkId: context.chainId.networkId,
-    certificates: mapCerts(body.certificates),
-    withdrawals: mapWithdrawals(body.withdrawals, context),
+    certificates: trezorCertificates(body.certificates, context.keyContext),
+    withdrawals: trezorWithdrawals(body.withdrawals, context.keyContext),
     validityIntervalStart: body.validityInterval?.invalidBefore?.toString(),
     auxiliaryData: body.auxiliaryDataHash ? mapAuxiliaryData(body.auxiliaryDataHash) : undefined,
     mint: mapTokenMap(body.mint, true),
     scriptDataHash: body.scriptIntegrityHash?.toString(),
-    collateralInputs: body.collaterals ? mapTxIns(body.collaterals, context) : undefined,
-    requiredSigners: mapRequiredSigners(body.requiredExtraSignatures, context),
+    collateralInputs: body.collaterals ? trezorInputs(body.collaterals, context.keyContext) : undefined,
+    requiredSigners: trezorRequiredSigners(body.requiredExtraSignatures, context.keyContext),
     collateralReturn: collateralReturn ? toTxOut({ index: 0, txOut: collateralReturn, isCollateral: true }, context) : undefined,
     totalCollateral: body.totalCollateral?.toString(),
-    referenceInputs: body.referenceInputs ? mapTxIns(body.referenceInputs, context) : undefined,
+    referenceInputs: body.referenceInputs ? trezorReferenceInputs(body.referenceInputs) : undefined,
     // Not `!!body.networkId`: a testnet's network id is 0, and leaving it out changes the body.
     includeNetworkId: body.networkId !== undefined,
     tagCborSets: context.tagCborSets,
@@ -707,7 +381,7 @@ const txToTrezor = async (
 export default {
   initialized: false,
   trezorConfig: {
-    derivationType: Trezor.PROTO.CardanoDerivationType.ICARUS_TREZOR
+    derivationType: PROTO.CardanoDerivationType.ICARUS_TREZOR
   },
 
   /**
@@ -720,17 +394,12 @@ export default {
     }
 
     try {
-      // Service-worker path (flag OFF). The SW has no window.open, so it cannot run
-      // the connect core / WebUSB itself and cannot inject the connect content-script
-      // the tab path needs — every daemon-free coreMode fails here (suite-web
-      // 302-redirects, popup can't inject the content-script). So the SW stays on the
-      // Bridge transport (needs trezord). The daemon-free WebUSB path lives in the
-      // document context (trezorWeb.ts, flag ON). See project_trezor_webusb_daemon_free.
+      // coreMode 'auto' (the default): Suite desktop when it is running, Suite Web
+      // otherwise, and back to desktop as soon as it appears. No transports or
+      // connectSrc: Suite owns the device connection (Connect 10 dropped Bridge).
       await TrezorConnect.init({
         manifest: TREZOR_MANIFEST,
-        transports: ['WebUsbTransport', 'BridgeTransport', 'BluetoothTransport', 'NativeBluetoothTransport'],
-        connectSrc: 'https://connect.trezor.io/9/',
-        _extendWebextensionLifetime: true,
+        coreMode: 'auto',
       });
       this.initialized = true;
     } catch (error) {
@@ -745,9 +414,9 @@ export default {
   async getDeviceInfo(): Promise<Trezor.Features> {
     await this.init();
 
-    const result = await TrezorConnect.getFeatures();
+    const result = await callAfterPopup(() => TrezorConnect.getFeatures());
     if (!result.success) {
-      throw new Error(result.payload.error || 'Failed to get device features');
+      throw new Error(connectError(result).message || 'Failed to get device features');
     }
 
     return result.payload;
@@ -775,20 +444,24 @@ export default {
       const deviceName = features['label'] || 'Trezor';
       const model = features['model'];
 
-      // Get public key from Trezor
-      const res = await TrezorConnect.cardanoGetPublicKey({
+      // Get public key from Trezor. It follows getFeatures, so it can meet that call's popup closing (issue 1653).
+      const res = await callAfterPopup(() => TrezorConnect.cardanoGetPublicKey({
         path: `m/${purpose.hdwallet}'/${coin_type.cardano}'/${accountIndex}'`,
         showOnTrezor: false, // Don't show on device during pairing
-      } as Trezor.CardanoGetPublicKey);
+      } as Trezor.CardanoGetPublicKey));
 
       if (!res.success) {
-        const errorMessage = 'error' in res.payload ? res.payload.error : 'Failed to get Trezor public key';
+        const errorMessage = connectError(res).message || 'Failed to get Trezor public key';
         throw new Error(errorMessage);
       }
 
+      if (!res.payload?.node || !/^[0-9a-f]{128}$/i.test(res.payload.xpub)) {
+        throw new Error('Trezor returned an incomplete public key. Please try again.');
+      }
       const chainCode = res.payload.node.chain_code;
       const publicKey = res.payload.node.public_key;
-      const bip32PublicKeyHex = res.payload.publicKey;
+      // Connect 10: `publicKey` is the raw 32-byte key; the extended key is `xpub`.
+      const bip32PublicKeyHex = res.payload.xpub;
       const bip32PublicKeyBytes = Buffer.from(bip32PublicKeyHex, 'hex');
       const words = bech32.toWords(bip32PublicKeyBytes);
       const hwPublicKey = bech32.encode('xpub', words, 1023);
@@ -810,35 +483,119 @@ export default {
   },
 
   /**
+   * Pair several Cardano accounts at once: one bundled request, so the user
+   * approves the export once however many accounts are asked for.
+   */
+  async getAccountXpubs(accountIndices: number[]): Promise<{
+    productName: string;
+    btSupported: boolean;
+    accounts: AccountXpub[];
+  }> {
+    await this.init();
+    const paths = assertAccountIndices(accountIndices).map(cardanoAccountPath);
+    const features: Trezor.Features = await this.getDeviceInfo();
+    // It follows getFeatures, so it can meet that call's popup closing (issue 1653).
+    const res = await callAfterPopup(() => TrezorConnect.cardanoGetPublicKey({
+      bundle: paths.map((path) => ({ path, showOnTrezor: false })),
+    } as unknown as Trezor.BundledParams<Trezor.CardanoGetPublicKey>));
+    if (!res.success) {
+      throw new Error(connectError(res).message || 'Failed to get Trezor public keys');
+    }
+    if (res.payload.length !== paths.length || !res.payload.every((key) => key?.node)) {
+      throw new Error('Trezor returned an incomplete public key. Please try again.');
+    }
+    return {
+      productName: features['label'] || 'Trezor',
+      btSupported: features['model'].toLowerCase() === 'safe 7',
+      accounts: res.payload.map((key, i) => accountXpub(key.node.public_key, key.node.chain_code, paths[i])),
+    };
+  },
+
+  /**
+   * Pair Solana accounts: one bundled `solanaGetAddress`, so the user approves the
+   * export once. Each address is at `m/44'/501'/n'/0'` (solanaHardwarePolicy.ts).
+   */
+  async getSolanaAccounts(accountIndices: number[]): Promise<{
+    productName: string;
+    btSupported: boolean;
+    accounts: SolanaDeviceAccount[];
+  }> {
+    await this.init();
+    const indices = assertAccountIndices(accountIndices);
+    const features: Trezor.Features = await this.getDeviceInfo();
+    const res = await TrezorConnect.solanaGetAddress({
+      bundle: indices.map((index) => ({ path: solanaAccountPath(index), showOnTrezor: false })),
+    });
+    if (!res.success) {
+      throw new Error(connectError(res).message || 'Failed to get Trezor Solana addresses');
+    }
+    if (res.payload.length !== indices.length || !res.payload.every((row) => isValidSolanaAddress(row?.address))) {
+      throw new Error('Trezor returned an incomplete Solana address. Please try again.');
+    }
+    return {
+      productName: features['label'] || 'Trezor',
+      btSupported: features['model'].toLowerCase() === 'safe 7',
+      accounts: res.payload.map((row, i) => solanaDeviceAccount(indices[i], row.address)),
+    };
+  },
+
+  /** The ed25519 signature (64 bytes) of a Solana transaction message by the account at `accountIndex`. */
+  async signSolanaTransaction(
+    accountIndex: number,
+    message: Uint8Array,
+    isDevnet: boolean,
+    /** Token accounts the transfer names, so the device shows their owner's wallet (display only). */
+    tokenAccountsInfos?: Array<{ baseAddress: string; tokenProgram: string; tokenMint: string; tokenAccount: string }>,
+  ): Promise<Uint8Array> {
+    await this.init();
+    const additionalInfo = {
+      ...(isDevnet ? { isDevnet: true } : {}),
+      ...(tokenAccountsInfos?.length ? { tokenAccountsInfos } : {}),
+    };
+    const res = await TrezorConnect.solanaSignTransaction({
+      path: solanaAccountPath(accountIndex),
+      serializedTx: Buffer.from(message).toString('hex'),
+      additionalInfo: Object.keys(additionalInfo).length ? additionalInfo : undefined,
+    });
+    if (!res.success) {
+      throw new Error(connectError(res).message || 'Trezor did not sign the Solana transaction');
+    }
+    if (!/^[0-9a-f]{128}$/i.test(res.payload.signature)) {
+      throw new Error('Trezor returned an unexpected signature');
+    }
+    return new Uint8Array(Buffer.from(res.payload.signature, 'hex'));
+  },
+
+  /**
    * Gets the mode in which we want to sign the transaction.
    * This function will always return the first matching type depending on the provided data
    * Data is further checked on the Trezor side
    */
-  matchSigningMode(tx: Omit<Trezor.CardanoSignTransaction, 'signingMode'>): Trezor.PROTO.CardanoTxSigningMode {
+  matchSigningMode(tx: Omit<Trezor.CardanoSignTransaction, 'signingMode'>): PROTO.CardanoTxSigningMode {
     if (tx['certificates']) {
       for (const cert of tx['certificates']) {
         // Represents pool registration from the perspective of a pool owner.
         if (
-          cert.type === Trezor.PROTO.CardanoCertificateType.STAKE_POOL_REGISTRATION &&
+          cert.type === PROTO.CardanoCertificateType.STAKE_POOL_REGISTRATION &&
           cert.poolParameters?.owners.some((owner) => owner.stakingKeyPath)
         )
-          return Trezor.PROTO.CardanoTxSigningMode.POOL_REGISTRATION_AS_OWNER;
+          return PROTO.CardanoTxSigningMode.POOL_REGISTRATION_AS_OWNER;
       }
     }
 
     /** Plutus signing mode has a broader usage e.g. multisig tx that contains referenceInputs is marked as plutus */
     if (tx['collateralInputs'] || tx['collateralReturn'] || tx['totalCollateral'] || tx['referenceInputs']) {
-      return Trezor.PROTO.CardanoTxSigningMode.PLUTUS_TRANSACTION;
+      return PROTO.CardanoTxSigningMode.PLUTUS_TRANSACTION;
     }
 
     // Represents a transaction controlled by native scripts.
     // Like an ordinary transaction, but stake credentials and all similar elements are given as script hashes
     if (isMultiSig(tx)) {
-      return Trezor.PROTO.CardanoTxSigningMode.MULTISIG_TRANSACTION;
+      return PROTO.CardanoTxSigningMode.MULTISIG_TRANSACTION;
     }
 
     // Represents an ordinary user transaction transferring funds.
-    return Trezor.PROTO.CardanoTxSigningMode.ORDINARY_TRANSACTION;
+    return PROTO.CardanoTxSigningMode.ORDINARY_TRANSACTION;
   },
 
   async signTransaction(
@@ -856,7 +613,8 @@ export default {
     const deserializedTx: Serialization.Transaction = originalTxCbor
       ? Serialization.Transaction.fromCbor(Serialization.TxCBOR(originalTxCbor))
       : Serialization.Transaction.fromCore(tx);
-    const txBod: Cardano.TxBody = tx.body;
+    assertTrezorCanSign(deserializedTx);
+    const accountIndex = accountIndexFromKeys(keys);
     const knownAddresses: GroupedAddress[] = this.createKnownAddressesFromKeys(keys, network);
 
     // Validate that we have known addresses
@@ -867,28 +625,27 @@ export default {
       );
     }
 
-    const inputResolver: Cardano.InputResolver = this.createInputResolver(utxos);
-    const txInKeyPathMap = await util.createTxInKeyPathMap(txBod, knownAddresses, inputResolver);
-    const scripts: Cardano.Script[] = tx.auxiliaryData?.scripts;
+    // Which keys sign is the shared plan's rule (keyCreds.ts), as for software wallets and Keystone.
+    const keyContext = trezorKeyContext(keys, utxos);
+    const walletPaths = walletWitnessPaths(deserializedTx.toCore(), keys, utxos);
 
     const txBody: Serialization.TransactionBody = deserializedTx.body();
     try {
-      const body = txBody.toCore();
       const hash = txBody.hash() as unknown as HexBlob;
 
       const outputsFormat = txBody
         .outputs()
         .map((out) =>
           out.isBabbageOutput()
-            ? Trezor.PROTO.CardanoTxOutputSerializationFormat.MAP_BABBAGE
-            : Trezor.PROTO.CardanoTxOutputSerializationFormat.ARRAY_LEGACY
+            ? PROTO.CardanoTxOutputSerializationFormat.MAP_BABBAGE
+            : PROTO.CardanoTxOutputSerializationFormat.ARRAY_LEGACY
         );
       const collateralReturnFormat = txBody.collateralReturn()?.isBabbageOutput()
-        ? Trezor.PROTO.CardanoTxOutputSerializationFormat.MAP_BABBAGE
-        : Trezor.PROTO.CardanoTxOutputSerializationFormat.ARRAY_LEGACY;
+        ? PROTO.CardanoTxOutputSerializationFormat.MAP_BABBAGE
+        : PROTO.CardanoTxOutputSerializationFormat.ARRAY_LEGACY;
 
       const trezorTxData: Omit<Trezor.CardanoSignTransaction, 'signingMode'> = await txToTrezor(txBody, {
-        accountIndex: 0,
+        accountIndex,
         chainId: {
           networkId: network.networkId,
           networkMagic: network.networkParams.networkMagic
@@ -897,23 +654,16 @@ export default {
         knownAddresses,
         outputsFormat,
         tagCborSets: txBody.hasTaggedSets(),
-        txInKeyPathMap
+        keyContext,
       });
 
       const signingMode = this.matchSigningMode(trezorTxData);
 
-      // Map additional witness requests for all transactions (payment paths + stake path when needed)
-      const additionalWitnessRequests = signingMode === Trezor.PROTO.CardanoTxSigningMode.MULTISIG_TRANSACTION
-        ? multiSigWitnessPaths.map(path => bip32PathToString(path))
-        : mapAdditionalWitnessRequests(body, {
-            accountIndex: 0,
-            chainId: {
-              networkId: network.networkId,
-              networkMagic: network.networkParams.networkMagic
-            },
-            knownAddresses,
-            txInKeyPathMap
-          });
+      const isMultiSigMode = signingMode === PROTO.CardanoTxSigningMode.MULTISIG_TRANSACTION;
+      // The device witnesses each path the request carries; ask only for the plan's others.
+      const additionalWitnessRequests = isMultiSigMode
+        ? multiSigWitnessPaths(accountIndex).map(path => bip32PathToString(path))
+        : extraWitnessRequests(trezorTxData, walletPaths);
 
       const fullTrezorParams = {
         ...trezorTxData,
@@ -928,13 +678,14 @@ export default {
 
       const result = await TrezorConnect.cardanoSignTransaction(fullTrezorParams);
 
-      // Derive expected public keys from xPub instead of calling Trezor
-      const expectedPublicKeys = util
-        .ownSignatureKeyPaths(body, knownAddresses, txInKeyPathMap, undefined, scripts)
-        .map((derivationPath) => this.derivePublicKeyFromXpub(xPub, derivationPath));
+      // The keys the plan signs with, derived from the account xpub (a Plutus transaction keeps
+      // every witness, a multisig one its multisig key, below).
+      const expectedPublicKeys = isMultiSigMode || signingMode === PROTO.CardanoTxSigningMode.PLUTUS_TRANSACTION
+        ? []
+        : walletPaths.map((path) => this.derivePublicKeyFromXpub(xPub, accountKeyIndices(path) as AccountKeyDerivationPath));
 
       if (!result.success) {
-        throw new errors.TransportError('Failed to export extended account public key', result.payload);
+        throw new errors.TransportError('Failed to export extended account public key', connectError(result));
       }
 
       const signedData = result.payload;
@@ -947,6 +698,26 @@ export default {
 
       // Convert witnesses to signatures map
       const witnessesArray = signedData.witnesses || [];
+      if (isMultiSigMode && witnessesArray.length > 0) {
+        // The stored xpub is 1852', so it cannot identify the 1854' witness.
+        // Export this account's multisig xpub and keep the same strict filter.
+        // It follows the signature, so it can meet that call's popup closing (issue 1653).
+        const exported = await callAfterPopup(() => TrezorConnect.cardanoGetPublicKey({
+          path: `m/1854'/1815'/${accountIndex}'`,
+          showOnTrezor: false,
+          derivationType: fullTrezorParams.derivationType,
+        }));
+        if (!exported.success) {
+          throw new errors.TransportError('Failed to export multisig account public key', connectError(exported));
+        }
+        // Connect 10: the 64-byte extended key is `xpub` (`publicKey` is the raw key).
+        if (!/^[0-9a-f]{128}$/i.test(exported.payload.xpub)) {
+          throw new errors.HwMappingError('Trezor returned an invalid multisig account public key');
+        }
+        const multisigXpub = bech32.encode('xpub', bech32.toWords(Buffer.from(exported.payload.xpub, 'hex')), 1023);
+        expectedPublicKeys.splice(0, expectedPublicKeys.length,
+          this.derivePublicKeyFromXpub(multisigXpub, { role: KeyRole.External, index: 0 }));
+      }
       const signatures = new Map<Ed25519PublicKeyHex, Ed25519SignatureHex>();
 
       for (const witness of witnessesArray) {
@@ -956,7 +727,7 @@ export default {
         // For Plutus transactions, trust ALL signatures from Trezor
         // Trezor analyzes the transaction structure and signs with the correct keys
         // This includes script inputs, collateral, and other Plutus-specific signing requirements
-        if (signingMode === Trezor.PROTO.CardanoTxSigningMode.PLUTUS_TRANSACTION) {
+        if (signingMode === PROTO.CardanoTxSigningMode.PLUTUS_TRANSACTION) {
           signatures.set(publicKey, signature);
         } else if (expectedPublicKeys.includes(publicKey)) {
           // For non-Plutus transactions, only include expected signatures (security measure)
@@ -1002,14 +773,12 @@ export default {
    * @param address - Address to sign with
    * @param payload - Data to sign (hex)
    * @param networkId - Network Id
-   * @param accountIndex - Account index
-   * @param keys
+   * @param keys - The wallet's keys; the signing path is the matched key's
    */
   async signData(
     address: string,
     payload: string,
     networkId: number,
-    accountIndex: number,
     keys: Keys,
   ): Promise<{
     signatureHex: string;
@@ -1054,7 +823,7 @@ export default {
       } as Trezor.CardanoSignMessage);
 
       if (!result.success) {
-        const errorMessage = 'error' in result.payload ? result.payload.error : 'Failed to sign data';
+        const errorMessage = connectError(result).message || 'Failed to sign data';
         throw new Error(errorMessage);
       }
 
@@ -1081,6 +850,7 @@ export default {
    */
   createKnownAddressesFromKeys(keys: Keys, network: NetworkInfo): GroupedAddress[] {
     const knownAddresses: GroupedAddress[] = [];
+    const accountIndex = accountIndexFromKeys(keys);
 
     // Process payment addresses (External)
     keys.payment.forEach((key: Key, _arrayIndex: number) => {
@@ -1094,7 +864,7 @@ export default {
             type: AddressType.External, // Payment addresses are external
             index: derivationIndex,
             networkId,
-            accountIndex: 0, // Assuming account 0 could be parameterized
+            accountIndex,
             address: key.address as Cardano.PaymentAddress,
             rewardAccount: toStakeAddress(key.address, networkId) as Cardano.RewardAccount,
             stakeKeyDerivationPath: this.getStakeKeyDerivationPath(key, keys.stake)
@@ -1116,7 +886,7 @@ export default {
             type: AddressType.Internal, // Change addresses are internal
             index: derivationIndex,
             networkId,
-            accountIndex: 0, // Assuming account 0 could be parameterized
+            accountIndex,
             address: key.address as Cardano.PaymentAddress,
             rewardAccount: toStakeAddress(key.address, networkId) as Cardano.RewardAccount,
             stakeKeyDerivationPath: this.getStakeKeyDerivationPath(key, keys.stake)
@@ -1141,7 +911,7 @@ export default {
               type: AddressType.External, // Stake addresses use External type
               index: derivationIndex,
               networkId,
-              accountIndex: 0,
+              accountIndex,
               address: key.address as Cardano.PaymentAddress, // The stake address itself
               rewardAccount: key.address as Cardano.RewardAccount, // Same as address for stake keys
               stakeKeyDerivationPath: {
@@ -1188,98 +958,45 @@ export default {
     }
   },
 
-  /**
-   * Create InputResolver from UTXO set for transaction input resolution
-   * This allows the Trezor transaction context to resolve transaction inputs
-   */
-  createInputResolver(utxos: Cardano.Utxo[]): Cardano.InputResolver {
-    return {
-      resolveInput: async (txIn: Cardano.TxIn): Promise<Cardano.TxOut | null> => {
-        try {
-          // Validate that UTXOs array is not empty
-          if (!utxos || utxos.length === 0) {
-            throw new Error('[Trezor] UTXO set is empty. Cannot resolve transaction inputs.');
-          }
-
-          // Find the UTXO that matches the transaction input
-          const utxo: Cardano.Utxo = utxos.find(([hydratedTxIn, _txOut]) =>
-            hydratedTxIn.txId === txIn.txId && hydratedTxIn.index === txIn.index
-          );
-
-          if (!utxo) {
-            // For partial transactions (Plutus, multisig), some inputs may not belong to this wallet
-            // (e.g., script inputs, other signers' inputs). Return null to skip them.
-            console.debug(
-              `[Trezor] Input not found in wallet UTXOs: ${txIn.txId}#${txIn.index}. ` +
-              'This is expected for partial transactions with script inputs or multi-party transactions.'
-            );
-            return null;
-          }
-
-          return utxo[1]; // Return the TxOut part of the UTXO
-        } catch (error) {
-          // Re-throw the error to ensure it bubbles up
-          console.error('[TREZOR] Error resolving input:', error);
-          throw error;
-        }
-      }
-    };
-  },
 
   // ============================================================================
   // BITCOIN TREZOR INTEGRATION
   // ============================================================================
 
   /**
-   * Initialize Bitcoin Trezor connection and get extended public key (xpub)
+   * Initialize Bitcoin Trezor connection and get the account's extended public key
    * @param addressType - Bitcoin address type ('legacy', 'segwit', 'taproot')
    * @param accountIndex - Account index (default 0)
-   * @returns Bitcoin xpub and device info
+   * @param network - The wallet's network: picks Connect's coin and the path's coin type
+   * @returns Bitcoin xpub, in the wallet's form, and device info
    */
-  async initBitcoinTrezor(addressType: string = 'segwit', accountIndex: number = 0): Promise<{
+  async initBitcoinTrezor(addressType: string = 'segwit', accountIndex: number = 0, network: string = 'Mainnet'): Promise<{
     xpub: string;
     deviceLabel: string;
     firmwareVersion: string;
   }> {
     await this.init();
 
-    // Determine coin and derivation path based on address type
-    let path: string;
-    let coin: string = 'btc'; // Bitcoin mainnet
-
-    switch (addressType) {
-      case 'legacy':
-        path = `m/44'/0'/${accountIndex}'`; // BIP44
-        break;
-      case 'taproot':
-        path = `m/86'/0'/${accountIndex}'`; // BIP86
-        break;
-      case 'segwit':
-      default:
-        path = `m/84'/0'/${accountIndex}'`; // BIP84
-        break;
-    }
-
-    // Get extended public key from Trezor
     const result = await TrezorConnect.getPublicKey({
-      path,
-      coin,
+      path: bitcoinAccountPath(network, addressType, accountIndex),
+      coin: trezorCoin(network),
       crossChain: false,
     });
 
     if (!result.success) {
-      throw new Error(result.payload.error || 'Failed to get Bitcoin public key from Trezor');
+      throw new Error(connectError(result).message || 'Failed to get Bitcoin public key from Trezor');
     }
 
     // Get device features for device info
-    const features = await TrezorConnect.getFeatures();
+    const features = await callAfterPopup(() => TrezorConnect.getFeatures());
     const deviceLabel = features.success ? features.payload.label : 'Trezor';
     const firmwareVersion = features.success
       ? `${features.payload.major_version}.${features.payload.minor_version}.${features.payload.patch_version}`
       : 'Unknown';
 
     return {
-      xpub: result.payload.xpub,
+      // On testnet the device answers with a tpub; the wallet stores every account key as an xpub.
+      xpub: toAccountXpub(result.payload.xpub),
       deviceLabel,
       firmwareVersion,
     };
@@ -1292,6 +1009,7 @@ export default {
    * @param addressIndex - Address index
    * @param isChange - Internal (change) address or external (receive)
    * @param verify - Display address on device for verification
+   * @param network - The wallet's network: picks Connect's coin and the path's coin type
    * @returns Bitcoin address
    */
   async getBitcoinAddress(
@@ -1299,76 +1017,58 @@ export default {
     accountIndex: number = 0,
     addressIndex: number = 0,
     isChange: boolean = false,
-    verify: boolean = false
+    verify: boolean = false,
+    network: string = 'Mainnet'
   ): Promise<string> {
     await this.init();
 
-    // Determine path and script type based on address type
-    let path: string;
+    const path = bitcoinAddressPath(network, addressType, accountIndex, isChange, addressIndex);
     let scriptType: 'SPENDADDRESS' | 'SPENDWITNESS' | 'SPENDTAPROOT';
 
     switch (addressType) {
       case 'legacy':
-        path = `m/44'/0'/${accountIndex}'/${isChange ? 1 : 0}/${addressIndex}`;
         scriptType = 'SPENDADDRESS'; // P2PKH
         break;
       case 'taproot':
-        path = `m/86'/0'/${accountIndex}'/${isChange ? 1 : 0}/${addressIndex}`;
         scriptType = 'SPENDTAPROOT'; // P2TR
         break;
       case 'segwit':
       default:
-        path = `m/84'/0'/${accountIndex}'/${isChange ? 1 : 0}/${addressIndex}`;
         scriptType = 'SPENDWITNESS'; // P2WPKH
         break;
     }
 
     const result = await TrezorConnect.getAddress({
       path,
-      coin: 'btc',
+      coin: trezorCoin(network),
       showOnTrezor: verify,
       scriptType,
     });
 
     if (!result.success) {
-      throw new Error(result.payload.error || 'Failed to get Bitcoin address from Trezor');
+      throw new Error(connectError(result).message || 'Failed to get Bitcoin address from Trezor');
     }
 
     return result.payload.address;
   },
 
   /**
-   * Sign Bitcoin transaction (PSBT) with Trezor
-   * @param psbt - PSBT in base64 format
-   * @param addressType - Bitcoin address type
-   * @param accountIndex - Account index
-   * @returns Signed PSBT in base64 format
+   * Sign a Bitcoin transaction (PSBT) with the Trezor's account
+   * @param psbt - Unsigned PSBT, hex or base64
+   * @param account - The wallet's account: its xpub, network, address type and index
+   * @returns The same PSBT with the device's signatures, in hex (not finalized)
    */
-  async signBitcoinTransaction(
-    psbt: string,
-    _addressType: string = 'segwit',
-    _accountIndex: number = 0
-  ): Promise<string> {
+  async signBitcoinTransaction(psbt: string, account: BitcoinHardwareAccount): Promise<string> {
     await this.init();
 
-    // Trezor Connect supports PSBT signing directly
-    const result = await TrezorConnect.signTransaction({
-      coin: 'btc',
-      inputs: [], // Will be parsed from PSBT
-      outputs: [], // Will be parsed from PSBT
-      // @ts-ignore - PSBT support in newer versions
-      serialize: true,
-      // @ts-ignore
-      psbt,
-    });
+    const unsigned = parseBitcoinPsbt(psbt, account.network);
+    const result = await TrezorConnect.signTransaction(trezorSignTransactionParams(unsigned, account));
 
     if (!result.success) {
-      throw new Error(result.payload.error || 'Failed to sign Bitcoin transaction with Trezor');
+      throw new Error(connectError(result).message || 'Failed to sign Bitcoin transaction with Trezor');
     }
 
-    // Return signed PSBT
-    // @ts-ignore
-    return result.payload.serializedTx || result.payload.psbt;
+    return mergeTrezorSignatures(unsigned, result.payload.serializedTx).toHex();
   },
 
   /**
@@ -1377,13 +1077,15 @@ export default {
    * @param accountIndex - Account index
    * @param addressIndex - Address index
    * @param isChange - Internal or external address
+   * @param network - The wallet's network
    */
   async verifyBitcoinAddress(
     addressType: string = 'segwit',
     accountIndex: number = 0,
     addressIndex: number = 0,
-    isChange: boolean = false
+    isChange: boolean = false,
+    network: string = 'Mainnet'
   ): Promise<string> {
-    return await this.getBitcoinAddress(addressType, accountIndex, addressIndex, isChange, true);
+    return await this.getBitcoinAddress(addressType, accountIndex, addressIndex, isChange, true, network);
   },
 };

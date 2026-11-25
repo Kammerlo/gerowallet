@@ -11,6 +11,43 @@ export const CIP113_SIGN_REFUSAL_MESSAGE = 'Gero cannot sign transfers of CIP-11
 export const CIP113_UNVERIFIED_INPUTS_MESSAGE = 'Gero could not verify every input of this transaction';
 
 /**
+ * What every Gero NFT market signing path reports once a transaction touching a Gero listing is
+ * refused (WalletBg.signTx, the hardware preflight, the dApp paths). Fixed English, thrown from the
+ * background (which has no i18n), so a page can map it back to its own copy, as it does for the
+ * CIP-113 refusal. Here, not in marketAllowance.ts, so pages can read it without importing the
+ * worker's allowance state.
+ */
+export const NFT_MARKET_SIGN_REFUSAL_MESSAGE = 'Gero cannot sign a market transaction that was not prepared and checked by this wallet';
+
+/**
+ * The refusal a dApp gets for a request made while another of its requests is still waiting
+ * for approval. Refused (-3) as CIP-30 asks, with text that says the wallet is busy: the
+ * generic Refused text ("wallet disconnects") makes a dApp drop its connection.
+ */
+export const APPROVAL_BUSY_MESSAGE = 'Another request is waiting for approval in Gero. Answer it, then try again.';
+
+/**
+ * The refusal a dApp gets for a request still waiting for approval when the wallet locks.
+ * Refused (-3); nothing was signed, and the dApp may ask again once the user unlocks.
+ */
+export const APPROVAL_LOCKED_MESSAGE = 'Gero was locked before this request was approved. Unlock it, then try again.';
+
+/**
+ * The refusal for a transaction marked to fail (isValid: false). Such a transaction skips its
+ * scripts and forfeits its collateral, and no dApp sends one honestly: listing a wallet UTxO as
+ * collateral, and another at the same key as an input, would take it. Same fixed-English-string
+ * contract as CIP113_SIGN_REFUSAL_MESSAGE: friendlyTxError() localises it.
+ */
+export const MARKED_TO_FAIL_SIGN_REFUSAL_MESSAGE = 'Gero does not sign a transaction marked to fail';
+
+/**
+ * The Trezor refusal for a body with governance votes, proposals or treasury fields: the device's
+ * request cannot carry them, so it would show and sign a different body (trezorWitnesses.ts).
+ * Same fixed-English-string contract as CIP113_SIGN_REFUSAL_MESSAGE: friendlyTxError() localises it.
+ */
+export const TREZOR_GOVERNANCE_REFUSAL_MESSAGE = 'Trezor cannot sign governance votes, proposals or treasury donations';
+
+/**
  * Fixed marker for "we never learned what happened to this transaction" (5xx, or no
  * response at all) as opposed to the node rejecting it (4xx, where the node's own
  * reason is the useful part). The background has no i18n, so — like
@@ -118,7 +155,7 @@ export const NETWORKD_ID_NUMBER = {
   preprod: 0,
 };
 
-// Midnight DApp Connector (@midnight-ntwrk/dapp-connector-api v4.0.1). One
+// Midnight DApp Connector (@midnightntwrk/dapp-connector-api v4.1.0). One
 // entry per `ConnectedAPI` method, plus `connect` for the `InitialAPI`
 // handshake (the spec has no `isEnabled`-style pre-connect status check —
 // `getConnectionStatus` on the ALREADY-connected API is the analog, and it's
@@ -143,6 +180,12 @@ export const MIDNIGHT_METHOD = {
   // Funds + fee-pays a dapp's proven, unbound tx after side-panel approval
   // (midnightConnectorBalance.ts / midnightDappBalancer.ts).
   balanceUnsealedTransaction: 'midnight_balanceUnsealedTransaction',
+  // Completes another party's sealed transaction (a swap offer) after
+  // side-panel approval (midnightSealedBalancer9.ts). Ledger 9 only.
+  balanceSealedTransaction: 'midnight_balanceSealedTransaction',
+  // Builds a purposefully imbalanced, sealed swap intent after side-panel
+  // approval (midnightConnectorIntent.ts / midnightIntentBuilder.ts).
+  makeIntent: 'midnight_makeIntent',
   hintUsage: 'midnight_hintUsage',
   // Proving delegation (`getProvingProvider`): the page streams each proof's
   // preimage + circuit key material to the background in chunks, then asks
@@ -154,18 +197,45 @@ export const MIDNIGHT_METHOD = {
   provingProve: 'midnight_provingProve',
 };
 
-// Error codes from `@midnight-ntwrk/dapp-connector-api`'s `ErrorCodes` —
+// Error codes from `@midnightntwrk/dapp-connector-api`'s `ErrorCodes` —
 // duplicated as plain strings (not imported) so `content.ts`/`inject.ts`
 // (page-context bundle) don't need the npm package's runtime import, only
 // its types. Values are verified byte-identical against the installed
-// 4.0.1 package's `errors.d.ts`.
+// 4.1.0 package's `errors.d.ts`.
 export const MidnightErrorCode = {
   InternalError: 'InternalError',
   Rejected: 'Rejected',
   InvalidRequest: 'InvalidRequest',
   PermissionRejected: 'PermissionRejected',
   Disconnected: 'Disconnected',
+  // 4.1.0: the request is well formed but the wallet lacks the tokens to
+  // give or the DUST to pay the fee.
+  InsufficientFunds: 'InsufficientFunds',
 } as const;
+
+// Solana dApp connection (Wallet Standard, src/chrome/injectSolana.ts), behind the
+// `isSolanaEnabled` flag. `available` and `connect` reach the background without the
+// relay's isWhitelisted pre-check: `available` only says whether the page may offer Gero,
+// and `connect`'s own handler is the approval gate. `signMessage` checks the whitelist in
+// its handler (it is fast-pathed to keep the dApp's gesture for sidePanel.open).
+/**
+ * The page event (`gerowallet` + this) that tells Gero's Solana wallet in every tab that the
+ * logged account may have changed. It carries nothing, not even the new address: a connected page
+ * re-reads its account with a silent connect, which only answers a site connected to the new
+ * account. So the content relay passes it without the whitelist check other events get.
+ */
+export const SOLANA_ACCOUNT_SIGNAL = 'solanaAccountChange';
+
+export const SOLANA_METHOD = {
+  available: 'solana_available',
+  connect: 'solana_connect',
+  signMessage: 'solana_signMessage',
+  // Both park one 'solana_signTransaction' side-panel prompt (with the mode in its payload).
+  signTransaction: 'solana_signTransaction',
+  signAndSendTransaction: 'solana_signAndSendTransaction',
+  // Sign in with Solana: a checked SIWS message, signed in the side panel; connects the site.
+  signIn: 'solana_signIn',
+};
 
 export const BITCOIN_METHOD = {
   enable: 'bitcoin_enable',

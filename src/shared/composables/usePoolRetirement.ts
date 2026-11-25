@@ -20,7 +20,7 @@ import snackbar from '@/plugins/snackbar';
 export function usePoolRetirement() {
   const { t } = useTranslation();
 
-  const { loggedWallet, utxos, keys } = toRefs(walletStore);
+  const { utxos, keys } = toRefs(walletStore);
   const { epochParams, tip } = toRefs(networkStore);
 
   const txData = ref<Cardano.Tx | null>(null);
@@ -74,15 +74,13 @@ export function usePoolRetirement() {
         implicitCoin,
         walletContext: {
           keys: keys.value,
-          stakeAddress: loggedWallet.value?.stakeAddress || '',
-          accountIndex: 0,
         },
       });
 
       isConfirmDialogOpen.value = true;
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error('Error building pool retirement transaction:', error);
-      snackbar.setError(error.message || t('errors.unknownError'));
+      snackbar.setError((error instanceof Error && error.message) || t('errors.unknownError'));
     } finally {
       loading.value = false;
     }

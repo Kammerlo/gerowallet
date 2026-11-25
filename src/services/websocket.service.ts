@@ -38,6 +38,25 @@ interface WsHandlers {
    * DEVICE_REGISTER (which the relay rejects if it arrives before SUBSCRIBE).
    */
   onSocketOpen?: () => void;
+  /**
+   * The `ANNOUNCEMENTS` frame: the version number of the public announcement feed. A poke and
+   * nothing more. It carries no content, and nothing but that number is read from it; whoever
+   * handles it reads the feed and verifies every signature there (announcementEngine).
+   */
+  onAnnouncements?: (seq: unknown) => void;
+}
+
+/**
+ * Progress line for the catch-up overlay, or null when the server's counts are
+ * unusable. The counts come from the sync server, so only finite non-negative
+ * integers are accepted and the result is plain text (the overlay renders it as
+ * text, never as markup).
+ */
+export function catchUpProgressText(rawSent: unknown, rawTotal: unknown): string | null {
+  const sent = typeof rawSent === 'number' ? rawSent : NaN;
+  const total = typeof rawTotal === 'number' ? rawTotal : NaN;
+  if (!Number.isSafeInteger(sent) || !Number.isSafeInteger(total) || sent <= 0 || total <= 0) return null;
+  return `Syncing wallet data...\n${Math.min(sent, total)}/${total} transactions`;
 }
 
 // Relay message types routed to the cross-device signing bridge. The first six are
@@ -66,6 +85,16 @@ const CROSS_DEVICE_MESSAGE_TYPES: readonly string[] = [
   ...PROVE_MESSAGE_TYPES,
 ];
 
+/**
+ * `programmableAddresses` as the SUBSCRIBE may carry it: Cardano only, and only a list of
+ * strings. connect() takes it in the positional slot that once carried the Midnight shielded
+ * viewing key, so a stale caller passing a key there must never get it onto the wire.
+ */
+function cardanoAddressList(chain: string | null, value: unknown): string[] | null {
+  if (chain !== 'CARDANO' || !Array.isArray(value)) return null;
+  return value.filter((entry): entry is string => typeof entry === 'string');
+}
+
 class WebSocketService {
   private ws: WebSocket | null = null;
   private handlers: WsHandlers = {};
@@ -75,6 +104,10 @@ class WebSocketService {
   // (CONTRACT-btc-wire.md). Null for Cardano, so the Cardano SUBSCRIBE payload is
   // unaffected. See openConnection() for the chain-branched SUBSCRIBE.
   private addresses: string[] | null = null;
+  // Cardano-only: CIP-113 addresses owned by this wallet's payment keys, which sit under
+  // other reward addresses than the anchor (WalletBg.programmableSubscriptionAddresses).
+  // Sent only when non-empty, so every other SUBSCRIBE payload is unchanged.
+  private programmableAddresses: string[] | null = null;
   private chain: string | null = null;
   private network: string | null = null;
   private lastSyncedBlock: number = 0;
@@ -126,6 +159,8 @@ class WebSocketService {
      * re-pay replay cost on every dropped WS.
      */
     midnightLastTxId?: number | null,
+    // Cardano-only, see the `programmableAddresses` field.
+    programmableAddresses?: string[],
   ): void {
     this.close();
     this.chain = chain;
@@ -135,6 +170,7 @@ class WebSocketService {
     this.handlers = handlers;
     this.credentials = credentials || null;
     this.addresses = addresses || null;
+    this.programmableAddresses = cardanoAddressList(chain, programmableAddresses);
     this.midnightLastTxId = midnightLastTxId ?? null;
     this.intentionallyClosed = false;
     this.reconnectAttempt = 0;
@@ -199,6 +235,17 @@ class WebSocketService {
           last_synced_block: this.lastSyncedBlock,
           platform: 'extension',
         });
+      } else if (this.chain === 'SOLANA') {
+        // Solana (gero-sync docs/solana-wire.md): one base58 address, and the cursor is a
+        // slot. credentials / addresses / programmableAddresses are ignored for Solana.
+        this.send({
+          type: 'SUBSCRIBE',
+          chain: this.chain,
+          network: this.network,
+          address: this.stakeAddress,
+          lastSyncedBlock: this.lastSyncedBlock,
+          platform: 'extension',
+        });
       } else {
         this.send({
           type: 'SUBSCRIBE',
@@ -207,6 +254,7 @@ class WebSocketService {
           address: this.stakeAddress,
           lastSyncedBlock: this.lastSyncedBlock,
           credentials: this.credentials,
+          ...this.programmableAddressesField(),
           platform: 'extension',
           // Midnight-only: included regardless of chain so server can ignore on
           // non-Midnight chains. Null = no persisted cursor (gero-sync full
@@ -262,7 +310,7 @@ class WebSocketService {
       this.stopSyncCheck();
 
       if (!this.intentionallyClosed) {
-        LoadingState.setText('Wallet is Disconnected from the Network.<br>Reconnecting ...');
+        LoadingState.setText('Wallet is Disconnected from the Network.\nReconnecting ...');
         this.scheduleReconnect();
       }
     };
@@ -310,13 +358,14 @@ class WebSocketService {
             // During catch-up, accumulate batches — don't write to DB yet
             this.pendingTxBatches.push(data);
             // Update progress bar
-            const total = data['catch_up_total'] as number;
-            const sent = data['catch_up_sent'] as number;
-            debugLog(`📊 Progress: ${sent}/${total}`);
-            if (total && sent) {
-              const pct = Math.round((sent / total) * 90); // 0-90%, last 10% for processing
+            const total = data['catch_up_total'];
+            const sent = data['catch_up_sent'];
+            debugLog(`📊 Progress: ${String(sent)}/${String(total)}`);
+            const progressText = catchUpProgressText(sent, total);
+            if (progressText) {
+              const pct = Math.round((Math.min(sent as number, total as number) / (total as number)) * 90); // 0-90%, last 10% for processing
               LoadingState.setProgress(pct);
-              LoadingState.setText(`Syncing wallet data...<br><span style="font-size: 12px; opacity: 0.7">${sent}/${total} transactions</span>`);
+              LoadingState.setText(progressText);
             }
             debugLog(`📦 Accumulated batch (${this.pendingTxBatches.length} batches so far)`);
           } else {
@@ -373,9 +422,19 @@ class WebSocketService {
             utxos: data['utxos'],
             addresses: data['addresses'],
             account: data['account'],
+            // Solana's snapshot (balance, tokens, tip slot, truncation) is on CATCH_UP_COMPLETE
+            // itself; a wallet with no history has no SYNC batch to carry it.
+            ...Object.fromEntries(Object.entries(data).filter(([key]) => key.startsWith('solana_'))),
           };
           debugLog(`📤 Processing ${allTransactions.length} transactions + ${(data['utxos'] as unknown[])?.length || 0} UTxOs`);
-          this.lastSyncedBlock = block?.height || (data['blockHeight'] as number) || 0;
+          if (this.chain === 'SOLANA') {
+            // Solana's `block` here is the tip, for display. The cursor is the newest slot
+            // actually delivered (docs/solana-wire.md), so a reconnect re-reads from there.
+            const slots = allTransactions.map((tx) => Number((tx as { absolute_slot?: number }).absolute_slot) || 0);
+            if (slots.length > 0) this.lastSyncedBlock = Math.max(this.lastSyncedBlock, ...slots);
+          } else {
+            this.lastSyncedBlock = block?.height || (data['blockHeight'] as number) || 0;
+          }
           this.clearSyncPendingWhenApplied(this.handlers.onSync?.(combinedPayload), token);
           this.pendingTxBatches = [];
 
@@ -413,6 +472,11 @@ class WebSocketService {
           debugLog('🔄 Force resync requested by admin');
           this.lastSyncedBlock = 0;
           this.handlers.onForceResync?.();
+          break;
+
+        case 'ANNOUNCEMENTS':
+          // Not sync data: it answers no SUBSCRIBE and touches no sync state.
+          this.handlers.onAnnouncements?.(data['seq']);
           break;
 
         default:
@@ -539,13 +603,24 @@ class WebSocketService {
     this.reconnectTimer = setTimeout(() => this.openConnection(), delay);
   }
 
+  /** The Cardano SUBSCRIBE's `programmableAddresses`, omitted entirely when there are none. */
+  private programmableAddressesField(): { programmableAddresses?: string[] } {
+    return this.chain === 'CARDANO' && this.programmableAddresses?.length
+      ? { programmableAddresses: this.programmableAddresses }
+      : {};
+  }
+
   /**
    * Re-send SUBSCRIBE with a new lastSyncedBlock.
    * Used for force resync (lastSyncedBlock=0) to trigger full catch-up via gero-sync.
    */
-  resubscribe(lastSyncedBlock: number, expandedCredentials?: string[]): void {
+  resubscribe(lastSyncedBlock: number, expandedCredentials?: string[], programmableAddresses?: string[]): void {
     if (expandedCredentials) {
       this.credentials = expandedCredentials;
+    }
+    // Replaces the set, like the credentials above: gero-sync replaces it too.
+    if (programmableAddresses) {
+      this.programmableAddresses = cardanoAddressList(this.chain, programmableAddresses);
     }
     // Live-read the Midnight cursor for resubscribe too — same reason as the
     // initial connect path: store may have advanced since the last SUBSCRIBE.
@@ -580,6 +655,19 @@ class WebSocketService {
       });
       return;
     }
+    if (this.chain === 'SOLANA') {
+      // Mirrors the SOLANA branch of the initial SUBSCRIBE. Used by FORCE_RESYNC (cursor 0).
+      debugLog(`🔄 Resubscribing SOLANA lastSyncedBlock=${lastSyncedBlock}`);
+      this.send({
+        type: 'SUBSCRIBE',
+        chain: this.chain,
+        network: this.network,
+        address: this.stakeAddress,
+        lastSyncedBlock,
+        platform: 'extension',
+      });
+      return;
+    }
 
     debugLog(`🔄 Resubscribing with lastSyncedBlock=${lastSyncedBlock} credentials=${this.credentials?.length || 0}`);
     this.send({
@@ -589,6 +677,7 @@ class WebSocketService {
       address: this.stakeAddress,
       lastSyncedBlock,
       credentials: this.credentials,
+      ...this.programmableAddressesField(),
       platform: 'extension',
       // Mirror the connect-path payload so a force-resync doesn't accidentally
       // strip Midnight-only resume cursors and re-trigger full replay.
@@ -653,6 +742,7 @@ class WebSocketService {
     this.handlers = {};
     this.stakeAddress = null;
     this.credentials = null;
+    this.programmableAddresses = null;
     this.chain = null;
     this.network = null;
     this.catchingUp = false;

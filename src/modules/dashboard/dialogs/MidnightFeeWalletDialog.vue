@@ -34,6 +34,24 @@
           </span>
         </button>
 
+        <!-- A live registration short of a fee's worth of DUST: its balance is
+             known, so it is shown, but it can't be chosen until it charges. -->
+        <template v-if="charging.length">
+          <div class="fwd-group">{{ t('midnight.sponsor.charging') }}</div>
+          <div v-for="c in charging" :key="c.walletId" class="fwd-row fwd-row--off">
+            <span class="av">{{ initials(c.name) }}</span>
+            <span class="fwd-id">
+              <span class="fwd-name">{{ c.name }}</span>
+              <span class="fwd-net">{{ network }}</span>
+            </span>
+            <span class="grow"></span>
+            <span class="fwd-num g-num">
+              <span>{{ amount(c) }}</span>
+              <span class="fwd-pct">{{ pctLabel(c) }}</span>
+            </span>
+          </div>
+        </template>
+
         <template v-if="unchecked.length">
           <div class="fwd-group">{{ t('midnight.sponsor.notChecked') }}</div>
           <div v-for="c in unchecked" :key="c.walletId" class="fwd-row fwd-row--off">
@@ -47,7 +65,7 @@
           </div>
         </template>
 
-        <div v-if="!ready.length && !unchecked.length" class="fwd-state">
+        <div v-if="!ready.length && !charging.length && !unchecked.length" class="fwd-state">
           {{ t('midnight.sponsor.noneFound') }}
         </div>
 
@@ -61,9 +79,9 @@
              user must weigh. What pre-selecting does is on the info icon. -->
         <p class="fwd-note">
           {{ t('midnight.sponsor.disclosureLinkability') }}
-          <v-tooltip top max-width="280" content-class="custom-tooltip">
-            <template #activator="{ on, attrs }">
-              <v-icon x-small v-bind="attrs" v-on="on">mdi-information-outline</v-icon>
+          <v-tooltip location="top"  max-width="280" content-class="custom-tooltip">
+            <template #activator="{ props: activatorProps }">
+              <v-icon size="x-small" v-bind="activatorProps" >mdi-information-outline</v-icon>
             </template>
             <span>{{ t('midnight.sponsor.tipUnlock') }}</span>
           </v-tooltip>
@@ -96,7 +114,9 @@
  * Eligibility is resolved from live cNIGHT registrations, never from a battery
  * reading — see `midnightSponsorEligibility` for why that distinction is
  * load-bearing. Wallets whose DUST has not been read are listed as "not
- * checked", never as empty, and are not selectable.
+ * checked", never as empty, and are not selectable. Wallets a live registration
+ * pays into but holding less than a fee's worth of DUST are listed as charging,
+ * with their balance, and are not selectable either.
  */
 import { computed, ref, watch } from 'vue';
 import { useTranslation } from '@/shared/composables/useTranslation';
@@ -133,7 +153,9 @@ const selected = ref<number | null>(null);
 const hasLink = ref(false);
 
 const ready = computed(() => candidates.value.filter((c) => c.state === 'ready'));
-const unchecked = computed(() => candidates.value.filter((c) => c.state !== 'ready'));
+/** Relaying with a known capacity: a live registration still charging toward a fee. */
+const charging = computed(() => candidates.value.filter((c) => c.state === 'relaying' && c.capacity != null));
+const unchecked = computed(() => candidates.value.filter((c) => c.state !== 'ready' && !charging.value.includes(c)));
 const selectedName = computed(() => ready.value.find((c) => c.walletId === selected.value)?.name ?? '');
 
 const dustTicker = computed(() => (props.network === 'Mainnet' ? 'DUST' : 'tDUST'));
@@ -293,7 +315,7 @@ watch(() => props.isOpen, (open) => { if (open) void refresh(); }, { immediate: 
 }
 /* A long primary label ("Preseleccionar {name}" in Spanish) moves to its own
    line and wraps there instead of running past the dialog border. Two classes
-   to beat Vuetify's (0,1,0) button rules; ::v-deep because .v-btn__content is
+   to beat Vuetify's (0,1,0) button rules; :deep() because .v-btn__content is
    GButton's own markup (same recipe as MyGovernance's change row). */
 .fwd-actions .v-btn.g-btn {
   height: auto;
@@ -302,7 +324,7 @@ watch(() => props.isOpen, (open) => { if (open) void refresh(); }, { immediate: 
   max-width: 100%;
   white-space: normal;
 }
-.fwd-actions ::v-deep .v-btn__content {
+.fwd-actions :deep(.v-btn__content) {
   min-width: 0;
   white-space: normal;
   line-height: 1.25;

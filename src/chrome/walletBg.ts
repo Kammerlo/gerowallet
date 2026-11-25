@@ -1,10 +1,10 @@
 import { captureMidnightSigningSession } from '@/chains/midnight/midnightSigningSession';
-import Dexie from 'dexie';
+import type Dexie from 'dexie';
 import { type StoredTransaction } from '@/models/transaction.types';
 import { Api } from '@/api/api';
 import { Cardano, Serialization } from '@cardano-sdk/core';
 import { HexBlob } from '@cardano-sdk/util';
-import { CIP113_SIGN_REFUSAL_MESSAGE } from '@/chrome/config';
+import { CIP113_SIGN_REFUSAL_MESSAGE, MARKED_TO_FAIL_SIGN_REFUSAL_MESSAGE, NFT_MARKET_SIGN_REFUSAL_MESSAGE } from '@/chrome/config';
 import {
   describeSubmitFailure,
   isUnexpectedSubmitResponseError,
@@ -12,24 +12,25 @@ import {
 } from '@/chrome/submitErrors';
 import { fromAxiosSubmit, isRoutedSubmitError, routedSubmitError, submitCardanoTx } from '@/chrome/submitRouter';
 import networks from '@/utils/networks';
-import { blockChainDBSchema, blockChainDBVersion } from '@/db/schema';
+import { readCip113Registry } from '@/chrome/cip113Registry';
+import { consumeCip113SignAllowance, hasCip113SignAllowance } from '@/chrome/cip113Allowance';
+import { getBlockchainDb } from '@/db';
 import {
   Blockchain,
   HARDENED,
   BIP44_SCAN_SIZE,
   ChainDerivations,
-  coin_type,
   CoinTypes,
   ERROR,
   Key,
   Keys,
   Provider,
   Wallet,
-  purpose,
   Tip,
   WalletType,
   WalletTypePurpose,
 } from '@/models/types';
+import { mergeTxRecord } from '@/chrome/txRecordMerge';
 import {
   addrToSignWith,
   classifyUtxoAddress,
@@ -54,13 +55,21 @@ import { lookupOwnSignedOutputs, ownSignedOutputsScope, withOwnSignedOutputs } f
 import { encryptionNetworkIdFor, ROLE_CONFIDENTIAL_VIEWING, viewingScalarFromKeyMaterial, withViewingScalarFor } from '@/services/cip9001/encryptionKeys';
 import { poolKeysFromSecrets, poolSecretsFromKeyMaterial } from '@/services/cip9002/poolKeys';
 import { Cip113HoldNotSigned, type HoldPathAuthorize, type HoldPathKeys } from '@/services/cip9002/cip113RelaxedSign';
-import { readCachedUtxoRows, serializeUtxoRows, type CachedUtxoRow } from '@/chrome/utxoCache';
-import { SecretPurpose, decryptPrivateKey, encryptWithPassword, isLegacyNestedKey } from '@/shared/utils/crypto';
+import { readCachedUtxoRows, serializeUtxoRows, type CachedUtxoPartition, type CachedUtxoRow } from '@/chrome/utxoCache';
+import {
+  ownListingIdentity,
+  verifyOwnListing,
+  type OwnListing,
+  type OwnListingIdentity,
+  type OwnListingRejection,
+} from '@/chrome/nftMarket/ownListings';
+import { findMarketTouch } from '@/chrome/nftMarket/marketGuard';
+import { consumeMarketAuthorization, hasMarketAuthorization } from '@/chrome/nftMarket/marketAllowance';
+import { SecretPurpose, decrypt, decryptPrivateKey, encryptWithPassword, isLegacyNestedKey } from '@/shared/utils/crypto';
 import { refreshEnvelopeV2Flag } from '@/shared/utils/envelopeV2Flag';
-import { migrateWalletSecrets } from '@/chrome/secretMigration';
+import { migrateWalletSecrets, upgradeLegacyTextSecrets } from '@/chrome/secretMigration';
 import type { IUnifiedUtxo } from '@/chains/common/interfaces';
 import type { BitcoinUtxo } from '@/api/bitcoin-api';
-import type { Psbt } from 'bitcoinjs-lib';
 import {
   deriveBitcoinAddress,
   deriveBitcoinAddressSetFromXpubs,
@@ -77,6 +86,7 @@ import {
   longestCommonStartingSubstring,
   resolveAsset,
 } from '@/shared/utils/resolver';
+import { carriesSigningCreds, isMarkedToFail, paymentKeyHash } from '@/shared/utils/keyCreds';
 import { getDb, setWalletConfiguration } from '@/db/wallet-db';
 import MusicStore from '@/stores/musicStore';
 import SyncService from '@/services/sync.service';
@@ -92,6 +102,14 @@ import {
 import { debugLog } from '@/utils/debug';
 import type { GroupedAddress } from '@/chrome/serialization';
 import { signDataCip8 } from '@/chrome/serialization';
+import { InvalidAccountIndexError, cardanoAccountPath, deriveSigningAccountKey, resolveAccountIndex, withGroupSecrets } from '@/shared/utils/walletAccount';
+import { isSameWalletKey } from '@/db/walletIdentity';
+// Static (see gero-db.ts): no inlined dynamic-import namespace in the background bundle.
+import { deriveSolanaKeypairFromMnemonic } from '@/chains/solana/solanaKeyManager';
+import { solanaSignMessageRefusal } from '@/chains/solana/solanaSignMessage';
+import { signSolanaBytes } from '@/chains/solana/solanaTransaction';
+import { buildSignedSolTransfer, type SolTransferParams } from '@/chains/solana/solanaTransaction';
+import type { MidnightDerivedKeys } from '@/chains/midnight/midnightKeyManager';
 // Static, not dynamic: walletBg and this module land in the same background
 // IIFE, so a dynamic import buys no code splitting — it only pushes the
 // module's declaration later in the emitted bundle, which is exactly the
@@ -106,22 +124,68 @@ import {
   midnightPrivateSessionEpoch,
   prepareMidnightPrivateSession,
 } from '@/chains/midnight/midnightPrivateSyncSession';
-import { resolveDappProvingTarget } from '@/chains/midnight/midnightProvingTarget';
 import { confidentialSummary, noteHoldings, tallyNotes, type NoteUnitTally } from '@/services/cip9002/cip113RevealAmounts';
+import {
+  resolveDappProvingTarget, sendProofServerPreference, walletProverFor, type WalletProvingRequest,
+} from '@/chains/midnight/midnightProvingTarget';
+import { localProvingOffersFor } from '@/chains/midnight/midnightProvingFlags';
+import { helperProofProcessor } from '@/chains/midnight/midnightHelperProver';
+// Static, not `await import()`: see scripts/check-bundle-tdz.mjs (the background is one iife).
+import { assertPsbtSignable, bitcoinOwnAddresses, parsePsbt, reviewBitcoinPsbt } from '@/chains/bitcoin/psbtReview';
+import {
+  assertMidnightDustRegistrationMatches, assertMidnightTransferMatches, assertSpendsNoReservedCoins, MIDNIGHT_SEND_SPENDS_PRIVATE_OFFER_COINS,
+} from '@/chains/midnight/midnightBuiltTxGuard';
+import { reservedSwapCoinsFor, reservedSwapNullifiersFor } from '@/chrome/midnightSwapOfferStore';
+import { withoutReservedCoins } from '@/chains/midnight/midnightSwapRecords';
+import { withUnlockThrottle } from '@/chrome/unlockGuards';
 import { balanceDappTransaction } from '@/chains/midnight/midnightDappBalancer';
+import { balanceDappTransaction9 } from '@/chains/midnight/midnightDappBalancer9';
+import { balanceSealedTransaction9 } from '@/chains/midnight/midnightSealedBalancer9';
+import { buildConnectorIntent } from '@/chains/midnight/midnightIntentBuilder';
+import { buildConnectorIntent9 } from '@/chains/midnight/midnightIntentBuilder9';
+// Static: the module keeps its heavy shielded sync lazy (midnightShieldedLedger9), and a
+// production background build with this edge passes the TDZ guard (PR 1651).
+import type { MidnightNetworkEndpoints } from '@/chains/midnight/midnightConfig';
+import { canProvePrivateSwap, MidnightSwapError } from '@/chains/midnight/midnightSwapConfig';
+import { midnightShieldedKeysHosted } from '@/chains/midnight/midnightZkKeys';
+import {
+  buildPrivateSwapOffer9, takePrivateSwapOffer9,
+  type BuildPrivateSwapOffer9Result, type PrivateSwapTakerTerms, type PrivateSwapTerms, type TakePrivateSwapOffer9Result,
+} from '@/chains/midnight/midnightPrivateSwap9';
+// Static, not `await import`: the worker is one iife, and a dynamic import of a module that is
+// in it anyway only adds a load-order hazard (scripts/check-bundle-tdz.mjs).
+import { sealTransferForStation } from '@/chains/midnight/midnightStationSeal';
+import { signStationChallenge } from '@/chains/midnight/midnightStationChallenge';
+import { connectorIntentSyncReady, MIDNIGHT_WALLET_NOT_SYNCED } from '@/chains/midnight/midnightConnectorIntent';
+import type { ConnectorIntentRequest } from '@/chains/midnight/midnightConnectorIntent';
+import { asBuildStep } from '@/chains/midnight/midnightBuildFailure';
 import { midnightKeystore, schnorrHex, validateMidnightSigningSegments } from '@/chains/midnight/midnightLedger';
+import { resolveMidnightLedger } from '@/chains/midnight/midnightChainLedger';
 import {
   assertNativeNightConversionSupported,
   validateShieldedTokenType,
 } from '@/chains/midnight/midnightTokenCapabilities';
-
-let blockchainDb: Dexie = null;
 
 /**
  * Row shape of the per-wallet `account` table — the persisted (possibly
  * partial) form of the store's Account record.
  */
 export type AccountInfoRow = Partial<Account>;
+
+/**
+ * Most `programmableAddresses` one SUBSCRIBE sends. gero-sync keeps the first this many and
+ * drops the rest, so the two caps match.
+ */
+export const PROGRAMMABLE_SUBSCRIPTION_ADDRESS_CAP = 100;
+
+/** The credential in a CIP-113 address's stake (owner) slot, or null for any other shape. */
+function programmableOwner(address: string): string | null {
+  try {
+    return Cardano.Address.fromString(address)?.asBase()?.getStakeCredential().hash ?? null;
+  } catch {
+    return null;
+  }
+}
 
 export class WalletBg {
   api: Api;
@@ -139,9 +203,20 @@ export class WalletBg {
   network: string;
   addressType?: string;
   publicKey: string;
+  /** HD account `publicKey` belongs to, from the record; the only account this wallet signs with. */
+  accountIndex: number;
+  /** The account-#0 record this account was added under, for an account other than #0. */
+  parentWalletId?: number;
+  /**
+   * The record whose secrets this wallet holds and whose id they are bound to:
+   * account #0 for an added account (withGroupSecrets), else this wallet. Every
+   * secret is decrypted, re-encrypted and migrated under this id, never `id`.
+   */
+  secretsWalletId: number;
   provider: Provider;
   btSupported: boolean;
   xfp?: string;
+  firmwareVersion?: string;
 
   encryptedPrivateKey: string;
   passwordLastUpdate: Date;
@@ -169,7 +244,7 @@ export class WalletBg {
   constructor(
     // Wallet DB record; the intersection covers UI/store fields not part of
     // the persisted Wallet model but carried on the runtime object.
-    wallet: Wallet & { theme?: string; order?: number; passwordLastUpdate?: Date; createdAt?: string; btSupported?: boolean; xfp?: string },
+    wallet: Wallet & { theme?: string; order?: number; passwordLastUpdate?: Date; createdAt?: string; btSupported?: boolean; xfp?: string; secretsWalletId?: number },
     googleBaseAddress?: string
   ) {
     this.id = wallet.id;
@@ -181,6 +256,9 @@ export class WalletBg {
     this.order = wallet.order;
     this.encryptedPrivateKey = wallet.encryptedPrivateKey;
     this.publicKey = wallet.publicKey;
+    this.accountIndex = resolveAccountIndex(wallet);
+    this.parentWalletId = wallet.parentWalletId;
+    this.secretsWalletId = wallet.secretsWalletId ?? wallet.id;
     this.passwordLastUpdate = wallet.passwordLastUpdate;
     this.chain = wallet.chain;
     this.network = wallet.network;
@@ -197,6 +275,7 @@ export class WalletBg {
     this.provider = networks.resolveDefaultProvider(this.chain, this.network);
     this.btSupported = wallet.btSupported;
     this.xfp = wallet.xfp; // xfp is validated during wallet creation
+    this.firmwareVersion = wallet.firmwareVersion;
     this.api = new Api(wallet, this.provider);
 
     // Chain-specific address derivation
@@ -223,6 +302,11 @@ export class WalletBg {
       } catch {
         this.baseAddress = '';
       }
+      this.stakeAddress = '';
+    } else if (this.chain === Blockchain.SOLANA) {
+      // Solana: the record's publicKey is the account's base58 address (m/44'/501'/n'/0').
+      // No staking address; Gero Sync subscribes by this address.
+      this.baseAddress = this.publicKey ?? '';
       this.stakeAddress = '';
     } else if (wallet.type === WalletType.Watch) {
       // Dev-only watch wallet: read-only, no keys. The watched base address is
@@ -269,6 +353,7 @@ export class WalletBg {
       baseAddress: this.baseAddress,
       stakeAddress: this.stakeAddress,
       isEnterpriseAddress: this.isEnterpriseAddress.bind(this),
+      ownProgrammableAddressMatcher: this.ownProgrammableAddressMatcher.bind(this),
       networkId: this.networkId.bind(this),
       getDb: this.getDb.bind(this),
       getBlockchainDb: this.getBlockchainDb.bind(this),
@@ -332,10 +417,10 @@ export class WalletBg {
    * Apply UTxOs: set on store, resolve assets, persist to DB.
    * Called on login (from DB) and when server UTxOs arrive.
    *
-   * @param partitionKnown whether this set accounts for BOTH halves of the CIP-113
-   *   partition. False only for a cache written before the programmable half was
-   *   persisted: aggregating from it would report zero locked lovelace and wipe the
-   *   refusal index loadProgrammableRefs() just restored.
+   * @param partitionKnown whether this set accounts for ALL halves of the partition
+   *   (spendable, CIP-113, the wallet's own Gero listings). False only for a cache written
+   *   before the programmable half was persisted: aggregating from it would report zero
+   *   locked lovelace and wipe the refusal index loadProgrammableRefs() just restored.
    */
   async applyUtxos(utxos: Cardano.Utxo[], persist = false, partitionKnown = true) {
     if (!utxos || utxos.length === 0) {
@@ -347,7 +432,8 @@ export class WalletBg {
       // behaviour and deliberately left alone.
       if (partitionKnown) {
         this.setProgrammableAssets([]);
-        if (persist) await this.clearPersistedProgrammableUtxos();
+        this.setListedUtxos([]);
+        if (persist) await this.clearPersistedPartitionRows(['programmable', 'listed']);
       }
       return;
     }
@@ -358,24 +444,41 @@ export class WalletBg {
     // ours to display, never ours to spend. Divert rather than drop. The spendable
     // branch is evaluated first, so nothing spendable can be demoted.
     const programmableBases = this.programmableBaseScriptHashes();
+    // The Gero listing contract's UTxOs sit at a script address under the seller's own stake
+    // key, the same shape: the user's, never spendable. They are diverted too, and the ones the
+    // datum proves to be this wallet's own listings are kept (setListedUtxos below).
+    const listedBases = this.listedScriptHashes();
     const programmableOwners = programmableBases.size > 0
       ? this.programmableOwnerCredentials(myCredentials)
       : new Set<string>();
+    // A listing is the user's only under the wallet's own STAKE key: a listing whose stake slot
+    // holds one of its payment keys is under another reward address (the stake anchor never
+    // returns it for this wallet), so it is not listed and not subtracted. No stake key to derive
+    // means no listing is recognised as own.
+    const listedOwners = listedBases.size > 0 ? this.listedOwnerCredentials() : new Set<string>();
     const programmable: Cardano.Utxo[] = [];
+    const listedCandidates: Cardano.Utxo[] = [];
     // Tripwire: gero-sync scopes results to the subscribed stake address, so a
     // non-zero count means we are being sent holdings that are not ours.
     let programmableOther = 0;
+    let listedOther = 0;
     const filtered = utxos.filter(utxo => {
       const partition = classifyUtxoAddress(
         utxo[1].address as string,
         myCredentials,
         programmableBases,
         programmableOwners,
+        listedBases,
+        listedOwners,
       );
       if (partition === 'programmable') {
         programmable.push(utxo);
       } else if (partition === 'programmable-other') {
         programmableOther++;
+      } else if (partition === 'listed') {
+        listedCandidates.push(utxo);
+      } else if (partition === 'listed-other') {
+        listedOther++;
       }
       return partition === 'spendable';
     });
@@ -387,10 +490,20 @@ export class WalletBg {
         `gero-sync is returning holdings that are not ours`
       );
     }
+    if (listedOther > 0) {
+      console.warn(
+        `NFT market: dropped ${listedOther} listing UTxO(s) under other stake keys — ` +
+        `gero-sync is returning listings that are not ours`
+      );
+    }
     if (filtered.length !== utxos.length) {
-      debugLog(`🔒 Credential filter: ${utxos.length} → ${filtered.length} UTxOs (${utxos.length - filtered.length} Franken removed, ${programmable.length} CIP-113)`);
+      debugLog(`🔒 Credential filter: ${utxos.length} → ${filtered.length} UTxOs (${utxos.length - filtered.length} Franken removed, ${programmable.length} CIP-113, ${listedCandidates.length} listed candidates)`);
     }
     utxos = filtered;
+
+    // Which candidates are really this wallet's own listings is decided from their datums.
+    // Not while only a stale cache is being read: that cache never held the listed half.
+    const listed = partitionKnown ? this.setListedUtxos(listedCandidates) : [];
 
     const uniqueAssets: Set<string> = new Set<string>();
     for (const [, txOut] of utxos) {
@@ -398,8 +511,9 @@ export class WalletBg {
         txOut.value.assets.keys().forEach((key: string) => uniqueAssets.add(key));
       }
     }
-    // Programmable tokens resolve their metadata through the same pipeline.
-    for (const [, txOut] of programmable) {
+    // Programmable tokens resolve their metadata through the same pipeline, and so do the
+    // NFTs the wallet has listed (the listings view shows them).
+    for (const [, txOut] of [...programmable, ...listed]) {
       if (txOut.value.assets) {
         txOut.value.assets.keys().forEach((key: string) => uniqueAssets.add(key));
       }
@@ -407,7 +521,8 @@ export class WalletBg {
 
     debugLog(
       `📦 applyUtxos: ${utxos.length} UTxOs, ${uniqueAssets.size} assets, persist=${persist}` +
-      ` | CIP-113: matched=${programmable.length} otherOwners=${programmableOther}`
+      ` | CIP-113: matched=${programmable.length} otherOwners=${programmableOther}` +
+      ` | listed: own=${listed.length} candidates=${listedCandidates.length} otherOwners=${listedOther}`
     );
 
     // Arm the signing guard before the syncAssets() await: until the set is installed
@@ -428,7 +543,7 @@ export class WalletBg {
       this.setProgrammableAssets(programmable);
     }
 
-    // Persist to per-wallet DB so UTxOs survive logout — both halves, tagged, so the
+    // Persist to per-wallet DB so UTxOs survive logout — every half, tagged, so the
     // locked lovelace is still known to be locked after a service-worker restart.
     if (persist) {
       try {
@@ -438,6 +553,7 @@ export class WalletBg {
         await table.bulkPut([
           ...serializeUtxoRows(utxos, 'spendable'),
           ...serializeUtxoRows(programmable, 'programmable'),
+          ...serializeUtxoRows(listed, 'listed'),
         ]);
       } catch (e) {
         // Half a partition is worse than none: a cache holding only the spendable rows
@@ -460,20 +576,22 @@ export class WalletBg {
   }
 
   /**
-   * Drop the cached programmable rows only. The spendable rows stay tagged, so the
-   * cache still reads as partition-aware — it now records an empty programmable half
-   * rather than an unknown one.
+   * Drop the cached rows of the named halves only. The spendable rows stay tagged, so the
+   * cache still reads as partition-aware — it now records empty halves rather than
+   * unknown ones.
    */
-  private async clearPersistedProgrammableUtxos() {
+  private async clearPersistedPartitionRows(partitions: readonly CachedUtxoPartition[]) {
     try {
       const db = await this.getDb();
       const table = db.table('utxos');
       const rows = await table.toArray();
-      const stale = rows.filter((row: CachedUtxoRow & { id?: number }) => row.partition === 'programmable');
+      const stale = rows.filter(
+        (row: CachedUtxoRow & { id?: number }) => row.partition != null && partitions.includes(row.partition),
+      );
       if (stale.length === 0) return;
       await table.bulkDelete(stale.map(row => row.id));
     } catch (e) {
-      debugLog('Failed to clear cached programmable UTxOs:', e);
+      debugLog('Failed to clear cached partition UTxOs:', e);
     }
   }
 
@@ -493,25 +611,98 @@ export class WalletBg {
     return new Set(networks.resolveProgrammableLogicBaseScriptHashes(this.chain, this.network));
   }
 
-  /**
-   * CIP-113 puts the owner in the address's stake slot. Which key goes there is a
-   * per-deployment convention — stake key for ordinary wallets, payment key for
-   * enterprise ones — so accept either.
-   */
-  private programmableOwnerCredentials(paymentCredentials: Set<string>): Set<string> {
-    const owners = new Set<string>(paymentCredentials);
+  /** This wallet's stake key hash, or null when it cannot be derived. */
+  private ownStakeCredential(): string | null {
     try {
       if (this.type === WalletType.Watch) {
         // No xpub to derive from: the watched address's stake part is the owner.
         const stakeCred = this.stakeAddress ? keyHashFromAddress(this.stakeAddress) : null;
-        if (stakeCred) owners.add(stakeCred as unknown as string);
-      } else {
-        owners.add(getStakeKey(this.publicKey, 0).hash().hex());
+        return stakeCred ? (stakeCred as unknown as string) : null;
       }
+      return getStakeKey(this.publicKey, 0).hash().hex();
     } catch (e) {
       debugLog('CIP-113: could not derive stake credential', e);
+      return null;
     }
+  }
+
+  /**
+   * CIP-113 puts the owner in the address's stake slot. Which key goes there is the
+   * paying dApp's choice — the CIP-113 reference platform uses the stake key, Minswap V3
+   * one of the wallet's payment keys — so accept either.
+   */
+  private programmableOwnerCredentials(paymentCredentials: Set<string>): Set<string> {
+    const owners = new Set<string>(paymentCredentials);
+    const stakeCred = this.ownStakeCredential();
+    if (stakeCred) owners.add(stakeCred);
     return owners;
+  }
+
+  /**
+   * What counts as "own stake" for a Gero listing: this wallet's stake key hash and nothing else.
+   * A listing sits at the listing script under its seller's reward address, so the stake anchor
+   * returns it under the wallet's stake key; a payment key of the wallet in that slot would be a
+   * different reward address. Empty when the stake key cannot be derived (nothing is recognised).
+   */
+  private listedOwnerCredentials(): Set<string> {
+    const stakeCred = this.ownStakeCredential();
+    return new Set<string>(stakeCred ? [stakeCred] : []);
+  }
+
+  /**
+   * A matcher for the CIP-113 addresses this wallet owns, under either owner convention, or
+   * null where CIP-113 is off. What sits there is the user's (locked), so transaction history
+   * counts what moves in and out of them, unlike any other script address carrying one of the
+   * wallet's keys. Built once per call: a history pass derives the keys once, not per output.
+   */
+  ownProgrammableAddressMatcher(): ((address: string) => boolean) | null {
+    const bases = this.programmableBaseScriptHashes();
+    if (bases.size === 0) return null;
+    const payment = new Set(this.derivePaymentCredentials());
+    const owners = this.programmableOwnerCredentials(payment);
+    return (address: string) => classifyUtxoAddress(address, payment, bases, owners) === 'programmable';
+  }
+
+  /**
+   * The CIP-113 addresses owned by this wallet's PAYMENT keys, for the gero-sync SUBSCRIBE's
+   * `programmableAddresses`: one per programmable-logic-base script hash and payment key,
+   * external and internal keys interleaved by index so the cap trims the highest indices.
+   *
+   * The SUBSCRIBE anchor is the stake address, so gero-sync already returns the stake-key
+   * convention. These sit under a different reward address each (the payment key in the
+   * stake slot) and are only returned when named here. Empty where CIP-113 is off.
+   */
+  programmableSubscriptionAddresses(): string[] {
+    const bases = [...this.programmableBaseScriptHashes()];
+    if (bases.length === 0) return [];
+    let owners: string[];
+    if (this.type === WalletType.Watch) {
+      owners = this.derivePaymentCredentials();
+    } else {
+      owners = [];
+      const needed = Math.ceil(PROGRAMMABLE_SUBSCRIPTION_ADDRESS_CAP / bases.length);
+      for (let i = 0; i < this.credentialRange && owners.length < needed; i++) {
+        owners.push(getPaymentKeyExternal(this.publicKey, i).hash().hex());
+        owners.push(getPaymentKeyInternal(this.publicKey, i).hash().hex());
+      }
+    }
+    const networkId = networks.resolveNetworkId(this.chain, this.network) as Cardano.NetworkId;
+    const addresses: string[] = [];
+    for (const owner of owners) {
+      for (const base of bases) {
+        if (addresses.length >= PROGRAMMABLE_SUBSCRIPTION_ADDRESS_CAP) return addresses;
+        try {
+          addresses.push(Cardano.BaseAddress.fromCredentials(
+            networkId,
+            { hash: Hash28ByteBase16(base), type: Cardano.CredentialType.ScriptHash },
+            { hash: Hash28ByteBase16(owner), type: Cardano.CredentialType.KeyHash },
+          ).toAddress().toBech32());
+        } catch (e) {
+          debugLog('CIP-113: could not build a programmable subscription address', e);
+        }
+      }
+    }
+    return addresses;
   }
 
   /**
@@ -522,17 +713,31 @@ export class WalletBg {
    * The lovelace riding along in these UTxOs is summed separately: it is real ADA the
    * user owns and cannot spend through Gero, so it is shown as a locked row rather than
    * folded into the spendable balance (which would overstate it) or dropped (which
-   * would make it vanish from the wallet entirely).
+   * would make it vanish from the wallet entirely). It is split by owner: only what the
+   * stake key owns is inside the provider's stake-level `controlled_amount` and has to come
+   * off it (see spendableControlledAmount).
    */
   private setProgrammableAssets(utxos: Cardano.Utxo[]) {
     this.programmableUtxos = utxos ?? [];
     void this.persistProgrammableRefs();
 
     const assets = {};
+    const policies = new Set<string>();
+    const ownStake = this.ownStakeCredential();
     let lockedLovelace = 0n;
+    let lockedLovelaceOutsideStake = 0n;
     for (const utxo of this.programmableUtxos) {
       // Before the assets guard: a pure-ADA programmable UTxO still locks its coins.
-      lockedLovelace += utxo[1].value.coins ?? 0n;
+      const coins = utxo[1].value.coins ?? 0n;
+      // Unknown owner or unknown stake key counts as inside the stake total: subtracting
+      // too much understates the balance, subtracting too little lets max-send and swap
+      // sizing build transactions that fail.
+      const owner = programmableOwner(utxo[1].address as string);
+      if (ownStake && owner && owner !== ownStake) {
+        lockedLovelaceOutsideStake += coins;
+      } else {
+        lockedLovelace += coins;
+      }
       if (!utxo[1].value.assets) continue;
       for (const [key, quantity] of utxo[1].value.assets) {
         const assetName: Cardano.AssetName = Cardano.AssetId.getAssetName(key);
@@ -541,6 +746,7 @@ export class WalletBg {
         if (cip68Label(assetName) === 100) continue;
         if (!assets[key]) {
           const policyId: Cardano.PolicyId = Cardano.AssetId.getPolicyId(key);
+          policies.add(policyId);
           assets[key] = {
             quantity: 0n,
             unit: key,
@@ -558,11 +764,63 @@ export class WalletBg {
     const confidential = confidentialSummary(noteHoldings(this.programmableUtxos));
 
     // resolveAsset() handles CIP-68 labels 222/333, so metadata resolves for free.
+    // Every token here stays locked (isProgrammable), but only a policy the CIP-113 registry
+    // lists is shown as a CIP-113 token. Anything else was merely sent to the PLB address,
+    // which runs no validator, so it is shown as an unverified token (issue 1267).
+    const registered = this.cip113RegisteredPolicies;
     const tokens = Object.fromEntries(
-      Object.entries(assets).map(([key, asset]) => [key, { ...resolveAsset(asset), isProgrammable: true, ...confidential[key] }])
+      Object.entries(assets).map(([key, asset]) => {
+        const cip113Registered = registered?.has((asset as { policy_id: string }).policy_id) === true;
+        return [key, {
+          ...resolveAsset(asset),
+          isProgrammable: true,
+          cip113Registered,
+          ...(cip113Registered ? {} : { verified: false }),
+          ...confidential[key],
+        }];
+      })
     );
 
-    WalletStore.setProgrammableTokens(tokens, lockedLovelace.toString());
+    WalletStore.setProgrammableTokens(tokens, lockedLovelace.toString(), lockedLovelaceOutsideStake.toString());
+    void this.refreshCip113Registry(policies);
+  }
+
+  /** Policies the CIP-113 registry lists on this network; null until it has been read. */
+  private cip113RegisteredPolicies: ReadonlySet<string> | null = null;
+  private cip113RegistryRead: Promise<void> | null = null;
+  /** Policies held when a refresh was asked for during a read; checked once it ends. */
+  private cip113RegistryNext: ReadonlySet<string> | null = null;
+
+  /**
+   * Read the registry for the policies held at the PLB address, and re-aggregate if what it
+   * says changed. One read at a time: a refresh asked for during a read runs after it, for
+   * the policies held by then. readCip113Registry() decides from its cached copy whether
+   * Nexus needs asking at all.
+   */
+  private refreshCip113Registry(policies: ReadonlySet<string>): Promise<void> {
+    if (policies.size === 0) return this.cip113RegistryRead ?? Promise.resolve();
+    if (this.cip113RegistryRead) {
+      this.cip113RegistryNext = policies;
+      return this.cip113RegistryRead;
+    }
+    const registryIds = networks.resolveCip113RegistryPolicyIds(this.chain, this.network);
+    if (registryIds.length === 0) return Promise.resolve();
+    this.cip113RegistryRead = (async () => {
+      const next = await readCip113Registry(this.network, registryIds, [...policies]);
+      if (!next) return;
+      const previous = this.cip113RegisteredPolicies;
+      this.cip113RegisteredPolicies = next;
+      const changed = !previous || previous.size !== next.size || [...next].some((policy) => !previous.has(policy));
+      if (changed) this.setProgrammableAssets(this.programmableUtxos);
+    })().catch((e) => {
+      debugLog('CIP-113: registry refresh failed', e);
+    }).finally(() => {
+      this.cip113RegistryRead = null;
+      const queued = this.cip113RegistryNext;
+      this.cip113RegistryNext = null;
+      if (queued) void this.refreshCip113Registry(queued);
+    });
+    return this.cip113RegistryRead;
   }
 
   /**
@@ -636,10 +894,16 @@ export class WalletBg {
     return this.programmableInputRefs.size > 0;
   }
 
+  /** This wallet's programmable UTxOs, for Gero's own Send to choose from. Background only. */
+  cip113TransferCandidates(): Cardano.Utxo[] {
+    return [...this.programmableUtxos];
+  }
+
   /**
    * Inputs spending one of this wallet's programmable UTxOs. Non-empty means the
-   * transaction must not be witnessed — Gero cannot build a valid CIP-113 transfer,
-   * so such a transaction was necessarily built elsewhere.
+   * transaction must not be witnessed unless it is the transfer Gero's own Send prepared
+   * and verified, which signTx checks against the one-shot allowance (cip113Allowance.ts).
+   * Every other caller treats a hit as a refusal.
    */
   findProgrammableInputs(transaction: Cardano.Tx): string[] {
     if (this.programmableInputRefs.size === 0) return [];
@@ -693,6 +957,93 @@ export class WalletBg {
     };
   }
 
+  // Gero NFT market — the wallet's own listings. Display and balance only, like the
+  // programmable tokens: the listing UTxOs never enter walletStore.utxos.
+
+  /**
+   * The script hashes of every deployed version of the Gero listing contract on this network:
+   * every version, not only the newest, so a listing made under a superseded deployment stays
+   * recognised (kept out of spending, shown, cancellable) until it drains. Empty where the
+   * market is unsupported, which disables the listed partition and leaves
+   * `subscriptionCredentials()` as it was. The gate is `NFT_MARKET_ALLOWED_NETWORKS` plus the
+   * network's deployment list (networks.resolveNftMarketDeployments); the `isNftMarketEnabled`
+   * flag is a UI gate only and has no say here.
+   */
+  listedScriptHashes(): Set<string> {
+    return new Set(networks.resolveNftMarketDeployments(this.chain, this.network).map((d) => d.scriptHash));
+  }
+
+  /**
+   * How `transaction` touches the Gero market: an output at a deployed listing script, or an input
+   * that is one of this wallet's own listings (marketGuard.ts). Non-empty means the transaction
+   * must not be witnessed unless its exact id holds an allowance (a market prepare handler
+   * verified it) or a dApp pass (a dApp sent this CBOR and the user is shown its preview), which
+   * signTx checks (marketAllowance.ts). Reads the logged wallet's verified
+   * listings from the store: a listing the partition has not recognised (yet) cannot be told
+   * apart from somebody else's, and spending somebody else's is not the wallet's loss.
+   * Background only. Never depends on the `isNftMarketEnabled` flag: this is a guard, not UI.
+   */
+  findMarketTouch(transaction: Cardano.Tx): string[] {
+    const deployments = networks.resolveNftMarketDeployments(this.chain, this.network);
+    const ownListedRefs = new Set((WalletStore.state.listedListings ?? []).map((listing) => listing.ref));
+    return findMarketTouch(transaction, deployments, ownListedRefs);
+  }
+
+  /**
+   * Who this wallet is, for deciding whether a listing datum names it: its key set (as gero-sync
+   * last reported it, or derived locally when none has landed yet) and the payment credentials
+   * derived from its xpub. The union, because the cache load and the key load race at login and a
+   * key set can lag a sync, while derivation never does.
+   */
+  private ownListingIdentity(): OwnListingIdentity {
+    const keys = WalletStore.state.keys
+      ?? (this.derivesOwnAddress() ? this.resolvePathsForMissingAddresses([]) : null);
+    return ownListingIdentity(keys, this.derivePaymentCredentials());
+  }
+
+  /**
+   * Decide which `listed` candidates are this wallet's own listings, publish them to the store
+   * and return their UTxOs (for the cache). A candidate counts only when its datum names this
+   * wallet as BOTH owner and seller and it holds exactly one NFT (ownListings.ts); everything
+   * else at the listing script under the wallet's stake key is treated as foreign: not listed,
+   * not subtracted from the balance, not shown. An empty list clears the store's listings.
+   */
+  private setListedUtxos(candidates: Cardano.Utxo[]): Cardano.Utxo[] {
+    const listings: OwnListing[] = [];
+    const kept: Cardano.Utxo[] = [];
+    const rejected: Partial<Record<OwnListingRejection, number>> = {};
+    const deployments = networks.resolveNftMarketDeployments(this.chain, this.network);
+    if (candidates.length > 0 && deployments.length > 0) {
+      const ctx = {
+        networkId: networks.resolveNetworkId(this.chain, this.network) as number,
+        deployments,
+        own: this.ownListingIdentity(),
+      };
+      for (const utxo of candidates) {
+        const verdict = verifyOwnListing(utxo, ctx);
+        if ('listing' in verdict) {
+          listings.push(verdict.listing);
+          kept.push(utxo);
+        } else {
+          rejected[verdict.rejected] = (rejected[verdict.rejected] ?? 0) + 1;
+        }
+      }
+    }
+    // The same refs in the same order are the same listings (an output never changes), so the
+    // store can tell a repeat push from a change.
+    const byRef = (a: OwnListing, b: OwnListing) => (a.ref < b.ref ? -1 : a.ref > b.ref ? 1 : 0);
+    const order = listings.map((l, i) => [l, kept[i]] as const).sort(([a], [b]) => byRef(a, b));
+    const sorted = order.map(([l]) => l);
+    WalletStore.setListedListings(sorted);
+    if (Object.keys(rejected).length > 0) {
+      // console.warn, not debugLog: debugLog no-ops in normal builds, and someone locking an NFT
+      // at the listing script under this wallet's stake key with a datum that is not this
+      // wallet's own is worth seeing.
+      console.warn('NFT market: treated listing-script UTxO(s) as foreign', rejected);
+    }
+    return order.map(([, utxo]) => utxo);
+  }
+
   /**
    * Load persisted UTxOs from per-wallet DB. Fast — no server needed.
    */
@@ -716,18 +1067,55 @@ export class WalletBg {
 
   /**
    * Load persisted keys from per-wallet DB so the receive dialog works before first sync.
+   *
+   * With no row to load, the keys are derived here instead. Once the subscription carries
+   * no credentials (CIP-113, see subscriptionCredentials()), gero-sync names only addresses
+   * that already have on-chain history, so for a wallet that has never been used it names
+   * none and syncKeys() never runs: no receive address, no DRep ID, no stake key to sign
+   * with. The derived set marks nothing as used, and the first sync that does name an
+   * address replaces it. It is not persisted, so the cached row only ever holds keys a
+   * sync resolved.
+   *
+   * A row missing a key's hash (an older build's) is derived again from the addresses it marks
+   * used, so it keeps those and the gap scan past them: the signers sign nothing for a key whose
+   * hash the key set doesn't carry. A wallet that can't derive its own keys keeps the row it has.
    */
   public async loadCachedKeys() {
+    let cached: Keys | undefined;
     try {
       const db = await this.getDb();
       const table = db.table('addresses');
       const row = await table.where({ address: this.publicKey }).first();
-      if (row?.resolvedKeys) {
-        debugLog('🔑 Loading cached keys from DB');
-        WalletStore.setKeys(row.resolvedKeys);
-      }
+      cached = row?.resolvedKeys;
     } catch (e) {
       debugLog('Failed to load cached keys:', e);
+    }
+    // A complete row (or a watch wallet's) is used as it is, with no derivation.
+    const derives = cached && (this.type === WalletType.Watch || carriesSigningCreds(cached)) ? null : this.derivesOwnAddress();
+    if (cached && !derives) {
+      debugLog('🔑 Loading cached keys from DB');
+      WalletStore.setKeys(cached);
+      return;
+    }
+    if (!derives) return;
+    debugLog(cached ? '🔑 Cached keys lack key hashes; deriving them locally' : '🔑 No cached keys; deriving them locally');
+    const used = [...(cached?.payment ?? []), ...(cached?.change ?? [])].flatMap((key) => (key?.used && key.address ? [key.address] : []));
+    WalletStore.setKeys(this.resolvePathsForMissingAddresses(used));
+  }
+
+  /**
+   * Whether resolvePathsForMissingAddresses() yields this wallet's own addresses: a watch
+   * wallet's are built from the watched address, an HD wallet's from its xpub. A legacy
+   * Google wallet's address comes from a contract instead, and keys derived from the xpub
+   * would offer the user an address this wallet does not sync.
+   */
+  private derivesOwnAddress(): boolean {
+    if (this.chain === Blockchain.BITCOIN || this.chain === Blockchain.MIDNIGHT) return false;
+    if (this.type === WalletType.Watch) return true;
+    try {
+      return getAddress(this.publicKey, this.chain, this.network, 0).toBech32() === this.baseAddress;
+    } catch {
+      return false;
     }
   }
 
@@ -1086,8 +1474,9 @@ export class WalletBg {
               // Transaction doesn't exist - it's new, add it
               txsToUpdate.push(newTx);
             } else if (existingTx.pending !== newTx.pending || existingTx.tx_timestamp !== newTx.tx_timestamp) {
-              // Transaction exists but pending status or timestamp changed - update it
-              txsToUpdate.push(newTx);
+              // Transaction exists but pending status or timestamp changed - update it,
+              // keeping the body a thin confirmation would drop (mergeTxRecord)
+              txsToUpdate.push(mergeTxRecord(existingTx, newTx));
             } else if (!existingTx.cbor && newTx.cbor) {
               // Record was stored "thin" (synced while the backend's async
               // transaction_cbor writer still lagged the tip, so cbor/body were
@@ -1162,6 +1551,8 @@ export class WalletBg {
       }
       return { stake, payment, change: [], ccCold: [], ccHot: [], drep129: [], drep105: [], script: [] };
     }
+    // Hardware signers send these paths to the device, so they carry the record's account.
+    const accountPath = cardanoAccountPath(this.accountIndex);
     const resolvedAddresses: Key[] = [];
     let addressIndex: number = 0; // Start from the first address index
     let consecutiveUnused: number = 0; // Track consecutive unused addresses
@@ -1169,7 +1560,7 @@ export class WalletBg {
       stake: [
         {
           address: this.stakeAddress,
-          path: `m/${purpose.hdwallet}'/${coin_type.cardano}'/0'/${ChainDerivations.CHIMERIC_ACCOUNT}/${addressIndex}`,
+          path: `${accountPath}/${ChainDerivations.CHIMERIC_ACCOUNT}/${addressIndex}`,
           cred: Hash28ByteBase16(getStakeKey(this.publicKey, 0).hash().hex()),
         },
       ],
@@ -1177,27 +1568,27 @@ export class WalletBg {
       change: [],
       ccCold: [
         {
-          path: `m/${purpose.hdwallet}'/${coin_type.cardano}'/0'/${ChainDerivations.CONSTITUTIONAL_COMMITTEE_COLD}/${addressIndex}`,
+          path: `${accountPath}/${ChainDerivations.CONSTITUTIONAL_COMMITTEE_COLD}/${addressIndex}`,
           cred: Hash28ByteBase16(getCcColdKey(this.publicKey, 0).hash().hex()),
         },
       ],
       ccHot: [
         {
-          path: `m/${purpose.hdwallet}'/${coin_type.cardano}'/0'/${ChainDerivations.CONSTITUTIONAL_COMMITTEE_HOT}/${addressIndex}`,
+          path: `${accountPath}/${ChainDerivations.CONSTITUTIONAL_COMMITTEE_HOT}/${addressIndex}`,
           cred: Hash28ByteBase16(getCcHotKey(this.publicKey, 0).hash().hex()),
         },
       ],
       drep129: [
         {
           address: getCip129DrepId(this.publicKey),
-          path: `m/${purpose.hdwallet}'/${coin_type.cardano}'/0'/${ChainDerivations.DREP}/${addressIndex}`,
+          path: `${accountPath}/${ChainDerivations.DREP}/${addressIndex}`,
           cred: Hash28ByteBase16(getDrepKey(this.publicKey, 0).hash().hex()),
         },
       ],
       drep105: [
         {
           address: getCip105DrepId(this.publicKey),
-          path: `m/${purpose.hdwallet}'/${coin_type.cardano}'/0'/${ChainDerivations.DREP}/${addressIndex}`,
+          path: `${accountPath}/${ChainDerivations.DREP}/${addressIndex}`,
           cred: Hash28ByteBase16(getDrepKey(this.publicKey, 0).hash().hex()),
         },
       ],
@@ -1209,7 +1600,7 @@ export class WalletBg {
       let found: boolean = false;
       const derivedPaymentAddress = {
         address: derivedAddress,
-        path: `m/${purpose.hdwallet}'/${coin_type.cardano}'/0'/${ChainDerivations.EXTERNAL}/${addressIndex}`,
+        path: `${accountPath}/${ChainDerivations.EXTERNAL}/${addressIndex}`,
         cred: keyHashFromAddress(derivedAddress),
         used: false,
       };
@@ -1222,7 +1613,7 @@ export class WalletBg {
       keys.payment.push(derivedPaymentAddress);
       const derivedChangeAddress = {
         address: internalDerivedAddress,
-        path: `m/${purpose.hdwallet}'/${coin_type.cardano}'/0'/${ChainDerivations.INTERNAL}/${addressIndex}`,
+        path: `${accountPath}/${ChainDerivations.INTERNAL}/${addressIndex}`,
         cred: keyHashFromAddress(internalDerivedAddress),
         used: false,
       };
@@ -1324,22 +1715,18 @@ export class WalletBg {
       // programmable-token script address, and the next push would drop them.
       let added = false;
       for (const addr of serverAddresses) {
-        try {
-          // Key credentials only, as on the HD branch below. With the CIP-113 filter
-          // off the server also reports the programmable-token SCRIPT address; absorbing
-          // its hash would make classifyUtxoAddress call those UTxOs spendable.
-          const paymentCred = Cardano.Address.fromString(addr)?.getProps().paymentPart;
-          if (paymentCred?.type === Cardano.CredentialType.ScriptHash) continue;
-          const cred = keyHashFromAddress(addr) as unknown as string;
-          if (cred && !this.watchCredentials.has(cred)) {
-            this.watchCredentials.add(cred);
-            added = true;
-          }
-        } catch {
-          continue;
+        // Key credentials only, as on the HD branch below. With the CIP-113 filter
+        // off the server also reports the programmable-token SCRIPT address; absorbing
+        // its hash would make classifyUtxoAddress call those UTxOs spendable.
+        const cred = paymentKeyHash(addr);
+        if (cred && !this.watchCredentials.has(cred)) {
+          this.watchCredentials.add(cred);
+          added = true;
         }
       }
-      return added ? this.subscriptionCredentials() : null;
+      if (!added) return null;
+      this.reaccountProgrammableHistory();
+      return this.subscriptionCredentials();
     }
 
     const currentCreds = new Set(this.derivePaymentCredentials());
@@ -1374,7 +1761,24 @@ export class WalletBg {
     }
     this.credentialRange = grown;
     debugLog(`🔑 Expanding credential range to ${this.credentialRange} per chain`);
+    this.reaccountProgrammableHistory();
     return this.subscriptionCredentials();
+  }
+
+  /**
+   * Re-run history accounting after this wallet's keys grew. Which CIP-113 addresses count as
+   * its own (ownProgrammableAddressMatcher) depends on them, and the loader only recalculates
+   * when the transactions table changes: a receipt cached at login under a key past the
+   * initial range would otherwise stay an empty row, because the resubscribe that follows
+   * repeats the same confirmed transactions and writes nothing.
+   */
+  private reaccountProgrammableHistory(): void {
+    if (this.programmableBaseScriptHashes().size === 0) return;
+    // Only a running history: one not loaded yet will read with the grown keys when it starts.
+    const loader = this.loaderFactory?.getLoader('transactions');
+    if (!loader?.isSubscribed()) return;
+    loader.unsubscribe();
+    this.loadTransactions().catch((e) => debugLog('CIP-113: could not re-account transaction history', e));
   }
 
   /**
@@ -1382,30 +1786,39 @@ export class WalletBg {
    *
    * A non-empty list is a strict allowlist: the server returns only UTxOs at addresses
    * whose payment credential is in it, and it never matches the CIP-113 script address
-   * (adding the script hash returns nothing — verified against the live endpoint). An
-   * empty list disables the filter so the server resolves by stake address instead, and
+   * (adding the script hash returns nothing — verified against the live endpoint), nor the
+   * Gero listing script's: so a network with either configured empties it. An empty list
+   * disables the filter so the server resolves by stake address instead, and
    * classifyUtxoAddress does the filtering client-side.
    *
-   * Networks without a deployment take the non-empty branch, so the server-side filter
-   * stays active there exactly as it does for any other credential list.
+   * Networks with neither a CIP-113 nor a market deployment take the non-empty branch, so the
+   * server-side filter stays active there exactly as it does for any other credential list.
    *
-   * The empty list loses nothing the allowlist returned. Verified against mainnet gero-sync
+   * The empty list loses no UTxO the allowlist returned. Verified against mainnet gero-sync
    * on 2026-10-07: the allowlist only FILTERS the stake-anchored set and never reaches past
    * it — an allowlist naming a funded enterprise address's payment key returned none of its
    * UTxOs. So own-payment-key addresses outside this stake address (enterprise, or another
    * stake part) are not synced either way; that is a pre-existing gap, not a CIP-113 one.
    * Single source of truth: resubscribe() REPLACES the socket's credential set.
    *
-   * LIMITATION — only the stake-key CIP-113 convention is discoverable this way. The
-   * SUBSCRIBE is anchored on this wallet's stake address, so gero-sync only ever fans out
-   * over addresses sharing that stake credential. An address built the other way round
-   * (delegation slot holding a PAYMENT key hash) resolves to a different reward account
-   * and is never returned. classifyUtxoAddress still recognises that convention if handed
-   * such a UTxO, but nothing on this path supplies one — closing it needs a second
-   * subscription or a gero-sync change.
+   * What it does lose is the `addresses` echo. With credentials, gero-sync builds one
+   * address per credential; without, it names only addresses that have on-chain history,
+   * which for a never-used wallet is none (verified on preprod and mainnet, 2026-10-13).
+   * loadCachedKeys() derives that wallet's keys itself.
+   *
+   * This covers only the stake-key CIP-113 convention: the SUBSCRIBE is anchored on this
+   * wallet's stake address, so gero-sync fans out over addresses sharing that stake
+   * credential. An address built the other way round (delegation slot holding a PAYMENT key
+   * hash, as Minswap V3 pays) resolves to a different reward account. Those are named
+   * explicitly in the SUBSCRIBE's `programmableAddresses` (programmableSubscriptionAddresses())
+   * and gero-sync merges their UTxOs into the same full set.
    */
   subscriptionCredentials(): string[] {
     if (this.programmableBaseScriptHashes().size > 0) return [];
+    // The Gero listing contract is the same case: its script hash is never a payment key hash,
+    // so a payment-key allowlist can never return the user's own listings. With it configured,
+    // the server resolves by stake address and classifyUtxoAddress filters client-side.
+    if (this.listedScriptHashes().size > 0) return [];
     return this.derivePaymentCredentials();
   }
 
@@ -1436,10 +1849,7 @@ export class WalletBg {
           throw ERROR.wrongPassword; // Password required but not provided
         }
 
-        const { verifySpendingPassword } = await import('@/shared/utils/webauthn-prf');
-        const isValid = await verifySpendingPassword(password, this.prfSpendingPassword);
-
-        if (!isValid) {
+        if (!(await this.verifySpendingPassword(password))) {
           throw ERROR.wrongPassword;
         }
       }
@@ -1451,7 +1861,7 @@ export class WalletBg {
         const privateKeyBytes = await decryptPrivateKeyWithPrf(
           this.prfEncryptedPrivateKey,
           this.webAuthnCredentialId,
-          this.id.toString()
+          this.secretsWalletId.toString()
         );
 
         return Bip32PrivateKey.fromBytes(privateKeyBytes);
@@ -1472,15 +1882,17 @@ export class WalletBg {
         throw ERROR.wrongPassword;
       }
 
-      try {
-        const buffer: Buffer = decryptPrivateKey(this.encryptedPrivateKey, password);
-        // Silent upgrade of stored secrets. Non-blocking: a failed rewrite must
-        // never break signing; it retries on the next password decrypt.
-        void this.upgradeStoredSecrets(buffer, password);
-        return Bip32PrivateKey.fromBytes(buffer);
-      } catch (e) {
-        throw ERROR.wrongPassword;
-      }
+      const buffer = await withUnlockThrottle(this.secretsWalletId, async () => {
+        try {
+          return decryptPrivateKey(this.encryptedPrivateKey, password);
+        } catch {
+          throw ERROR.wrongPassword;
+        }
+      }, { rejected: () => false });
+      // Silent upgrade of stored secrets. Non-blocking: a failed rewrite must
+      // never break signing; it retries on the next password decrypt.
+      void this.upgradeStoredSecrets(buffer, password);
+      return Bip32PrivateKey.fromBytes(buffer);
     }
   }
 
@@ -1518,30 +1930,38 @@ export class WalletBg {
       withViewingScalarFor(rootKey, 0, 0, networkId, (scalar) => tallyNotes(holdings, scalar)));
   }
 
-  /** Set once this session's stored secrets are known to be fully `gpw2`, so later signs skip the check. */
-  private storedSecretsCurrent = false;
+  /**
+   * Which upgrade this session already found complete, so later signs skip the
+   * check: 'gpw2' (everything migrated, flag on) or 'gpw1' (no CryptoJS text blob
+   * left, flag off). A flag flip to on still runs the gpw2 migration once.
+   */
+  private storedSecretsCurrent: 'gpw1' | 'gpw2' | null = null;
 
   /**
    * Upgrade stored secrets after a successful password decrypt. With
    * `isKeyEnvelopeV2Enabled` on, every password secret of the wallet moves to
-   * `gpw2` (see `secretMigration.ts`). With it off, only the legacy nested
-   * root-key blob is rewritten to raw PBKDF2 hex, as before.
+   * `gpw2` (see `secretMigration.ts`). With it off, the legacy nested root-key
+   * blob is rewritten to raw PBKDF2 hex and the old CryptoJS text blobs
+   * (mnemonic, 2FA data, legacy PIN hash) are re-sealed as `gpw1`.
    */
   private async upgradeStoredSecrets(rootKeyBuffer: Buffer, password: string): Promise<void> {
-    if (this.storedSecretsCurrent) return;
+    if (this.storedSecretsCurrent === 'gpw2') return;
     try {
+      const done = (outcome: string) => outcome === 'migrated' || outcome === 'already-current' || outcome === 'not-applicable';
       if (!(await refreshEnvelopeV2Flag())) {
+        if (this.storedSecretsCurrent === 'gpw1') return;
         if (isLegacyNestedKey(this.encryptedPrivateKey)) {
           await this.migrateEncryptedPrivateKeyFormat(rootKeyBuffer, password);
         }
+        const legacy = await upgradeLegacyTextSecrets(this.secretsWalletId, password);
+        if (legacy.encryptedMnemonic) this.encryptedMnemonic = legacy.encryptedMnemonic;
+        if (done(legacy.outcome)) this.storedSecretsCurrent = 'gpw1';
         return;
       }
-      const result = await migrateWalletSecrets(this.id, password);
+      const result = await migrateWalletSecrets(this.secretsWalletId, password);
       if (result.encryptedPrivateKey) this.encryptedPrivateKey = result.encryptedPrivateKey;
       if (result.encryptedMnemonic) this.encryptedMnemonic = result.encryptedMnemonic;
-      if (result.outcome === 'migrated' || result.outcome === 'already-current' || result.outcome === 'not-applicable') {
-        this.storedSecretsCurrent = true;
-      }
+      if (done(result.outcome)) this.storedSecretsCurrent = 'gpw2';
     } catch (e) {
       debugLog('🔐 Stored-secret upgrade deferred (will retry on next unlock):', e);
     }
@@ -1560,7 +1980,7 @@ export class WalletBg {
     try {
       const upgraded = encryptWithPassword(password, rootKeyBuffer.toString('hex'));
       const { migrateEncryptedPrivateKey } = await import('@/db/gero-db');
-      await migrateEncryptedPrivateKey(this.id, upgraded);
+      await migrateEncryptedPrivateKey(this.secretsWalletId, upgraded);
       this.encryptedPrivateKey = upgraded;
       debugLog(`🔐 Migrated wallet ${this.id} private key to hardened KDF format`);
     } catch (e) {
@@ -1571,13 +1991,12 @@ export class WalletBg {
   async requestAccountKey(
     type: 'stake' | 'payment' | 'change' | 'drep',
     password: string,
-    accountIndex: number,
     index: number,
   ): Promise<Ed25519PrivateKey> {
     // Decrypt root private key (supports both password and PRF encryption)
     const rootKey = await this.decryptRootPrivateKey(password);
 
-    return this.deriveAccountKey(rootKey, type, accountIndex, index);
+    return this.deriveAccountKey(rootKey, type, index);
   }
 
   /**
@@ -1591,11 +2010,10 @@ export class WalletBg {
   private requestAccountKeyFromBytes(
     type: 'stake' | 'payment' | 'change' | 'drep',
     privateKeyBytes: Uint8Array,
-    accountIndex: number,
     index: number,
   ): Ed25519PrivateKey {
     const rootKey: Bip32PrivateKey = Bip32PrivateKey.fromBytes(privateKeyBytes);
-    return this.deriveAccountKey(rootKey, type, accountIndex, index);
+    return this.deriveAccountKey(rootKey, type, index);
   }
 
   /**
@@ -1606,15 +2024,9 @@ export class WalletBg {
   private deriveAccountKey(
     rootKey: Bip32PrivateKey,
     type: 'stake' | 'payment' | 'change' | 'drep',
-    accountIndex: number,
     index: number,
   ): Ed25519PrivateKey {
-    // Derive account key
-    const accountKey: Bip32PrivateKey = rootKey.derive([
-      WalletTypePurpose.CIP1852,
-      CoinTypes.CARDANO,
-      HARDENED + accountIndex,
-    ]);
+    const accountKey: Bip32PrivateKey = deriveSigningAccountKey(rootKey, this.accountIndex, this.publicKey);
 
     // Derive specific key type
     if (type === 'stake') {
@@ -1673,14 +2085,19 @@ export class WalletBg {
    * other purposes' xpubs — see `deriveBitcoinAddressSet(mnemonic, ...)` in
    * bitcoinKeyManager for the mnemonic-derived, contract-complete union; wiring
    * that at unlock time is a later phase.
+   *
+   * Built once: the xpub, type and network are fixed for a WalletBg, and every
+   * Gero Sync UTxO update reads the derivation map.
    */
   deriveBitcoinAddressSet(): BitcoinAddressSet {
     const addressType = (this.addressType || 'segwit') as BitcoinAddressTypeName;
-    return deriveBitcoinAddressSetFromXpubs(
+    return (this.bitcoinAddressSet ??= deriveBitcoinAddressSetFromXpubs(
       { [addressType]: this.publicKey },
       this.network
-    );
+    ));
   }
+
+  private bitcoinAddressSet?: BitcoinAddressSet;
 
   async fetchBitcoinUtxos(): Promise<IUnifiedUtxo[]> {
     const { BitcoinApi } = await import('@/api/bitcoin-api');
@@ -1861,6 +2278,43 @@ export class WalletBg {
   }
 
   /**
+   * This record's Midnight keys, derived from `mnemonic` at its account. An added
+   * account (#1 and up) is refused when the phrase does not derive the unshielded
+   * address its record stores, so it never signs with another account's keys.
+   * Signing needs no Cardano twin keys, so their derivation is skipped (it is also
+   * the part the background bundle's pbkdf2 shim has broken before).
+   */
+  private async deriveMidnightAccountKeys(mnemonic: string, network: string): Promise<MidnightDerivedKeys> {
+    const { deriveMidnightKeys } = await import('@/chains/midnight/midnightKeyManager');
+    const { midnightTimer } = await import('@/chains/midnight/midnightTiming');
+    const timer = midnightTimer('derive account keys');
+    const derived = await timer.time('derive', () => deriveMidnightKeys(mnemonic, network, this.accountIndex, { skipCardano: true }));
+    timer.done();
+    if (this.accountIndex > 0 && !isSameWalletKey(Blockchain.MIDNIGHT, JSON.stringify(derived.addresses), this.publicKey)) {
+      derived.unshieldedSecretKey.fill(0);
+      derived.dustSecretKey.fill(0);
+      derived.zswapSecretKey.fill(0);
+      derived.seed.fill(0);
+      throw new InvalidAccountIndexError('The signing key does not belong to this account');
+    }
+    return derived;
+  }
+
+  /**
+   * An added Bitcoin account signs at its own index, so its recovery phrase (its
+   * account #0's) must derive the record's xpub there: any other key would sign
+   * for addresses the wallet does not show. Account #0 records predate the check
+   * and sign as before.
+   */
+  private async assertBitcoinAccount(mnemonic: string): Promise<void> {
+    if (this.accountIndex === 0) return;
+    const { deriveBitcoinAccountXpub } = await import('@/chains/bitcoin/bitcoinKeyManager');
+    if (deriveBitcoinAccountXpub(mnemonic, this.network, this.addressType, this.accountIndex) !== this.publicKey) {
+      throw new InvalidAccountIndexError('The signing key does not belong to this account');
+    }
+  }
+
+  /**
    * Sign Bitcoin PSBT transaction (software wallets)
    * Supports both password and PRF wallet encryption
    *
@@ -1875,7 +2329,6 @@ export class WalletBg {
     prfSecret?: Uint8Array
   ): Promise<{ txHex: string; txId: string }> {
     const { signAndFinalizePsbt } = await import('@/chains/bitcoin/bitcoinSigner');
-    const { decrypt } = await import('@/shared/utils/crypto');
 
     try {
       debugLog('🔐 Signing Bitcoin transaction...');
@@ -1902,16 +2355,17 @@ export class WalletBg {
           this.prfEncryptedMnemonic,
           prfSecret,
           this.webAuthnCredentialId,
-          this.id.toString()
+          this.secretsWalletId.toString()
         );
 
-        // Sign and finalize PSBT
+        // Sign and finalize PSBT, with this account's keys
+        await this.assertBitcoinAccount(mnemonic);
         const signedTx = await signAndFinalizePsbt(
           psbtHex,
           mnemonic,
           this.network,
           this.addressType,
-          0
+          this.accountIndex
         );
 
         debugLog('✅ Bitcoin transaction signed with PRF');
@@ -1931,15 +2385,16 @@ export class WalletBg {
         }
 
         // Decrypt mnemonic with password
-        const decryptedMnemonic = decrypt(this.encryptedMnemonic, password, SecretPurpose.Mnemonic);
+        const decryptedMnemonic = await this.openMnemonicWithPassword(password);
 
-        // Sign and finalize PSBT
+        // Sign and finalize PSBT, with this account's keys
+        await this.assertBitcoinAccount(decryptedMnemonic);
         const signedTx = await signAndFinalizePsbt(
           psbtHex,
           decryptedMnemonic,
           this.network,
           this.addressType,
-          0
+          this.accountIndex
         );
 
         debugLog('✅ Bitcoin transaction signed with password');
@@ -1949,6 +2404,85 @@ export class WalletBg {
       console.error('Failed to sign Bitcoin transaction:', error);
       const errorMessage = error instanceof Error ? error.message : String(error);
       throw new Error(`Transaction signing failed: ${errorMessage}`);
+    }
+  }
+
+  /**
+   * Signs a native SOL transfer from this record's account (software wallets: password or
+   * PassKey). The key is derived from the recovery phrase at `m/44'/501'/accountIndex'/0'`
+   * and must give the address the record stores, so a mismatched record never signs. The
+   * secret key is wiped before returning.
+   */
+  async signSolanaTransfer(
+    params: Omit<SolTransferParams, 'from'>,
+    password?: string,
+    prfSecret?: Uint8Array,
+  ): Promise<{ signature: string; base64: string }> {
+    return this.withSolanaKeypair(password, prfSecret, (keypair) =>
+      buildSignedSolTransfer({ ...params, from: keypair.address }, keypair.secretKey));
+  }
+
+  /**
+   * Signs a dApp's approved `solana:signMessage` bytes (ed25519 over the raw bytes) with this
+   * record's account. Bytes that parse as a Solana transaction are refused here too, whatever
+   * the caller checked: a signature over them would be a valid transaction signature.
+   */
+  async signSolanaMessage(message: Uint8Array, password?: string, prfSecret?: Uint8Array): Promise<Uint8Array> {
+    const refusal = solanaSignMessageRefusal(message);
+    if (refusal) throw new Error(`Solana message refused: ${refusal}`);
+    return this.withSolanaKeypair(password, prfSecret, (keypair) => signSolanaBytes(message, keypair.secretKey));
+  }
+
+  /**
+   * Signs a message the worker built for Gero's own send (a token transfer, chrome/solanaSend.ts
+   * `sendSolanaToken`): never a page's or a dApp's bytes.
+   */
+  async signSolanaSendMessage(message: Uint8Array, password?: string, prfSecret?: Uint8Array): Promise<Uint8Array> {
+    return this.withSolanaKeypair(password, prfSecret, (keypair) => signSolanaBytes(message, keypair.secretKey));
+  }
+
+  /**
+   * Signs the message of a dApp's Solana transaction (ed25519 over the message bytes) with this
+   * record's account. Only the SIGN_SOLANA_TRANSACTION handler calls it, and only after
+   * consuming the allowance the worker granted when it decoded and previewed that exact message
+   * (solanaTxAllowance.ts): this method does not check that itself.
+   */
+  async signSolanaDappTransaction(messageBytes: Uint8Array, password?: string, prfSecret?: Uint8Array): Promise<Uint8Array> {
+    return this.withSolanaKeypair(password, prfSecret, (keypair) => signSolanaBytes(messageBytes, keypair.secretKey));
+  }
+
+  /**
+   * Runs `use` with this record's Solana keypair (software wallets: password or PassKey). The
+   * key is derived from the recovery phrase at `m/44'/501'/accountIndex'/0'` and must give the
+   * address the record stores, so a mismatched record never signs. The secret key is wiped after.
+   */
+  private async withSolanaKeypair<T>(
+    password: string | undefined,
+    prfSecret: Uint8Array | undefined,
+    use: (keypair: { address: string; secretKey: Uint8Array }) => T,
+  ): Promise<T> {
+    if (this.chain !== Blockchain.SOLANA) throw new Error('Solana signing called on a non-Solana wallet');
+    let mnemonic: string;
+    if (this.encryptionMethod === 'prf') {
+      if (!this.prfEncryptedMnemonic) throw new Error('PRF wallet has no encrypted mnemonic');
+      if (!prfSecret) throw new Error('PRF secret is required for PRF wallet signing');
+      if (!this.webAuthnCredentialId) throw new Error('PRF wallet missing credential ID');
+      const { decryptMnemonicWithPrfOutput } = await import('@/shared/utils/webauthn-prf');
+      mnemonic = await decryptMnemonicWithPrfOutput(
+        this.prfEncryptedMnemonic, prfSecret, this.webAuthnCredentialId, this.secretsWalletId.toString(),
+      );
+    } else {
+      if (!password) throw new Error('Password is required for password wallet signing');
+      mnemonic = await this.openMnemonicWithPassword(password);
+    }
+    const keypair = deriveSolanaKeypairFromMnemonic(mnemonic, this.accountIndex);
+    try {
+      if (!isSameWalletKey(Blockchain.SOLANA, keypair.address, this.publicKey)) {
+        throw new InvalidAccountIndexError('The signing key does not belong to this account');
+      }
+      return use(keypair);
+    } finally {
+      keypair.secretKey.fill(0);
     }
   }
 
@@ -1989,21 +2523,38 @@ export class WalletBg {
   /**
    * Sign a PSBT for a DApp request (Unisat-compatible bitcoin_signPsbt / bitcoin_signPsbts).
    *
+   * Signs exactly the inputs the approval view showed (`reviewBitcoinPsbt`):
+   * the listed `toSignInputs`, each of which must spend from this wallet, or
+   * without that list every input that does. Refuses the PSBT when an input it
+   * would sign has no previous-output value or asks for a sighash other than ALL.
+   *
    * @param psbtHex   - PSBT as hex or base64 string
-   * @param options   - { autoFinalized?: boolean } — if false, returns signed PSBT hex instead of tx hex
+   * @param options   - { autoFinalized?, toSignInputs? }, or a bare toSignInputs list (WalletConnect).
+   *                    autoFinalized false returns the signed PSBT hex instead of tx hex
    * @param password  - Spending password (password wallets)
    * @param prfSecret - Raw PRF output bytes (PRF wallets)
+   * @param ownUtxos  - The wallet's UTxOs, which own-input values are checked against
    * @returns         - Signed PSBT hex, or finalized tx hex when autoFinalized !== false
+   *                    and every input of the transaction is signed
    */
   async signBitcoinDappPsbt(
     psbtHex: string,
-    options?: { autoFinalized?: boolean; toSignInputs?: unknown[] },
+    options?: { autoFinalized?: boolean; toSignInputs?: unknown[] } | unknown[],
     password?: string,
-    prfSecret?: Uint8Array
+    prfSecret?: Uint8Array,
+    ownUtxos: ReadonlyArray<{ txHash: string; index: number; value: bigint | number | string; address?: string }> = [],
   ): Promise<string> {
     const { signPsbtWithMnemonic } = await import('@/chains/bitcoin/bitcoinSigner');
-    const { getBitcoinNetwork } = await import('@/chains/bitcoin/bitcoinPsbtBuilder');
-    const { decrypt } = await import('@/shared/utils/crypto');
+
+    // Decide what gets signed before any key is decrypted.
+    const psbt = parsePsbt(psbtHex, this.network);
+    const review = reviewBitcoinPsbt(psbt, {
+      network: this.network,
+      ownAddresses: bitcoinOwnAddresses(this.publicKey, this.addressType, this.network, ownUtxos),
+      ownUtxos,
+      signOptions: options,
+    });
+    assertPsbtSignable(review);
 
     // Decrypt mnemonic
     let mnemonic: string;
@@ -2012,29 +2563,24 @@ export class WalletBg {
       if (!prfSecret) throw new Error('PRF secret is required for PRF wallet signing');
       const { decryptMnemonicWithPrfOutput } = await import('@/shared/utils/webauthn-prf');
       mnemonic = await decryptMnemonicWithPrfOutput(
-        this.prfEncryptedMnemonic, prfSecret, this.webAuthnCredentialId!, this.id.toString()
+        this.prfEncryptedMnemonic, prfSecret, this.webAuthnCredentialId!, this.secretsWalletId.toString()
       );
     } else {
       if (!password) throw new Error('Password is required for password wallet signing');
       if (!this.encryptedMnemonic) throw new Error('Wallet has no encrypted mnemonic');
-      mnemonic = decrypt(this.encryptedMnemonic, password, SecretPurpose.Mnemonic);
+      mnemonic = await this.openMnemonicWithPassword(password);
     }
 
-    const bitcoin = await import('bitcoinjs-lib');
-    const bitcoinNetwork = getBitcoinNetwork(this.network);
+    await this.assertBitcoinAccount(mnemonic);
+    const signedPsbt = signPsbtWithMnemonic(psbt, mnemonic, this.network, this.addressType, this.accountIndex, review.signIndices);
 
-    let psbt: Psbt;
-    try {
-      psbt = bitcoin.Psbt.fromHex(psbtHex, { network: bitcoinNetwork });
-    } catch {
-      psbt = bitcoin.Psbt.fromBase64(psbtHex, { network: bitcoinNetwork });
-    }
-
-    const signedPsbt = signPsbtWithMnemonic(psbt, mnemonic, this.network, this.addressType, 0);
-
-    if (options?.autoFinalized !== false) {
-      signedPsbt.finalizeAllInputs();
-      return signedPsbt.extractTransaction().toHex();
+    const autoFinalized = Array.isArray(options) ? undefined : options?.autoFinalized;
+    if (autoFinalized !== false) {
+      for (const i of review.signIndices) signedPsbt.finalizeInput(i);
+      // A transaction exists only once every input is final; inputs left to
+      // other signers keep it a PSBT.
+      const complete = signedPsbt.data.inputs.every((input) => input.finalScriptSig || input.finalScriptWitness);
+      return complete ? signedPsbt.extractTransaction().toHex() : signedPsbt.toHex();
     }
     return signedPsbt.toHex();
   }
@@ -2054,9 +2600,7 @@ export class WalletBg {
     password?: string,
     prfSecret?: Uint8Array
   ): Promise<string> {
-    const { decrypt } = await import('@/shared/utils/crypto');
-    const { deriveBitcoinRootKey, getDerivationPurpose, BitcoinCoinType, BitcoinTestnetCoinType } =
-      await import('@/chains/bitcoin/bitcoinKeyManager');
+    const { deriveBitcoinRootKey, bitcoinAccountPath } = await import('@/chains/bitcoin/bitcoinKeyManager');
 
     // Decrypt mnemonic
     let mnemonic: string;
@@ -2065,19 +2609,18 @@ export class WalletBg {
       if (!prfSecret) throw new Error('PRF secret is required for PRF wallet signing');
       const { decryptMnemonicWithPrfOutput } = await import('@/shared/utils/webauthn-prf');
       mnemonic = await decryptMnemonicWithPrfOutput(
-        this.prfEncryptedMnemonic, prfSecret, this.webAuthnCredentialId!, this.id.toString()
+        this.prfEncryptedMnemonic, prfSecret, this.webAuthnCredentialId!, this.secretsWalletId.toString()
       );
     } else {
       if (!password) throw new Error('Password is required for password wallet signing');
       if (!this.encryptedMnemonic) throw new Error('Wallet has no encrypted mnemonic');
-      mnemonic = decrypt(this.encryptedMnemonic, password, SecretPurpose.Mnemonic);
+      mnemonic = await this.openMnemonicWithPassword(password);
     }
 
-    // Derive signing key (first receiving address: m/purpose'/coinType'/0'/0/0)
+    // Derive signing key (this account's first receiving address: m/purpose'/coinType'/account'/0/0)
+    await this.assertBitcoinAccount(mnemonic);
     const rootKey = deriveBitcoinRootKey(mnemonic);
-    const purpose = getDerivationPurpose(this.addressType || 'segwit');
-    const coinType = this.network.toLowerCase() === 'mainnet' ? BitcoinCoinType : BitcoinTestnetCoinType;
-    const signingKey = rootKey.derive(`m/${purpose}'/${coinType}'/0'/0/0`);
+    const signingKey = rootKey.derive(`${bitcoinAccountPath(this.network, this.addressType || 'segwit', this.accountIndex)}/0/0`);
     if (!signingKey.privateKey || !signingKey.publicKey) throw new Error('Failed to derive signing key');
 
     const privKey = Buffer.from(signingKey.privateKey);
@@ -2111,6 +2654,7 @@ export class WalletBg {
     const bitcoin = await import('bitcoinjs-lib');
     const ecc = await import('tiny-secp256k1');
     const { getBitcoinNetwork } = await import('@/chains/bitcoin/bitcoinPsbtBuilder');
+    const { taprootKeyPathSigner } = await import('@/chains/bitcoin/bitcoinSigner');
     const { sha256 } = await import('@noble/hashes/sha2');
 
     const bitcoinNetwork = getBitcoinNetwork(this.network);
@@ -2120,9 +2664,13 @@ export class WalletBg {
     const tagHash = sha256(tag);
     const msgHash = Buffer.from(sha256(Buffer.concat([tagHash, tagHash, Buffer.from(message, 'utf8')])));
 
-    // P2WPKH scriptPubKey for signing key
-    const hash160 = bitcoin.crypto.hash160(pubKey);
-    const scriptPubKey = Buffer.concat([Buffer.from([0x00, 0x14]), hash160]);
+    // scriptPubKey of the address being proven: the BIP86 P2TR output of the signing
+    // key on a Taproot wallet, its P2WPKH output otherwise
+    const taproot = this.addressType === 'taproot';
+    const internalKey = Buffer.from(pubKey.subarray(1, 33));
+    const scriptPubKey = taproot
+      ? bitcoin.payments.p2tr({ internalPubkey: internalKey }).output!
+      : Buffer.concat([Buffer.from([0x00, 0x14]), bitcoin.crypto.hash160(pubKey)]);
 
     // Build virtual to_spend tx to compute its txid
     const toSpendTx = new bitcoin.Transaction();
@@ -2140,10 +2688,12 @@ export class WalletBg {
       index: 0,
       sequence: 0,
       witnessUtxo: { script: scriptPubKey, value: 0 },
+      ...(taproot && { tapInternalKey: internalKey }),
     });
     psbt.addOutput({ script: bitcoin.script.compile([bitcoin.opcodes['OP_RETURN']]), value: 0 });
 
-    psbt.signInput(0, {
+    // A Taproot output takes a Schnorr key-path signature (one 64-byte witness item)
+    psbt.signInput(0, taproot ? taprootKeyPathSigner({ privateKey: privKey, publicKey: pubKey }) : {
       publicKey: pubKey,
       sign: (hash: Buffer) => Buffer.from(ecc.sign(hash, privKey)),
     });
@@ -2160,36 +2710,56 @@ export class WalletBg {
     return Buffer.concat(parts).toString('base64');
   }
 
-  async verifySpendingPassword(password: string): Promise<boolean> {
+  /**
+   * Whether `password` is this wallet's spending password. Counted toward the
+   * shared back-off of the secrets record (unlockGuards.ts), so this is not a
+   * second, unthrottled way to guess it: during a wait it throws
+   * UnlockThrottledError. `counted: false` is for a caller that counts the attempt
+   * itself (walletManager's unlock). A PRF wallet without a spending password has
+   * no secret to check: it answers true and touches no counter.
+   */
+  async verifySpendingPassword(password: string, { counted = true }: { counted?: boolean } = {}): Promise<boolean> {
+    if (this.encryptionMethod === 'prf' && !this.prfSpendingPassword) return true; // Pure PRF mode (no password)
+    if (!counted) return this.checkSpendingPassword(password);
+    return withUnlockThrottle(this.secretsWalletId, () => this.checkSpendingPassword(password), { rejected: (ok) => !ok });
+  }
+
+  private async checkSpendingPassword(password: string): Promise<boolean> {
     if (this.encryptionMethod === 'prf') {
-      // ============================================================================
-      // PRF WALLET - VERIFY SPENDING PASSWORD HASH
-      // ============================================================================
-
-      // If no spending password hash is stored, password verification is not required
-      if (!this.prfSpendingPassword) {
-        return true; // Pure PRF mode (no password)
-      }
-
-      // Verify password hash (password unlock is enabled)
+      // PRF wallet with password unlock enabled: verify the password hash.
       try {
         const { verifySpendingPassword } = await import('@/shared/utils/webauthn-prf');
-        return await verifySpendingPassword(password, this.prfSpendingPassword);
+        return await verifySpendingPassword(password, this.prfSpendingPassword!);
       } catch (e) {
         return false;
       }
+    }
 
-    } else {
-      // ============================================================================
-      // PASSWORD WALLET - VERIFY BY DECRYPTION
-      // ============================================================================
+    // Password wallet: verify by decryption.
+    let rootKey: Buffer;
+    try {
+      rootKey = decryptPrivateKey(this.encryptedPrivateKey, password);
+    } catch (e) {
+      return false;
+    }
+    // A verified password is the moment to upgrade stored secrets (unlock
+    // verifies here). Non-blocking, never affects the answer.
+    void this.upgradeStoredSecrets(rootKey, password);
+    return true;
+  }
 
-      try {
-        decryptPrivateKey(this.encryptedPrivateKey, password);
-        return true;
-      } catch (e) {
-        return false;
-      }
+  /**
+   * The recovery phrase, opened with the spending password, under the same
+   * back-off as every other check of that password. A wrong password throws.
+   */
+  private async openMnemonicWithPassword(password: string): Promise<string> {
+    const encryptedMnemonic = this.encryptedMnemonic;
+    if (!encryptedMnemonic) throw new Error('Wallet has no encrypted mnemonic');
+    const startedAt = Date.now();
+    try {
+      return await withUnlockThrottle(this.secretsWalletId, async () => decrypt(encryptedMnemonic, password, SecretPurpose.Mnemonic), { rejected: () => false });
+    } finally {
+      if (this.chain === Blockchain.MIDNIGHT) console.debug('[midnight-timing] open mnemonic', { totalMs: Date.now() - startedAt });
     }
   }
 
@@ -2197,7 +2767,6 @@ export class WalletBg {
    * Cardano JS SDK transaction signing method
    * @param txInput - Either a CBOR hex string or Cardano.Tx object (Cardano JS SDK)
    * @param password - Wallet password for software wallets
-   * @param accountIndex - Account index for derivation
    * @param utxos - UTXOs for reference
    * @param addresses - Address mappings (key-value pairs of addresses)
    * @returns Promise with witness set hex string
@@ -2205,7 +2774,6 @@ export class WalletBg {
   async signTx(
     txInput: string | Cardano.Tx,
     password: string,
-    accountIndex: number,
     utxos: Cardano.Utxo[],
     addresses: Keys,
     privateKeyBytes?: Uint8Array, // Optional pre-decrypted private key for PRF wallets
@@ -2232,10 +2800,12 @@ export class WalletBg {
 
     // CIP-113 defence in depth. The dApp-facing handlers refuse these before the
     // approval UI opens; this catches any caller that reaches the signer directly.
-    // Checked before the root key is decrypted. The one exception is a CIP-30 request the
-    // user approved on Gero's CIP-113 summary: whenever such an approval is offered, the
-    // rule is re-checked here against this wallet's own context (whether or not the
-    // snapshot index names an input), and a password wallet never arrives with key bytes.
+    // Checked before the root key is decrypted. Two exceptions: a transfer Gero's own Send
+    // built and verified (CIP113_PREPARE_TRANSFER), whose exact id holds a one-shot allowance
+    // used up below just before the signature; and a CIP-30 request the user approved on
+    // Gero's CIP-113 summary: whenever such an approval is offered, the rule is re-checked
+    // here against this wallet's own context (whether or not the snapshot index names an
+    // input), and a password wallet never arrives with key bytes.
     const consumeCip113Approval = options.consumeCip113Approval;
     const holdPath = options.cip113HoldPath;
     // A transaction held (or approved for holding) by the CIP-113 hold path is not the
@@ -2248,16 +2818,35 @@ export class WalletBg {
       throw new Error(CIP113_SIGN_REFUSAL_MESSAGE);
     }
     const programmableInputs = this.findProgrammableInputs(transaction);
-    if (consumeCip113Approval || holdPath) {
+    // The CIP-113 summary approval or hold path, else the Send allowance; never both.
+    const cip113Relaxed = Boolean(consumeCip113Approval || holdPath);
+    if (cip113Relaxed) {
       const ruleHolds = privateKeyBytes === undefined
         && cip113RelaxationRefusal(transaction, this.cip113SignContext()) === null;
       if (!ruleHolds) {
         debugLog('CIP-113: refusing to sign, the approved rule no longer holds');
         throw new Error(CIP113_SIGN_REFUSAL_MESSAGE);
       }
-    } else if (programmableInputs.length > 0) {
+    } else if (programmableInputs.length > 0 && !hasCip113SignAllowance(this.id, transaction.id, programmableInputs)) {
       debugLog('CIP-113: refusing to sign, programmable inputs:', programmableInputs);
       throw new Error(CIP113_SIGN_REFUSAL_MESSAGE);
+    }
+    // A transaction marked to fail only forfeits its collateral, which an input's witness can
+    // authorise on its own: refused whoever asks, before the root key is decrypted.
+    if (isMarkedToFail(transaction)) throw new Error(MARKED_TO_FAIL_SIGN_REFUSAL_MESSAGE);
+
+    // The Gero NFT market, the same shape: a transaction that creates a listing or spends one of
+    // this wallet's own is signed only with an authorization for its exact id (used up below,
+    // just before the signature): the one-shot allowance a market prepare handler granted after
+    // verifying what Nexus built, or the pass the worker opened when a dApp's signing request
+    // arrived with this very CBOR (marketAllowance.ts; the dApp's approval screen previews what
+    // it creates or spends). Neither exists for anything else, so an unverified market
+    // transaction a page hands over is refused here, whoever built it.
+    const marketHits = this.findMarketTouch(transaction);
+    // OX Agent: Authorization prevented by refusing to sign a market transaction without an allowance or dApp pass for its exact id
+    if (marketHits.length > 0 && !hasMarketAuthorization(this.id, transaction.id, marketHits)) {
+      debugLog('NFT market: refusing to sign, unverified market transaction:', marketHits);
+      throw new Error(NFT_MARKET_SIGN_REFUSAL_MESSAGE);
     }
 
     // Get root private key
@@ -2282,12 +2871,14 @@ export class WalletBg {
       }
       debugLog('CIP-113: signing approved transaction, programmable inputs:', programmableInputs);
     }
-    // Derive an account private key
-    const accountPrivateKey: Bip32PrivateKey = rootPrivateKey.derive([
-      WalletTypePurpose.CIP1852,
-      CoinTypes.CARDANO,
-      HARDENED + accountIndex,
-    ]);
+    if (!cip113Relaxed && programmableInputs.length > 0 && !consumeCip113SignAllowance(this.id, transaction.id, programmableInputs)) {
+      throw new Error(CIP113_SIGN_REFUSAL_MESSAGE);
+    }
+    // OX Agent: Authorization prevented by using whichever authorization matched up right before the signature
+    if (marketHits.length > 0 && !consumeMarketAuthorization(this.id, transaction.id, marketHits)) {
+      throw new Error(NFT_MARKET_SIGN_REFUSAL_MESSAGE);
+    }
+    const accountPrivateKey: Bip32PrivateKey = deriveSigningAccountKey(rootPrivateKey, this.accountIndex, this.publicKey);
 
     // Hold path: the controller verifies with the viewing keys and decides whether to sign.
     // The keys are usable only while it decides; each scalar is a copy it wipes itself.
@@ -2337,13 +2928,7 @@ export class WalletBg {
     const signatures = new Map<string, string>();
 
     // Analyze transaction to determine required signatures
-    const requiredSigners = analyzeTransactionForSignatures(
-      transaction,
-      utxos,
-      addresses,
-      accountIndex,
-      this.stakeAddress,
-    );
+    const requiredSigners = analyzeTransactionForSignatures(transaction, utxos, addresses);
 
     // Sign with each required key
     for (const signer of requiredSigners) {
@@ -2365,7 +2950,8 @@ export class WalletBg {
    * The relaxed CIP-113 hold path's signer (cip113RelaxedSign.ts). Takes no UTxO list, key
    * set or account index: the UTxOs are this wallet's synced spendable set plus the outputs
    * of transactions it signed itself that this tx spends (withOwnSignedOutputs, as the
-   * generic SIGN_TX does), the key set is derived here, and the account is 0. `signTx`
+   * generic SIGN_TX does), the key set is derived here, and the account is this wallet's own
+   * (`this.accountIndex`, which signTx uses for every signature). `signTx`
    * re-checks the rule before decrypting, and after decrypting calls `authorize` with the
    * viewing keys; it throws `Cip113HoldNotSigned` when `authorize` declines.
    */
@@ -2376,7 +2962,7 @@ export class WalletBg {
     // Own-signed outputs that sit at an address beyond the synced ones still need a path.
     const keys = this.holdPathKeys([...synced.map(([, o]) => String(o.address)), ...[...ownSigned.values()].map((o) => String(o.address))]);
     const utxos = scope ? withOwnSignedOutputs(synced, tx, ownSigned, scope.ownPaymentKeyHashes, keys) : synced;
-    return this.signTx(tx, password, 0, utxos, keys, undefined, undefined, { cip113HoldPath: authorize });
+    return this.signTx(tx, password, utxos, keys, undefined, undefined, { cip113HoldPath: authorize });
   }
 
   /**
@@ -2475,14 +3061,25 @@ export class WalletBg {
    * DApp Connector `balanceUnsealedTransaction`: fund + fee-pay a dapp's
    * proven, unbound tx and return the SEALED hex. Same credential handling
    * and key hygiene as balanceAndSignMidnightUnshieldedTransfer; the DUST fee
-   * proof is generated wallet-side against the user's proof-server
-   * preference (resolveDappProvingTarget), never through Gero Cloud, so the
+   * proof is generated wallet-side, on this device in Gero Cloud mode or on
+   * the user's proof server otherwise, never through Gero Cloud, so the
    * dapp's contract proofs and the wallet's witness stay off our servers.
+   * With `sealed`, the tx is another party's sealed part (DApp Connector
+   * `balanceSealedTransaction`): the wallet adds its own intent and the fee
+   * (midnightSealedBalancer9.ts).
    */
   async balanceMidnightConnectorTransaction(
     txHex: string,
     password?: string,
     prfSecret?: Uint8Array,
+    /** `balanceSealedTransaction`: the tx is another party's sealed part (ledger 9 only). */
+    sealed = false,
+    /**
+     * Progress of a sealed balance, for the swap screens: the DUST fee sync, then proving.
+     * `forSwap`: the wallet's own swap, which on preprod proves with the Local proof server
+     * only (sendProofServerPreference); a connected site's request keeps the stored choice.
+     */
+    progress?: { onDustSyncProgress?: (percent: number, detail: string) => void; onProving?: () => void; forSwap?: boolean },
   ): Promise<{ tx: string }> {
     if (this.chain !== Blockchain.MIDNIGHT) {
       throw new Error('balanceMidnightConnectorTransaction called on non-Midnight wallet');
@@ -2491,12 +3088,16 @@ export class WalletBg {
 
     const network = this.network;
     const { walletStore } = await import('@/stores/walletStore');
+    {
+      // A sealed transaction is completed from the wallet's own synced coins: nothing is unlocked before that sync (review S1).
+      const { midnightStore } = await import('@/stores/midnightStore');
+      if (sealed && !connectorIntentSyncReady(midnightStore)) throw new Error(MIDNIGHT_WALLET_NOT_SYNCED);
+    }
     const assertSession = captureMidnightSigningSession(this.id, network, () => ({
       walletId: walletStore.loggedWallet?.id, network: walletStore.loggedWallet?.network,
       locked: walletStore.isLocked, epoch: midnightPrivateSessionEpoch(),
     }));
 
-    const { decrypt } = await import('@/shared/utils/crypto');
     let mnemonic: string;
     if (this.encryptionMethod === 'prf') {
       if (!this.prfEncryptedMnemonic) throw new Error('PRF wallet has no encrypted mnemonic');
@@ -2504,30 +3105,76 @@ export class WalletBg {
       if (!this.webAuthnCredentialId) throw new Error('PRF wallet missing credential ID');
       const { decryptMnemonicWithPrfOutput } = await import('@/shared/utils/webauthn-prf');
       mnemonic = await decryptMnemonicWithPrfOutput(
-        this.prfEncryptedMnemonic, prfSecret, this.webAuthnCredentialId, this.id.toString(),
+        this.prfEncryptedMnemonic, prfSecret, this.webAuthnCredentialId, this.secretsWalletId.toString(),
       );
     } else {
       if (!password) throw new Error('Password is required for password wallet signing');
       if (!this.encryptedMnemonic) throw new Error('Wallet has no encrypted mnemonic');
-      mnemonic = decrypt(this.encryptedMnemonic, password, SecretPurpose.Mnemonic);
+      mnemonic = await this.openMnemonicWithPassword(password);
     }
 
     try {
-      const { deriveMidnightKeys } = await import('@/chains/midnight/midnightKeyManager');
       const { getMidnightEndpoints } = await import('@/chains/midnight/midnightConfig');
       const { midnightStore } = await import('@/stores/midnightStore');
-      // skipCardano: same BG-bundle pbkdf2 workaround as the other Midnight paths.
-      const derived = await deriveMidnightKeys(mnemonic, network, 0, { skipCardano: true });
+      const derived = await this.deriveMidnightAccountKeys(mnemonic, network);
       try {
         assertSession();
         const endpoints = getMidnightEndpoints(network);
         if (!endpoints) throw new Error(`No Midnight endpoints configured for network ${network}`);
-        const target = resolveDappProvingTarget(network, midnightStore.proofServer, midnightStore.shieldedProvingConsent);
+        // The fee proof is the wallet's own DUST spend. In Gero Cloud mode it is
+        // made on this device (Gero Cloud never proves a dapp's transaction, and
+        // the DUST secret must not leave the wallet); otherwise on the proof
+        // server the user chose.
+        let proving: WalletProvingRequest;
+        const ps = progress?.forSwap ? sendProofServerPreference(network, midnightStore.proofServer) : midnightStore.proofServer;
+        const feeProver = walletProverFor(network, ps, 'unshielded', await localProvingOffersFor(ps));
+        if (feeProver === 'device') {
+          proving = { device: true };
+        } else if (feeProver === 'helper') {
+          proving = { helper: true };
+        } else {
+          const target = resolveDappProvingTarget(network, ps, midnightStore.shieldedProvingConsent);
+          proving = { url: target.url, headers: target.headers };
+        }
         // Registration lower bound for the dust snapshot bootstrap (see
         // balanceAndSignMidnightUnshieldedTransfer): creation time, else a
         // conservative 90-day lookback.
+        // The chain's ledger decides the path, never the network's name.
+        if (await resolveMidnightLedger(endpoints.sdkNetworkId) === 9) {
+          // The coins of the wallet's open swap offers stay out: spending one cancels that offer.
+          const selectable = withoutReservedCoins(midnightStore.utxos, await reservedSwapCoinsFor(network, this.id));
+          if (sealed) {
+            const sealed9 = await asBuildStep(() => balanceSealedTransaction9({
+              sdkNetworkId: endpoints.sdkNetworkId,
+              endpoints,
+              txHex,
+              unshieldedSecretKey: derived.unshieldedSecretKey,
+              dustSecretSeed: derived.dustSecretKey,
+              utxos: selectable,
+              sync: midnightStore,
+              proving,
+              onDustSyncProgress: progress?.onDustSyncProgress,
+              onProving: progress?.onProving,
+            }));
+            assertSession();
+            return { tx: sealed9.txHex };
+          }
+          // The build itself: a failure here is the wallet's, not the user's (midnightBuildFailure.ts).
+          const result9 = await asBuildStep(() => balanceDappTransaction9({
+            sdkNetworkId: endpoints.sdkNetworkId,
+            endpoints,
+            txHex,
+            unshieldedSecretKey: derived.unshieldedSecretKey,
+            dustSecretSeed: derived.dustSecretKey,
+            utxos: selectable,
+            proving,
+          }));
+          assertSession();
+          return { tx: result9.txHex };
+        }
+        if (sealed) throw new Error('balanceSealedTransaction needs a ledger 9 network');
         const createdMs = this.createdAt ? Date.parse(this.createdAt) : NaN;
-        const result = await balanceDappTransaction({
+        const result = await asBuildStep(() => balanceDappTransaction({
           sdkNetworkId: endpoints.sdkNetworkId,
           endpoints,
           txHex,
@@ -2536,8 +3183,8 @@ export class WalletBg {
           dustRegisteredAt: Number.isFinite(createdMs)
             ? new Date(createdMs)
             : new Date(Date.now() - 90 * 24 * 3_600_000),
-          proving: { url: target.url, headers: target.headers },
-        });
+          proving,
+        }));
         assertSession();
         return { tx: result.txHex };
       } finally {
@@ -2547,6 +3194,274 @@ export class WalletBg {
     } finally {
       mnemonic = '';
     }
+  }
+
+  /**
+   * DApp Connector `makeIntent`: build the purposefully imbalanced swap
+   * intent the user approved (what the wallet gives, what it wants) and
+   * return it SEALED. `request` must come from `validateConnectorIntentRequest`.
+   * Same credential handling, key hygiene and fee proving as
+   * balanceMidnightConnectorTransaction; nothing is proved when the dapp asks
+   * the wallet not to pay fees. The chain's ledger picks the builder; on
+   * ledger 9 the coins come from the wallet's own sync, so nothing is
+   * unlocked before that sync has run (review S1).
+   */
+  async buildMidnightConnectorIntent(
+    request: ConnectorIntentRequest,
+    password?: string,
+    prfSecret?: Uint8Array,
+    /**
+     * Ledger 9 only. `ttl`: the intent's expiry (default: the connector's 55
+     * minutes). `onlyCoins`: the coins to select from (`intentHash#outputNo`),
+     * in place of every synced coin not set aside for an open swap offer (a
+     * withdrawal re-spends exactly the offered coins).
+     */
+    opts: {
+      ttl?: Date;
+      onlyCoins?: ReadonlySet<string>;
+      /** The wallet's own swap: on preprod the Local proof server only (sendProofServerPreference). */
+      forSwap?: boolean;
+    } = {},
+  ): Promise<{ tx: string; segmentId: number }> {
+    if (this.chain !== Blockchain.MIDNIGHT) {
+      throw new Error('buildMidnightConnectorIntent called on non-Midnight wallet');
+    }
+
+    const network = this.network;
+    const { walletStore } = await import('@/stores/walletStore');
+    {
+      const { midnightStore } = await import('@/stores/midnightStore');
+      if (await resolveMidnightLedger(network) === 9 && !connectorIntentSyncReady(midnightStore)) {
+        throw new Error(MIDNIGHT_WALLET_NOT_SYNCED);
+      }
+    }
+    const assertSession = captureMidnightSigningSession(this.id, network, () => ({
+      walletId: walletStore.loggedWallet?.id, network: walletStore.loggedWallet?.network,
+      locked: walletStore.isLocked, epoch: midnightPrivateSessionEpoch(),
+    }));
+
+    let mnemonic: string;
+    if (this.encryptionMethod === 'prf') {
+      if (!this.prfEncryptedMnemonic) throw new Error('PRF wallet has no encrypted mnemonic');
+      if (!prfSecret) throw new Error('PRF secret is required for PRF wallet signing');
+      if (!this.webAuthnCredentialId) throw new Error('PRF wallet missing credential ID');
+      const { decryptMnemonicWithPrfOutput } = await import('@/shared/utils/webauthn-prf');
+      mnemonic = await decryptMnemonicWithPrfOutput(
+        this.prfEncryptedMnemonic, prfSecret, this.webAuthnCredentialId, this.secretsWalletId.toString(),
+      );
+    } else {
+      if (!password) throw new Error('Password is required for password wallet signing');
+      if (!this.encryptedMnemonic) throw new Error('Wallet has no encrypted mnemonic');
+      mnemonic = await this.openMnemonicWithPassword(password);
+    }
+
+    try {
+      const { getMidnightEndpoints } = await import('@/chains/midnight/midnightConfig');
+      const { midnightStore } = await import('@/stores/midnightStore');
+      const derived = await this.deriveMidnightAccountKeys(mnemonic, network);
+      try {
+        assertSession();
+        const endpoints = getMidnightEndpoints(network);
+        if (!endpoints) throw new Error(`No Midnight endpoints configured for network ${network}`);
+        // Same prover choice as the connector balance: the fee is the wallet's
+        // own DUST spend, proved on this device in Gero Cloud mode.
+        let proving: WalletProvingRequest;
+        const ps = opts.forSwap ? sendProofServerPreference(network, midnightStore.proofServer) : midnightStore.proofServer;
+        const feeProver = walletProverFor(network, ps, 'unshielded', await localProvingOffersFor(ps));
+        if (feeProver === 'device') {
+          proving = { device: true };
+        } else if (feeProver === 'helper') {
+          proving = { helper: true };
+        } else {
+          const target = resolveDappProvingTarget(network, ps, midnightStore.shieldedProvingConsent);
+          proving = { url: target.url, headers: target.headers };
+        }
+        // The chain's ledger decides the path, never the network's name.
+        if (await resolveMidnightLedger(endpoints.sdkNetworkId) === 9) {
+          // The build itself: a failure here is the wallet's, not the user's (midnightBuildFailure.ts).
+          // The coins of the wallet's open swap offers stay out: spending one cancels that offer.
+          const coinFilter = opts.onlyCoins
+            ? { only: opts.onlyCoins }
+            : { exclude: await reservedSwapCoinsFor(network, this.id) };
+          const result9 = await asBuildStep(() => buildConnectorIntent9({
+            sdkNetworkId: endpoints.sdkNetworkId,
+            endpoints,
+            request,
+            unshieldedSecretKey: derived.unshieldedSecretKey,
+            dustSecretSeed: derived.dustSecretKey,
+            utxos: midnightStore.utxos,
+            sync: midnightStore,
+            coinFilter,
+            proving,
+            ttl: opts.ttl,
+          }));
+          assertSession();
+          return { tx: result9.txHex, segmentId: result9.segmentId };
+        }
+        const createdMs = this.createdAt ? Date.parse(this.createdAt) : NaN;
+        const result = await asBuildStep(() => buildConnectorIntent({
+          sdkNetworkId: endpoints.sdkNetworkId,
+          endpoints,
+          request,
+          unshieldedSecretKey: derived.unshieldedSecretKey,
+          dustSecretSeed: derived.dustSecretKey,
+          dustRegisteredAt: Number.isFinite(createdMs)
+            ? new Date(createdMs)
+            : new Date(Date.now() - 90 * 24 * 3_600_000),
+          proving,
+        }));
+        assertSession();
+        return { tx: result.txHex, segmentId: result.segmentId };
+      } finally {
+        derived.unshieldedSecretKey.fill(0); derived.dustSecretKey.fill(0);
+        derived.zswapSecretKey.fill(0); derived.seed.fill(0);
+      }
+    } finally {
+      mnemonic = '';
+    }
+  }
+
+  /**
+   * The keys, coins and prover a private swap (midnightPrivateSwap9.ts) needs,
+   * for `use` only: every secret buffer is wiped when it settles. Same
+   * credential handling as buildMidnightConnectorIntent. The prover is chosen
+   * as for a private send, and refused (SWAP_PRIVATE_PROVER) before anything
+   * is unlocked when it cannot prove Zswap circuits: Gero Cloud proves only
+   * whole wallet-built sends, and this computer only with the hosted key set.
+   * Ledger 9 only; the coins come from the wallet's own sync, so nothing is
+   * unlocked before that sync has run.
+   */
+  private async withMidnightSwapKeys<T>(
+    password: string | undefined,
+    prfSecret: Uint8Array | undefined,
+    use: (keys: {
+      sdkNetworkId: string;
+      endpoints: MidnightNetworkEndpoints;
+      zswapSecretKeySeed: Uint8Array;
+      unshieldedSecretKey: Uint8Array;
+      dustSecretSeed: Uint8Array;
+      proving: WalletProvingRequest;
+    }) => Promise<T>,
+  ): Promise<T> {
+    if (this.chain !== Blockchain.MIDNIGHT) throw new Error('A private swap needs a Midnight wallet');
+    const network = this.network;
+    const { walletStore } = await import('@/stores/walletStore');
+    const { midnightStore } = await import('@/stores/midnightStore');
+    if (await resolveMidnightLedger(network) !== 9) throw new Error('A private swap needs a ledger 9 network');
+    if (!connectorIntentSyncReady(midnightStore)) throw new Error(MIDNIGHT_WALLET_NOT_SYNCED);
+    const keysHosted = midnightShieldedKeysHosted();
+    // On preprod a swap proves with the Local proof server only (sendProofServerPreference).
+    const ps = sendProofServerPreference(network, midnightStore.proofServer);
+    const prover = walletProverFor(network, ps, 'shielded', {
+      shieldedOnDevice: keysHosted, ...await localProvingOffersFor(ps),
+    });
+    if (!canProvePrivateSwap(prover, keysHosted)) throw new MidnightSwapError('SWAP_PRIVATE_PROVER');
+    let proving: WalletProvingRequest;
+    if (prover === 'device') {
+      proving = { device: true };
+    } else if (prover === 'helper') {
+      proving = { helper: true };
+    } else {
+      const target = resolveDappProvingTarget(network, ps, midnightStore.shieldedProvingConsent);
+      proving = { url: target.url, headers: target.headers };
+    }
+    const assertSession = captureMidnightSigningSession(this.id, network, () => ({
+      walletId: walletStore.loggedWallet?.id, network: walletStore.loggedWallet?.network,
+      locked: walletStore.isLocked, epoch: midnightPrivateSessionEpoch(),
+    }));
+
+    let mnemonic: string;
+    if (this.encryptionMethod === 'prf') {
+      if (!this.prfEncryptedMnemonic) throw new Error('PRF wallet has no encrypted mnemonic');
+      if (!prfSecret) throw new Error('PRF secret is required for PRF wallet signing');
+      if (!this.webAuthnCredentialId) throw new Error('PRF wallet missing credential ID');
+      const { decryptMnemonicWithPrfOutput } = await import('@/shared/utils/webauthn-prf');
+      mnemonic = await decryptMnemonicWithPrfOutput(
+        this.prfEncryptedMnemonic, prfSecret, this.webAuthnCredentialId, this.secretsWalletId.toString(),
+      );
+    } else {
+      if (!password) throw new Error('Password is required for password wallet signing');
+      if (!this.encryptedMnemonic) throw new Error('Wallet has no encrypted mnemonic');
+      mnemonic = await this.openMnemonicWithPassword(password);
+    }
+
+    try {
+      const { getMidnightEndpoints } = await import('@/chains/midnight/midnightConfig');
+      const derived = await this.deriveMidnightAccountKeys(mnemonic, network);
+      try {
+        assertSession();
+        const endpoints = getMidnightEndpoints(network);
+        if (!endpoints) throw new Error(`No Midnight endpoints configured for network ${network}`);
+        // The keys must be the record's: the private coins the swap spends are found by them.
+        const parsed = (() => { try { return this.publicKey ? JSON.parse(this.publicKey) : null; } catch { return null; } })();
+        if (typeof parsed?.shielded === 'string' && parsed.shielded !== derived.addresses.shielded) {
+          throw new Error('The keys derived for this swap do not match the wallet\'s private address');
+        }
+        const result = await use({
+          sdkNetworkId: endpoints.sdkNetworkId,
+          endpoints,
+          zswapSecretKeySeed: derived.zswapSecretKey,
+          unshieldedSecretKey: derived.unshieldedSecretKey,
+          dustSecretSeed: derived.dustSecretKey,
+          proving,
+        });
+        assertSession();
+        return result;
+      } finally {
+        derived.unshieldedSecretKey.fill(0); derived.dustSecretKey.fill(0);
+        derived.zswapSecretKey.fill(0); derived.seed.fill(0);
+      }
+    } finally {
+      mnemonic = '';
+    }
+  }
+
+  /**
+   * Make a swap offer with at least one private leg (midnightPrivateSwap9.ts):
+   * sealed, no fee (the taker pays it). Public coins come from the wallet's
+   * own sync minus those of its open offers; private coins skip
+   * `avoidNullifiers` (the private coins of its open offers).
+   */
+  async buildMidnightPrivateSwapOffer(
+    args: { terms: PrivateSwapTerms; ttl?: Date; avoidNullifiers: readonly string[]; onProving?: () => void },
+    password?: string,
+    prfSecret?: Uint8Array,
+  ): Promise<BuildPrivateSwapOffer9Result> {
+    return this.withMidnightSwapKeys(password, prfSecret, async (keys) => {
+      const { midnightStore } = await import('@/stores/midnightStore');
+      const utxos = withoutReservedCoins(midnightStore.utxos, await reservedSwapCoinsFor(this.network, this.id));
+      return buildPrivateSwapOffer9({
+        ...keys, utxos, sync: midnightStore, terms: args.terms, ttl: args.ttl,
+        avoidNullifiers: args.avoidNullifiers, onProving: args.onProving,
+      });
+    });
+  }
+
+  /**
+   * Take a swap offer with at least one private leg: the wallet's mirror, the
+   * DUST fee, proofs, and the completed swap (sealed hex, for submit-proven).
+   * `approved` is what the user was shown (describePrivateSwapOffer9's
+   * `taker`); anything else in the bytes is refused.
+   */
+  async takeMidnightPrivateSwapOffer(
+    args: {
+      offerHex: string;
+      approved: PrivateSwapTakerTerms;
+      avoidNullifiers: readonly string[];
+      onDustSyncProgress?: (percent: number, detail: string) => void;
+      onProving?: () => void;
+    },
+    password?: string,
+    prfSecret?: Uint8Array,
+  ): Promise<TakePrivateSwapOffer9Result> {
+    return this.withMidnightSwapKeys(password, prfSecret, async (keys) => {
+      const { midnightStore } = await import('@/stores/midnightStore');
+      const utxos = withoutReservedCoins(midnightStore.utxos, await reservedSwapCoinsFor(this.network, this.id));
+      return takePrivateSwapOffer9({
+        ...keys, utxos, sync: midnightStore, offerHex: args.offerHex, approved: args.approved,
+        avoidNullifiers: args.avoidNullifiers, onDustSyncProgress: args.onDustSyncProgress, onProving: args.onProving,
+      });
+    });
   }
 
   async startMidnightPrivateSync(password?: string, prfSecret?: Uint8Array): Promise<void> {
@@ -2564,14 +3479,12 @@ export class WalletBg {
       if (this.encryptionMethod === 'prf') {
         if (!this.prfEncryptedMnemonic || !prfSecret || !this.webAuthnCredentialId) throw new Error('PassKey authorization is required');
         const { decryptMnemonicWithPrfOutput } = await import('@/shared/utils/webauthn-prf');
-        mnemonic = await decryptMnemonicWithPrfOutput(this.prfEncryptedMnemonic, prfSecret, this.webAuthnCredentialId, String(this.id));
+        mnemonic = await decryptMnemonicWithPrfOutput(this.prfEncryptedMnemonic, prfSecret, this.webAuthnCredentialId, String(this.secretsWalletId));
       } else {
         if (!password || !this.encryptedMnemonic) throw new Error('Spending password is required');
-        const { decrypt } = await import('@/shared/utils/crypto');
-        mnemonic = decrypt(this.encryptedMnemonic, password, SecretPurpose.Mnemonic);
+        mnemonic = await this.openMnemonicWithPassword(password);
       }
-      const { deriveMidnightKeys } = await import('@/chains/midnight/midnightKeyManager');
-      const derived = await deriveMidnightKeys(mnemonic, network, 0, { skipCardano: true });
+      const derived = await this.deriveMidnightAccountKeys(mnemonic, network);
       try {
         if (!isCurrent()) throw new Error('Wallet changed while authorizing private synchronization');
         prepareMidnightPrivateSession(this.id, network, derived.zswapSecretKey, epoch);
@@ -2588,15 +3501,24 @@ export class WalletBg {
     password?: string,
     prfSecret?: Uint8Array,
     unprovenTxHex?: string,
+    /**
+     * The DUST address the user chose to register for. This route signs the
+     * native NIGHT DUST registration Nexus builds, and that transaction is
+     * checked against it (and the wallet's own keys) before anything is signed.
+     */
+    dustReceiverAddressBech32?: string,
   ): Promise<Array<{ index: number; signatureHex: string }>> {
     if (this.chain !== Blockchain.MIDNIGHT) {
       throw new Error('signMidnightSegments called on non-Midnight wallet');
     }
-    await validateMidnightSigningSegments(this.network, unprovenTxHex, segments);
     if (segments.length === 0) return [];
+    if (!unprovenTxHex || !dustReceiverAddressBech32) {
+      throw new Error('The registration transaction and DUST address are required to check it before signing');
+    }
+    await resolveMidnightLedger(this.network);
+    await validateMidnightSigningSegments(this.network, unprovenTxHex, segments);
 
     // Decrypt the mnemonic once for the batch — we wipe it before returning.
-    const { decrypt } = await import('@/shared/utils/crypto');
     let mnemonic: string;
     if (this.encryptionMethod === 'prf') {
       if (!this.prfEncryptedMnemonic) throw new Error('PRF wallet has no encrypted mnemonic');
@@ -2604,12 +3526,12 @@ export class WalletBg {
       if (!this.webAuthnCredentialId) throw new Error('PRF wallet missing credential ID');
       const { decryptMnemonicWithPrfOutput } = await import('@/shared/utils/webauthn-prf');
       mnemonic = await decryptMnemonicWithPrfOutput(
-        this.prfEncryptedMnemonic, prfSecret, this.webAuthnCredentialId, this.id.toString(),
+        this.prfEncryptedMnemonic, prfSecret, this.webAuthnCredentialId, this.secretsWalletId.toString(),
       );
     } else {
       if (!password) throw new Error('Password is required for password wallet signing');
       if (!this.encryptedMnemonic) throw new Error('Wallet has no encrypted mnemonic');
-      mnemonic = decrypt(this.encryptedMnemonic, password, SecretPurpose.Mnemonic);
+      mnemonic = await this.openMnemonicWithPassword(password);
     }
 
     try {
@@ -2620,70 +3542,78 @@ export class WalletBg {
         throw new Error('Zswap (shielded) signing is not yet supported. Phase 3 work pending.');
       }
 
-      // skipCardano: the signing path runs inside the BG service worker where
-      // the bundled pbkdf2/sha512 polyfill chain crashes (CLAUDE.md "pbkdf2
-      // build issues"). NightExternal signing doesn't need Cardano material,
-      // so skip that derivation entirely.
-      const { deriveMidnightKeys } = await import('@/chains/midnight/midnightKeyManager');
-      const derived = await deriveMidnightKeys(mnemonic, this.network, 0, { skipCardano: true });
-
-      // Map our project's `Network` constant to the SDK's NetworkId string.
-      // We avoid duplicating the mapping here — `midnightNetworkId` lives in
-      // `midnightKeyManager` and is already used during address derivation.
-      const { Network } = await import('@/models/types');
-      let networkId: string;
-      switch (this.network) {
-        case Network.MAINNET: networkId = 'mainnet'; break;
-        case Network.STAGENET: networkId = 'stagenet'; break;
-        case Network.PREPROD: networkId = 'preprod'; break;
-        case Network.TESTNET: networkId = 'testnet'; break;
-        default: throw new Error(`Unsupported Midnight network: ${this.network}`);
-      }
-
-      const keystore = await midnightKeystore(derived.unshieldedSecretKey, networkId);
-
-      // Sanity: the BG-derived public key must match the one persisted at
-      // wallet creation. A mismatch means the BG bundle's HD-derivation chain
-      // is producing wrong bytes (historically: a broken sha512/HMAC polyfill
-      // — see the skipCardano workaround above) and every signature would
-      // fail Substrate-side with "Custom error: 1". Fail fast instead of
-      // signing garbage; debugLog only (never log key material in prod).
-      const bgPublicKey = schnorrHex(keystore.getPublicKey());
-      const storedPublicKey = this.publicKey
-        ? (JSON.parse(this.publicKey).publicKeyHex as string | undefined)
-        : undefined;
-      if (storedPublicKey && bgPublicKey !== storedPublicKey) {
-        debugLog('[MidnightSign] BG-derived pubkey does not match stored pubkey — aborting sign');
-        throw new Error('Midnight signing key mismatch. Re-add this wallet');
-      }
-
-      const results: Array<{ index: number; signatureHex: string }> = [];
-      for (const segment of segments) {
-        // Strip an optional 0x prefix BEFORE hex-decoding. Buffer.from(hex)
-        // stops at the first non-hex char, so a 0x-prefixed payload (which
-        // Nexus's /tx/build-unshielded segments carry) would silently decode
-        // to an EMPTY buffer and we'd sign nothing. The DUST-registration
-        // caller sends bare hex, so this is a no-op there.
-        const bareHex = segment.dataHex.startsWith('0x')
-          ? segment.dataHex.slice(2)
-          : segment.dataHex;
-        if (!/^[0-9a-fA-F]+$/.test(bareHex) || bareHex.length % 2 !== 0) {
-          throw new Error(`Segment ${segment.index}: dataHex is not valid hex`);
+      // NightExternal signing doesn't need Cardano material, so the derivation
+      // skips it (deriveMidnightAccountKeys).
+      const derived = await this.deriveMidnightAccountKeys(mnemonic, this.network);
+      try {
+        // Map our project's `Network` constant to the SDK's NetworkId string.
+        // We avoid duplicating the mapping here — `midnightNetworkId` lives in
+        // `midnightKeyManager` and is already used during address derivation.
+        const { Network } = await import('@/models/types');
+        let networkId: string;
+        switch (this.network) {
+          case Network.MAINNET: networkId = 'mainnet'; break;
+          case Network.PREVIEW: networkId = 'preview'; break;
+          case Network.PREPROD: networkId = 'preprod'; break;
+          case Network.TESTNET: networkId = 'testnet'; break;
+          default: throw new Error(`Unsupported Midnight network: ${this.network}`);
         }
-        const dataBytes = Buffer.from(bareHex, 'hex');
-        const signature = keystore.signData(dataBytes);
-        // The SDK's `Signature` type is `string` (hex). Pass it through as-is
-        // so Nexus can hand it back to `signUnprovenTransaction`.
-        results.push({ index: segment.index, signatureHex: schnorrHex(signature) });
+
+        const keystore = await midnightKeystore(derived.unshieldedSecretKey, networkId);
+
+        // Sanity: the BG-derived public key must match the one persisted at
+        // wallet creation. A mismatch means the BG bundle's HD-derivation chain
+        // is producing wrong bytes (historically: a broken sha512/HMAC polyfill
+        // — see the skipCardano workaround above) and every signature would
+        // fail Substrate-side with "Custom error: 1". Fail fast instead of
+        // signing garbage; debugLog only (never log key material in prod).
+        const bgPublicKey = schnorrHex(keystore.getPublicKey());
+        const storedPublicKey = this.publicKey
+          ? (JSON.parse(this.publicKey).publicKeyHex as string | undefined)
+          : undefined;
+        if (storedPublicKey && bgPublicKey !== storedPublicKey) {
+          debugLog('[MidnightSign] BG-derived pubkey does not match stored pubkey — aborting sign');
+          throw new Error('Midnight signing key mismatch. Re-add this wallet');
+        }
+
+        // The segment signature authorizes every input of the intent, so sign only
+        // a registration of this wallet's own NIGHT for the DUST address the user chose.
+        await assertMidnightDustRegistrationMatches(
+          networkId, unprovenTxHex,
+          { ownKeyHex: bgPublicKey, ownAddressHex: derived.addressHex },
+          dustReceiverAddressBech32,
+        );
+
+        const results: Array<{ index: number; signatureHex: string }> = [];
+        for (const segment of segments) {
+          // Strip an optional 0x prefix BEFORE hex-decoding. Buffer.from(hex)
+          // stops at the first non-hex char, so a 0x-prefixed payload (which
+          // Nexus's /tx/build-unshielded segments carry) would silently decode
+          // to an EMPTY buffer and we'd sign nothing. The DUST-registration
+          // caller sends bare hex, so this is a no-op there.
+          const bareHex = segment.dataHex.startsWith('0x')
+            ? segment.dataHex.slice(2)
+            : segment.dataHex;
+          if (!/^[0-9a-fA-F]+$/.test(bareHex) || bareHex.length % 2 !== 0) {
+            throw new Error(`Segment ${segment.index}: dataHex is not valid hex`);
+          }
+          const dataBytes = Buffer.from(bareHex, 'hex');
+          const signature = keystore.signData(dataBytes);
+          // The SDK's `Signature` type is `string` (hex). Pass it through as-is
+          // so Nexus can hand it back to `signUnprovenTransaction`.
+          results.push({ index: segment.index, signatureHex: schnorrHex(signature) });
+        }
+
+        return results;
+      } finally {
+        // Best-effort wipe on every path (a refused build throws above) —
+        // Uint8Array can be zeroed; the BIP39 string lives in the GC heap and is
+        // hard to clear directly, so we drop the reference.
+        derived.unshieldedSecretKey.fill(0);
+        derived.dustSecretKey.fill(0);
+        derived.zswapSecretKey.fill(0);
+        derived.seed.fill(0);
       }
-
-      // Best-effort wipe — Uint8Array can be zeroed; the BIP39 string lives
-      // in the GC heap and is hard to clear directly, so we drop the reference.
-      derived.unshieldedSecretKey.fill(0);
-      derived.dustSecretKey.fill(0);
-      derived.seed.fill(0);
-
-      return results;
     } finally {
       // Even on throw, drop the mnemonic reference so the GC can reclaim it.
       mnemonic = '';
@@ -2693,8 +3623,8 @@ export class WalletBg {
 
   /**
    * DApp Connector `signData` — signs arbitrary dapp-supplied bytes with the
-   * NightExternal (unshielded) key, per @midnight-ntwrk/dapp-connector-api
-   * v4.0.1 (`keyType: 'unshielded'` is the only value the spec currently
+   * NightExternal (unshielded) key, per @midnightntwrk/dapp-connector-api
+   * v4.1.0 (`keyType: 'unshielded'` is the only value the spec currently
    * defines). Distinct from `signMidnightSegments` (which signs Nexus-built
    * TRANSACTION segments) — this signs arbitrary APPLICATION data, so per the
    * spec's own security requirement it must be prefixed with
@@ -2707,10 +3637,8 @@ export class WalletBg {
    * Returns the exact bytes that were cryptographically signed (prefix +
    * data, hex-encoded) as `data`, so a third party can independently verify
    * `signature` against `verifyingKey` without needing to know the prefixing
-   * rule out-of-band. The wire type (`Signature`) has no `scheme` field in
-   * the 4.0.1 package we're pinned to — see the build plan doc §3.1 — so we
-   * omit it; the spec's own default when absent is `schnorr_bip340`, which is
-   * exactly what this signs with.
+   * rule out-of-band. The background handler adds `scheme: 'schnorr_bip340'`
+   * (4.1.0's optional `Signature.scheme`), which is what this signs with.
    */
   async signMidnightConnectorData(
     dataBytes: Uint8Array,
@@ -2721,7 +3649,6 @@ export class WalletBg {
       throw new Error('signMidnightConnectorData called on non-Midnight wallet');
     }
 
-    const { decrypt } = await import('@/shared/utils/crypto');
     let mnemonic: string;
     if (this.encryptionMethod === 'prf') {
       if (!this.prfEncryptedMnemonic) throw new Error('PRF wallet has no encrypted mnemonic');
@@ -2729,23 +3656,22 @@ export class WalletBg {
       if (!this.webAuthnCredentialId) throw new Error('PRF wallet missing credential ID');
       const { decryptMnemonicWithPrfOutput } = await import('@/shared/utils/webauthn-prf');
       mnemonic = await decryptMnemonicWithPrfOutput(
-        this.prfEncryptedMnemonic, prfSecret, this.webAuthnCredentialId, this.id.toString(),
+        this.prfEncryptedMnemonic, prfSecret, this.webAuthnCredentialId, this.secretsWalletId.toString(),
       );
     } else {
       if (!password) throw new Error('Password is required for password wallet signing');
       if (!this.encryptedMnemonic) throw new Error('Wallet has no encrypted mnemonic');
-      mnemonic = decrypt(this.encryptedMnemonic, password, SecretPurpose.Mnemonic);
+      mnemonic = await this.openMnemonicWithPassword(password);
     }
 
     try {
-      const { deriveMidnightKeys } = await import('@/chains/midnight/midnightKeyManager');
-      const derived = await deriveMidnightKeys(mnemonic, this.network, 0, { skipCardano: true });
+      const derived = await this.deriveMidnightAccountKeys(mnemonic, this.network);
 
       const { Network } = await import('@/models/types');
       let networkId: string;
       switch (this.network) {
         case Network.MAINNET: networkId = 'mainnet'; break;
-        case Network.STAGENET: networkId = 'stagenet'; break;
+        case Network.PREVIEW: networkId = 'preview'; break;
         case Network.PREPROD: networkId = 'preprod'; break;
         case Network.TESTNET: networkId = 'testnet'; break;
         default: throw new Error(`Unsupported Midnight network: ${this.network}`);
@@ -2821,12 +3747,20 @@ export class WalletBg {
       readonly password?: string;
       readonly prfSecret?: Uint8Array;
     },
+    /**
+     * What the user asked Nexus to build (the `outputs` of its build request).
+     * Nexus's transaction is checked against them before anything is signed.
+     */
+    intendedOutputs: ReadonlyArray<{ address: string; amount: string; token: string }> = [],
   ): Promise<string> {
     if (this.chain !== Blockchain.MIDNIGHT) {
       throw new Error('balanceAndSignMidnightUnshieldedTransfer called on non-Midnight wallet');
     }
     if (typeof unprovenTxHex !== 'string' || unprovenTxHex.length === 0) {
       throw new Error('unprovenTxHex is required');
+    }
+    if (intendedOutputs.length === 0) {
+      throw new Error('The requested outputs are required to check the transaction before signing');
     }
 
     const network = this.network;
@@ -2836,7 +3770,6 @@ export class WalletBg {
       locked: walletStore.isLocked, epoch: midnightPrivateSessionEpoch(),
     }));
     // Decrypt mnemonic (same pattern as signMidnightSegments above).
-    const { decrypt } = await import('@/shared/utils/crypto');
     let mnemonic: string;
     if (this.encryptionMethod === 'prf') {
       if (!this.prfEncryptedMnemonic) throw new Error('PRF wallet has no encrypted mnemonic');
@@ -2844,25 +3777,22 @@ export class WalletBg {
       if (!this.webAuthnCredentialId) throw new Error('PRF wallet missing credential ID');
       const { decryptMnemonicWithPrfOutput } = await import('@/shared/utils/webauthn-prf');
       mnemonic = await decryptMnemonicWithPrfOutput(
-        this.prfEncryptedMnemonic, prfSecret, this.webAuthnCredentialId, this.id.toString(),
+        this.prfEncryptedMnemonic, prfSecret, this.webAuthnCredentialId, this.secretsWalletId.toString(),
       );
     } else {
       if (!password) throw new Error('Password is required for password wallet signing');
       if (!this.encryptedMnemonic) throw new Error('Wallet has no encrypted mnemonic');
-      mnemonic = decrypt(this.encryptedMnemonic, password, SecretPurpose.Mnemonic);
+      mnemonic = await this.openMnemonicWithPassword(password);
     }
 
     try {
       const { Network } = await import('@/models/types');
-      const { deriveMidnightKeys } = await import('@/chains/midnight/midnightKeyManager');
       const { getMidnightEndpoints } = await import('@/chains/midnight/midnightConfig');
       const { balanceAndSignUnshieldedTransfer } = await import('@/chains/midnight/midnightTxBuilder');
       const { midnightActions } = await import('@/stores/midnightStore');
 
-      // skipCardano:true: the BG-bundle pbkdf2/sha512 shim breaks on the
-      // Cardano BIP-32 derivation path. We don't need Cardano keys for a
-      // Midnight transfer — same workaround we use in signMidnightSegments.
-      const derived = await deriveMidnightKeys(mnemonic, network, 0, { skipCardano: true });
+      // A Midnight transfer needs no Cardano keys (deriveMidnightAccountKeys skips them).
+      const derived = await this.deriveMidnightAccountKeys(mnemonic, network);
       // Everything from here to the matching finally runs with live key
       // material in memory. The wipe used to begin only at the SDK call, which
       // left the sponsor-derivation block outside it: a wrong sponsor password
@@ -2874,7 +3804,7 @@ export class WalletBg {
         let sdkNetworkId: string;
         switch (network) {
           case Network.MAINNET: sdkNetworkId = 'mainnet'; break;
-          case Network.STAGENET: sdkNetworkId = 'stagenet'; break;
+          case Network.PREVIEW: sdkNetworkId = 'preview'; break;
           case Network.PREPROD: sdkNetworkId = 'preprod'; break;
           case Network.TESTNET: sdkNetworkId = 'testnet'; break;
           default: throw new Error(`Unsupported Midnight network: ${this.network}`);
@@ -2909,6 +3839,19 @@ export class WalletBg {
           }
         }
 
+        // Nexus built this transaction. Every unshielded input it spends is this
+        // wallet's and the signature below authorizes all of them, so sign only
+        // a transaction that is exactly the send the user asked for.
+        // A refusal here and the balancing below are build failures (midnightBuildFailure.ts);
+        // the sponsor's credential in between is not.
+        await asBuildStep(() => assertMidnightTransferMatches(
+          sdkNetworkId, unprovenTxHex,
+          { ownKeyHex: derived.publicKeyHex, ownAddressHex: derived.addressHex },
+          intendedOutputs,
+        ));
+        // Nexus picks the coins: refuse a send that would spend one set aside for an open swap offer.
+        await assertSpendsNoReservedCoins(sdkNetworkId, unprovenTxHex, await reservedSwapCoinsFor(network, this.id));
+
         // Registration lower bound for the dust snapshot bootstrap: the wallet
         // can't have registered for DUST before it was created. For restored
         // wallets (creation = restore time, registration possibly earlier) a
@@ -2932,7 +3875,8 @@ export class WalletBg {
           // Throws on a structurally ineligible sponsor BEFORE decrypting.
           sponsorDustSeed = await deriveSponsorDustSeed(
             {
-              sponsor: sponsorWallet,
+              // An added account's phrase and PassKey are its account #0's.
+              sponsor: withGroupSecrets(sponsorWallet, wallets),
               network,
               credential: { password: sponsor.password, prfSecret: sponsor.prfSecret },
             },
@@ -2947,7 +3891,7 @@ export class WalletBg {
           : new Date(Date.now() - 90 * 24 * 3_600_000);
 
         assertSession();
-        const signedTxHex = await balanceAndSignUnshieldedTransfer({
+        const signedTxHex = await asBuildStep(() => balanceAndSignUnshieldedTransfer({
           sdkNetworkId,
           endpoints,
           // Always THIS wallet's signing key: a sponsor authorises a fee,
@@ -2956,15 +3900,16 @@ export class WalletBg {
           dustSecretSeed: sponsorDustSeed ?? derived.dustSecretKey,
           unprovenTxHex,
           ttl: new Date(ttlMs),
-          // Restore timestamps are not proof of the original registration time.
-          dustRegisteredAt: sdkNetworkId === 'stagenet' ? undefined : dustRegisteredAt,
+          // Deprecated and unread: compact DUST sync finds registrations on chain,
+          // on either ledger (a restore timestamp proves nothing anyway).
+          dustRegisteredAt,
           // Forward the (long) DUST-ledger sync percentage to the store so the
           // send dialog's stage timeline renders a real bar. Broadcast-only,
           // cleared in the finally below.
           onDustSyncProgress: (percent, detail) => {
             midnightActions.setSendProgress({ phase: 'syncingDust', percent, detail });
           },
-        });
+        }));
         assertSession();
         return signedTxHex;
       } finally {
@@ -2980,6 +3925,106 @@ export class WalletBg {
         // ownership to the caller) and must not outlive this send.
         sponsorDustSeed?.fill(0);
       }
+    } finally {
+      mnemonic = '';
+      void mnemonic;
+    }
+  }
+
+  /** Open this Midnight wallet's recovery phrase with its password or its PassKey output. */
+  private async openMidnightMnemonic(password?: string, prfSecret?: Uint8Array): Promise<string> {
+    if (this.encryptionMethod === 'prf') {
+      if (!this.prfEncryptedMnemonic) throw new Error('PRF wallet has no encrypted mnemonic');
+      if (!prfSecret) throw new Error('PRF secret is required for PRF wallet signing');
+      if (!this.webAuthnCredentialId) throw new Error('PRF wallet missing credential ID');
+      const { decryptMnemonicWithPrfOutput } = await import('@/shared/utils/webauthn-prf');
+      return decryptMnemonicWithPrfOutput(
+        this.prfEncryptedMnemonic, prfSecret, this.webAuthnCredentialId, this.secretsWalletId.toString(),
+      );
+    }
+    if (!password) throw new Error('Password is required for password wallet signing');
+    if (!this.encryptedMnemonic) throw new Error('Wallet has no encrypted mnemonic');
+    return this.openMnemonicWithPassword(password);
+  }
+
+  /**
+   * Check, sign and SEAL an unshielded send Nexus built, with NO DUST fee:
+   * Gero's fee station pays it (midnightStationSeal.ts). The same checks as
+   * balanceAndSignMidnightUnshieldedTransfer before anything is signed, plus
+   * the balance check a transaction handed to a third party needs. No DUST
+   * key is used.
+   */
+  async sealMidnightTransferForStation(
+    unprovenTxHex: string,
+    password: string | undefined,
+    prfSecret: Uint8Array | undefined,
+    intendedOutputs: ReadonlyArray<{ address: string; amount: string; token: string }>,
+  ): Promise<{ sealedTxHex: string; identifiers: string[] }> {
+    if (this.chain !== Blockchain.MIDNIGHT) throw new Error('sealMidnightTransferForStation called on non-Midnight wallet');
+    if (typeof unprovenTxHex !== 'string' || unprovenTxHex.length === 0) throw new Error('unprovenTxHex is required');
+    if (intendedOutputs.length === 0) throw new Error('The requested outputs are required to check the transaction before signing');
+    const network = this.network;
+    const { walletStore } = await import('@/stores/walletStore');
+    const assertSession = captureMidnightSigningSession(this.id, network, () => ({
+      walletId: walletStore.loggedWallet?.id, network: walletStore.loggedWallet?.network,
+      locked: walletStore.isLocked, epoch: midnightPrivateSessionEpoch(),
+    }));
+    let mnemonic = await this.openMidnightMnemonic(password, prfSecret);
+    try {
+      const { getMidnightEndpoints } = await import('@/chains/midnight/midnightConfig');
+      const endpoints = getMidnightEndpoints(network);
+      if (!endpoints) throw new Error(`No Midnight endpoints configured for network ${network}`);
+      // Refuses an added account whose phrase does not derive its unshielded address.
+      const derived = await this.deriveMidnightAccountKeys(mnemonic, network);
+      try {
+        assertSession();
+        // Nexus built this transaction: sign only the send the user asked for.
+        await assertMidnightTransferMatches(
+          endpoints.sdkNetworkId, unprovenTxHex,
+          { ownKeyHex: derived.publicKeyHex, ownAddressHex: derived.addressHex },
+          intendedOutputs,
+        );
+        // Nexus picks the coins: refuse a send that would spend one set aside for an open swap offer.
+        await assertSpendsNoReservedCoins(endpoints.sdkNetworkId, unprovenTxHex, await reservedSwapCoinsFor(network, this.id));
+        const sealed = await sealTransferForStation({
+          sdkNetworkId: endpoints.sdkNetworkId, unprovenTxHex, unshieldedSecretKey: derived.unshieldedSecretKey,
+        });
+        assertSession();
+        return sealed;
+      } finally {
+        derived.unshieldedSecretKey.fill(0);
+        derived.dustSecretKey.fill(0);
+        derived.seed.fill(0);
+      }
+    } finally {
+      mnemonic = '';
+      void mnemonic;
+    }
+  }
+
+  /**
+   * Sign a fee-station challenge with this Midnight wallet's Cardano twin STAKE
+   * key: the same account of the same phrase (midnightStationChallenge.ts). An
+   * added account's key must be the twin its record stores, as for the DUST
+   * registration signer. The address signed for is the key's own.
+   */
+  async signMidnightStationChallenge(
+    subject: string,
+    password?: string,
+    prfSecret?: Uint8Array,
+  ): Promise<{ coseSign1: string; coseKey: string; stakeAddress: string }> {
+    if (this.chain !== Blockchain.MIDNIGHT) throw new Error('signMidnightStationChallenge called on non-Midnight wallet');
+    let mnemonic = await this.openMidnightMnemonic(password, prfSecret);
+    try {
+      const { resolvePrivateKey } = await import('@/shared/utils/resolver');
+      const { cardanoTwinNetwork } = await import('@/chains/midnight/midnightConfig');
+      const rootKey = resolvePrivateKey(mnemonic);
+      const accountKey = this.accountIndex === 0
+        ? rootKey.derive([WalletTypePurpose.CIP1852, CoinTypes.CARDANO, HARDENED + 0])
+        : deriveSigningAccountKey(rootKey, this.accountIndex, (await this.getMidnightWalletKeys()).cardanoXpub);
+      const stakeKey = accountKey.derive([2, 0]).toRawKey();
+      const networkId = networks.resolveNetworkId(Blockchain.CARDANO, cardanoTwinNetwork(this.network));
+      return signStationChallenge(stakeKey, networkId, subject);
     } finally {
       mnemonic = '';
       void mnemonic;
@@ -3016,7 +4061,7 @@ export class WalletBg {
     outputs: ReadonlyArray<{ receiverAddress: string; amount: bigint; tokenType?: string }>,
     password?: string,
     prfSecret?: Uint8Array,
-    proving?: { url: string; headers?: Record<string, string> },
+    proving?: WalletProvingRequest,
     sponsor?: { walletId: number; password?: string; prfSecret?: Uint8Array },
   ): Promise<{ signedTxHex: string; proven: boolean; ledgerTxHash?: string }> {
     if (this.chain !== Blockchain.MIDNIGHT) {
@@ -3035,7 +4080,6 @@ export class WalletBg {
 
     // Decrypt mnemonic — same pattern as the unshielded path. PRF wallets
     // need the raw PRF output; password wallets need the password.
-    const { decrypt } = await import('@/shared/utils/crypto');
     let mnemonic: string;
     if (this.encryptionMethod === 'prf') {
       if (!this.prfEncryptedMnemonic) throw new Error('PRF wallet has no encrypted mnemonic');
@@ -3043,32 +4087,30 @@ export class WalletBg {
       if (!this.webAuthnCredentialId) throw new Error('PRF wallet missing credential ID');
       const { decryptMnemonicWithPrfOutput } = await import('@/shared/utils/webauthn-prf');
       mnemonic = await decryptMnemonicWithPrfOutput(
-        this.prfEncryptedMnemonic, prfSecret, this.webAuthnCredentialId, this.id.toString(),
+        this.prfEncryptedMnemonic, prfSecret, this.webAuthnCredentialId, this.secretsWalletId.toString(),
       );
     } else {
       if (!password) throw new Error('Password is required for password wallet signing');
       if (!this.encryptedMnemonic) throw new Error('Wallet has no encrypted mnemonic');
-      mnemonic = decrypt(this.encryptedMnemonic, password, SecretPurpose.Mnemonic);
+      mnemonic = await this.openMnemonicWithPassword(password);
     }
 
     try {
       const { Network } = await import('@/models/types');
-      const { deriveMidnightKeys } = await import('@/chains/midnight/midnightKeyManager');
       const { getMidnightEndpoints } = await import('@/chains/midnight/midnightConfig');
       const { buildAndSignShieldedTransfer, LocalProvingError } = await import('@/chains/midnight/midnightShieldedBuilder');
       const { midnightActions } = await import('@/stores/midnightStore');
+      const provedByHelper = !!proving && 'helper' in proving;
 
-      // skipCardano:true: same BG-bundle pbkdf2 polyfill workaround as
-      // balanceAndSignMidnightUnshieldedTransfer. Cardano material isn't
-      // needed for a shielded send.
-      const derived = await deriveMidnightKeys(mnemonic, network, 0, { skipCardano: true });
+      // Cardano material isn't needed for a shielded send (deriveMidnightAccountKeys skips it).
+      const derived = await this.deriveMidnightAccountKeys(mnemonic, network);
       let sponsorDustSeed: Uint8Array | undefined;
       try {
       assertSession();
       let sdkNetworkId: string;
       switch (network) {
         case Network.MAINNET: sdkNetworkId = 'mainnet'; break;
-        case Network.STAGENET: sdkNetworkId = 'stagenet'; break;
+        case Network.PREVIEW: sdkNetworkId = 'preview'; break;
         case Network.PREPROD: sdkNetworkId = 'preprod'; break;
         case Network.TESTNET: sdkNetworkId = 'testnet'; break;
         default: throw new Error(`Unsupported Midnight network: ${this.network}`);
@@ -3106,10 +4148,13 @@ export class WalletBg {
           const sponsorWallet = wallets[sponsor.walletId];
           if (!sponsorWallet) throw new Error('Sponsor wallet not found');
           sponsorDustSeed = await deriveSponsorDustSeed({
-            sponsor: sponsorWallet, network,
+            sponsor: withGroupSecrets(sponsorWallet, wallets), network,
             credential: { password: sponsor.password, prfSecret: sponsor.prfSecret },
           }, this.id);
         }
+        // The private coins of the wallet's open swap offers: spending one cancels that offer, so the
+        // send is refused before its fee, signature or proof (the SDK picks the coins and cannot skip some).
+        const offered = await reservedSwapNullifiersFor(network, this.id);
         try {
           assertSession();
           built = await buildAndSignShieldedTransfer({
@@ -3119,12 +4164,17 @@ export class WalletBg {
             dustSecretSeed: sponsorDustSeed ?? derived.dustSecretKey,
             ttl: new Date(Date.now() + 30 * 60_000),
             onDustSyncProgress: (percent, detail) => midnightActions.setSendProgress({ phase: 'syncingDust', percent, detail }),
+            // The send timeline names its prover from here, not from the start of this call.
+            onProving: () => midnightActions.setSendProgress({ phase: 'proving', percent: -1 }),
             outputs: outputs.map((o) => ({
               receiverAddress: o.receiverAddress,
               amount: o.amount,
               tokenType: o.tokenType!,
             })),
             proving,
+            checkSpends: offered.size ? ({ nullifiers }) => {
+              if (nullifiers.some(nullifier => offered.has(nullifier))) throw new Error(MIDNIGHT_SEND_SPENDS_PRIVATE_OFFER_COINS);
+            } : undefined,
           });
         } catch (err) {
           // Only LocalProvingError carries a duration worth recording — any
@@ -3134,6 +4184,8 @@ export class WalletBg {
           // this wallet has no visibility into). Record, then rethrow the
           // SAME error unchanged so existing error handling is unaffected.
           if (err instanceof LocalProvingError) {
+            // Read (and so cleared) even for a failure: the next transaction's row is its own.
+            if (provedByHelper) helperProofProcessor();
             midnightActions.recordLocalProvingAttempt({
               durationMs: err.durationMs,
               success: false,
@@ -3146,6 +4198,8 @@ export class WalletBg {
           midnightActions.recordLocalProvingAttempt({
             durationMs: built.proveDurationMs,
             success: true,
+            // Gero Prover says which processor made the proofs.
+            ...(provedByHelper ? helperProofProcessor() : {}),
           });
         }
         assertSession();
@@ -3172,7 +4226,7 @@ export class WalletBg {
     _amount: bigint,
     _password?: string,
     _prfSecret?: Uint8Array,
-    _proving?: { url: string; headers?: Record<string, string> },
+    _proving?: WalletProvingRequest,
   ): Promise<{ signedTxHex: string; proven: boolean }> {
     return assertNativeNightConversionSupported();
   }
@@ -3213,7 +4267,14 @@ export class WalletBg {
     if (this.chain !== Blockchain.MIDNIGHT) {
       throw new Error('getMidnightWalletKeys called on non-Midnight wallet');
     }
-    let parsed: Record<string, string> | null = null;
+    let parsed: {
+      publicKeyHex?: string;
+      addressHex?: string;
+      cardanoXpub?: string;
+      cardanoBaseAddress?: string;
+      cardanoStakeAddress?: string;
+      cardanoPaymentKeyHashHex?: string;
+    } | null = null;
     try {
       parsed = this.publicKey ? JSON.parse(this.publicKey) : null;
     } catch {
@@ -3242,8 +4303,8 @@ export class WalletBg {
    * Flow:
    *   1. Decrypt the mnemonic (password for password wallets / PRF for PRF
    *      wallets).
-   *   2. Derive the Cardano root key, then the account-0 external-chain
-   *      index-0 payment key (matches `cardanoBaseAddress`).
+   *   2. Derive the Cardano root key, then this record's account's
+   *      external-chain index-0 payment key (matches `cardanoBaseAddress`).
    *   3. Sign `txCborHex.id` with that key, plus the stake key if the tx
    *      needs it (for collateral_return on stake-bound addresses).
    *   4. Apply the witness set to the tx and submit to the Cardano network
@@ -3264,7 +4325,6 @@ export class WalletBg {
     }
 
     // 1. Decrypt the mnemonic.
-    const { decrypt } = await import('@/shared/utils/crypto');
     let mnemonic: string;
     if (this.encryptionMethod === 'prf') {
       if (!this.prfEncryptedMnemonic) throw new Error('PRF wallet has no encrypted mnemonic');
@@ -3272,23 +4332,23 @@ export class WalletBg {
       if (!this.webAuthnCredentialId) throw new Error('PRF wallet missing credential ID');
       const { decryptMnemonicWithPrfOutput } = await import('@/shared/utils/webauthn-prf');
       mnemonic = await decryptMnemonicWithPrfOutput(
-        this.prfEncryptedMnemonic, prfSecret, this.webAuthnCredentialId, this.id.toString(),
+        this.prfEncryptedMnemonic, prfSecret, this.webAuthnCredentialId, this.secretsWalletId.toString(),
       );
     } else {
       if (!password) throw new Error('Password required to sign DUST registration tx');
       if (!this.encryptedMnemonic) throw new Error('Wallet has no encrypted mnemonic');
-      mnemonic = decrypt(this.encryptedMnemonic, password, SecretPurpose.Mnemonic);
+      mnemonic = await this.openMnemonicWithPassword(password);
     }
 
     try {
-      // 2. Derive Cardano keys from the same mnemonic.
+      // 2. Derive Cardano keys from the same mnemonic, at this record's account:
+      // a Midnight account's Cardano twin is the same account of the phrase. An
+      // added account's key must be the twin its record stores (cardanoXpub).
       const { resolvePrivateKey } = await import('@/shared/utils/resolver');
       const rootKey = resolvePrivateKey(mnemonic);
-      const accountKey = rootKey.derive([
-        WalletTypePurpose.CIP1852,
-        CoinTypes.CARDANO,
-        HARDENED + 0,
-      ]);
+      const accountKey = this.accountIndex === 0
+        ? rootKey.derive([WalletTypePurpose.CIP1852, CoinTypes.CARDANO, HARDENED + 0])
+        : deriveSigningAccountKey(rootKey, this.accountIndex, (await this.getMidnightWalletKeys()).cardanoXpub);
       const paymentKey = accountKey.derive([0, 0]).toRawKey(); // external chain, index 0
       const stakeKey = accountKey.derive([2, 0]).toRawKey();   // staking chain
 
@@ -3308,9 +4368,8 @@ export class WalletBg {
 
       // 4. Attach the witness set and submit via the chain-agnostic submit
       // endpoint, explicitly targeting the Cardano network that mirrors the
-      // Midnight wallet's network (preprod ↔ preprod, mainnet ↔ mainnet, and
-      // stagenet ↔ preprod — stagenet has no Cardano namesake, and its cNIGHT
-      // is the preprod deployment).
+      // Midnight wallet's network (cardanoTwinNetwork: each Midnight network
+      // pairs with the Cardano network of the same name).
       const { cardanoTwinNetwork } = await import('@/chains/midnight/midnightConfig');
       const cardanoNetwork = cardanoTwinNetwork(this.network);
       const txDeserialized = Serialization.Transaction.fromCbor(HexBlob(txCborHex));
@@ -3342,7 +4401,6 @@ export class WalletBg {
     address: Cardano.PaymentAddress | Cardano.RewardAccount | string,
     payload: string,
     password: string,
-    accountIndex: number,
     keys: Keys,
     privateKeyBytes?: Uint8Array, // Optional pre-decrypted root key for PRF wallets
     assertAuthorized?: () => void,
@@ -3351,7 +4409,7 @@ export class WalletBg {
     // This ensures 100% compatibility with the Cardano SDK standard
 
     const signWith = addrToSignWith(address);
-    const knownAddresses = this.convertKeysToGroupedAddresses(keys, accountIndex);
+    const knownAddresses = this.convertKeysToGroupedAddresses(keys);
 
     // Create a minimal KeyAgent-like object that implements the required interface
     const keyAgent = {
@@ -3389,8 +4447,8 @@ export class WalletBg {
         // other wallets decrypt the root key with the spending password. The
         // derivation is identical in both branches.
         const privateKey = privateKeyBytes
-          ? this.requestAccountKeyFromBytes(keyType, privateKeyBytes, accountIndex, derivationPath.index)
-          : await this.requestAccountKey(keyType, password, accountIndex, derivationPath.index);
+          ? this.requestAccountKeyFromBytes(keyType, privateKeyBytes, derivationPath.index)
+          : await this.requestAccountKey(keyType, password, derivationPath.index);
 
         // Sign the blob
         assertAuthorized?.();
@@ -3414,7 +4472,8 @@ export class WalletBg {
    * Convert Gero's Keys structure to SDK's GroupedAddress[] format
    * @private
    */
-  private convertKeysToGroupedAddresses(keys: Keys, accountIndex: number): GroupedAddress[] {
+  private convertKeysToGroupedAddresses(keys: Keys): GroupedAddress[] {
+    const accountIndex = this.accountIndex;
     const networkId = this.networkId();
     const stakeAddress = this.stakeAddress;
     const groupedAddresses: GroupedAddress[] = [];
@@ -3472,22 +4531,9 @@ export class WalletBg {
   }
 
   public async getBlockchainDb(): Promise<Dexie> {
-    if (!blockchainDb) {
-      const dbName = `${this.chain}_${this.network}`;
-      blockchainDb = new Dexie(dbName);
-      blockchainDb.version(blockChainDBVersion).stores(blockChainDBSchema);
-    }
-
-    if (!blockchainDb.isOpen()) {
-      try {
-        await blockchainDb.open();
-      } catch (err) {
-        console.error('Error opening blockchain DB:', err);
-        throw err; // or return null, depending on your error-handling strategy
-      }
-    }
-
-    return blockchainDb;
+    const db = await getBlockchainDb(this.chain, this.network);
+    if (!db) throw new Error(`Blockchain database unavailable: ${this.chain}_${this.network}`);
+    return db;
   }
 
 }

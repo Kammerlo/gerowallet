@@ -100,8 +100,8 @@
         <v-text-field
           v-model="pwValue"
           type="password"
-          outlined
-          dense
+          variant="outlined"
+          density="compact"
           hide-details
           autofocus
           :placeholder="$t('wallet.enterPassword')"
@@ -125,6 +125,7 @@ import KeystoneSignDialog from '@/shared/dialogs/KeystoneSignDialog.vue';
 import PassKeyAuthButton from '@/shared/components/PassKeyAuthButton.vue';
 import GButton from '@/shared/components/GButton/GButton.vue';
 import { useNativeSwapSigner } from '@/modules/swap/composables/useNativeSwapSigner';
+import type { SpendBound } from '@/shared/utils/txIntentGuard';
 import { walletStore } from '@/stores/walletStore';
 import { WalletType } from '@/models/types';
 import snackbar from '@/plugins/snackbar';
@@ -259,14 +260,15 @@ const { signer: sharedSigner, keystone } = useNativeSwapSigner({
   getPassword,
   getPrfBytes,
   getIsBT: () => isBT.value,
+  orderBuilder: 'realfi',
 });
 
 const signer = {
-  async signTx(unsignedTxCbor: string): Promise<string> {
+  async signTx(unsignedTxCbor: string, bound?: SpendBound): Promise<string> {
     const w = walletStore.loggedWallet;
     isBT.value = false;
     if (w?.type === WalletType.Ledger && w.btSupported) await chooseTransport();
-    return sharedSigner.signTx(unsignedTxCbor);
+    return sharedSigner.signTx(unsignedTxCbor, bound);
   },
 };
 
@@ -302,6 +304,7 @@ const ERROR_KEYS: Record<string, string> = {
   'wrong-password': 'errors.wrongPassword',
   'sign-failed': 'realfi.order.errors.signFailed',
   'submit-failed': 'realfi.order.errors.submitFailed',
+  'submit-unconfirmed': 'errors.submitUnconfirmed',
 };
 
 const errorBody = computed(() =>

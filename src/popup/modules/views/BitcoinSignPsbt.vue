@@ -3,36 +3,22 @@
     <PopupHeader :title="$t('bitcoin.signPsbt')" :show-website="hasWebsite" :disabled="loading">
       <v-card-text class="d-flex flex-column pa-0 fill-height">
         <EmbeddedSiteWarning class="mb-2" :embedded-in="request?.embeddedIn" />
-        <v-card-title class="pa-0 mb-2" style="color: white; font-size: 14px">
-          {{ $t('bitcoin.signPsbtRequest') }}
-        </v-card-title>
+        <p class="t-body-lg btc-sign__title">{{ $t('bitcoin.signPsbtRequest') }}</p>
 
-        <!-- PSBT summary -->
-        <v-card flat outlined style="background-color: #141414!important;" class="pa-2 mb-3">
-          <div class="psbt-row">
-            <span class="psbt-label">{{ $t('bitcoin.inputs') }}</span>
-            <span class="psbt-value">{{ psbtInfo.inputs }}</span>
-          </div>
-          <div class="psbt-row">
-            <span class="psbt-label">{{ $t('bitcoin.outputs') }}</span>
-            <span class="psbt-value">{{ psbtInfo.outputs }}</span>
-          </div>
-          <div class="psbt-row" v-if="psbtInfo.autoFinalized !== undefined">
-            <span class="psbt-label">{{ $t('bitcoin.result') }}</span>
-            <span class="psbt-value">{{ psbtInfo.autoFinalized ? $t('bitcoin.finalizedTx') : $t('bitcoin.signedPsbt') }}</span>
-          </div>
-        </v-card>
+        <!-- Every output, the fee, the total and the inputs this wallet signs, from the
+             same decode the signer enforces (same card as the side panel) -->
+        <BitcoinPsbtReview :review="psbtReview" :result="resultLabel" class="mb-3" />
       </v-card-text>
 
       <v-card-actions class="justify-center pb-0 pt-2 px-0">
-        <v-layout>
+        <div class="flex-grow-1">
           <v-row>
             <!-- Password field for normal wallets -->
             <v-col cols="12" v-if="isNormalWallet && !isPrfWallet" class="pb-0">
               <PassKeyPasswordField
                 ref="passwordField"
-                :value="spendingPassword"
-                @input="spendingPassword = $event"
+                :model-value="spendingPassword"
+                @update:model-value="spendingPassword = $event"
                 dense outlined hide-details="auto"
                 :placeholder="$t('navigation.typeYourSpendingPassword')"
                 :label="$t('wallet.spendingPassword')"
@@ -46,12 +32,13 @@
             <v-col cols="12" v-else-if="isNormalWallet && isPrfWallet" class="pt-2 pb-0">
               <PassKeyAuthButton
                 v-if="!signed"
-                :disabled="loading"
+                :disabled="loading || psbtBlocked"
+                @prf-output="handlePrfOutput"
                 @success="handlePassKeyAuthSuccess"
                 @error="handlePassKeyAuthError"
                 block class="mb-2"
               />
-              <v-btn v-else block class="geroButton" style="color: black!important;" @click="returnSigned" :disabled="loading" :loading="loading">
+              <v-btn v-else block class="geroButton" @click="returnSigned" :disabled="loading" :loading="loading">
                 {{ $t('common.confirm') }}
               </v-btn>
             </v-col>
@@ -59,51 +46,53 @@
             <!-- Ledger -->
             <v-col cols="12" v-else-if="isLedger" class="pb-0">
               <v-card-subtitle class="pa-0 text-center pt-0" style="color: white">
-                <ToggleSwitch :text-left="$t('wallet.usb')" icon-left="mdi-usb" :text-right="$t('wallet.bluetooth')" icon-right="mdi-bluetooth" :value="isBT" @input="isBT = $event" :disabled="loading" />
+                <ToggleSwitch :text-left="$t('wallet.usb')" icon-left="mdi-usb" :text-right="$t('wallet.bluetooth')" icon-right="mdi-bluetooth" :model-value="isBT" @update:model-value="isBT = $event" :disabled="loading" />
               </v-card-subtitle>
             </v-col>
 
             <!-- Trezor -->
             <v-col cols="12" v-else-if="isTrezor" class="pb-0">
-              <v-alert type="info" color="primary" text border="left" dense class="py-1 my-0">
+              <v-alert type="info" color="primary" variant="text" border="start" density="compact" class="py-1 my-0">
                 <span style="color: white; font-size: 12px">{{ $t('wallet.confirmOnTrezor') }}</span>
               </v-alert>
             </v-col>
 
             <!-- Keystone -->
             <v-col cols="12" v-else-if="isKeystone" class="pb-0">
-              <v-alert type="info" color="primary" text border="left" dense class="py-1 my-0">
+              <v-alert type="info" color="primary" variant="text" border="start" density="compact" class="py-1 my-0">
                 <span style="color: white; font-size: 12px">{{ $t('wallet.scanQRWithKeystone') }}</span>
               </v-alert>
             </v-col>
 
             <!-- Decline / Sign -->
             <v-col :cols="isPrfWallet ? 12 : 6">
-              <v-btn block outlined color="error" style="text-transform: capitalize;" @click="decline" :disabled="loading">
+              <v-btn block variant="outlined" color="error" style="text-transform: capitalize;" @click="decline">
                 {{ $t('common.decline') }}
               </v-btn>
             </v-col>
             <v-col cols="6" v-if="!isPrfWallet">
-              <v-btn block class="geroButton" style="color: black!important;" @click="sign" :loading="loading" :disabled="!canSign || loading">
+              <v-btn block class="geroButton" @click="sign" :loading="loading" :disabled="!canSign || loading">
                 {{ $t('wallet.sign') }}
               </v-btn>
             </v-col>
           </v-row>
-        </v-layout>
+        </div>
       </v-card-actions>
 
       <!-- Keystone QR overlay -->
-      <v-overlay :absolute="true" opacity="0.99" :value="keystoneOverlay" class="hardwareOverlay">
-        <v-alert color="white" dense outlined type="info" border="left" v-if="!keystoneScan" class="mt-2 mb-2" prominent>
+      <v-overlay  opacity="0.99" :model-value="keystoneOverlay" persistent
+        contained
+        class="hardwareOverlay align-center justify-center">
+        <v-alert color="white" density="compact" variant="outlined" type="info" border="start" v-if="!keystoneScan" class="mt-2 mb-2" prominent>
           <b style="font-size: 12px">{{ $t('wallet.instructions') }}</b>
           <ul class="text-left" style="line-height: 1.3; font-size: 11px; margin-top: 4px; padding-left: 10px;">
             <li>{{ $t('wallet.unlockKeystone') }}</li>
-            <li>{{ $t('wallet.selectScanQR') }} <v-icon x-small>mdi-line-scan</v-icon></li>
+            <li>{{ $t('wallet.selectScanQR') }} <v-icon size="x-small">mdi-line-scan</v-icon></li>
             <li>{{ $t('wallet.useKeystoneToScan') }}</li>
             <li>{{ $t('wallet.approveAndScanNext') }}</li>
           </ul>
         </v-alert>
-        <v-alert color="white" dense outlined type="info" border="left" v-else class="mt-2 mb-2" prominent>
+        <v-alert color="white" density="compact" variant="outlined" type="info" border="start" v-else class="mt-2 mb-2" prominent>
           <b style="font-size: 12px">{{ $t('wallet.scanQRCode') }}</b>
         </v-alert>
         <div v-if="!keystoneScan && keystoneCbor" style="max-width: 286px; margin: 0 auto;">
@@ -113,10 +102,10 @@
           <AnimatedQRScanner purpose="sign" :urTypes="['crypto-psbt']" width="100%" height="220px" @scan="onKeystoneScan" @error="onKeystoneError" />
         </div>
         <div class="text-center pt-2">
-          <v-btn text small @click="backKeystoneScan" class="mr-2">
+          <v-btn variant="text" size="small" @click="backKeystoneScan" class="mr-2">
             {{ keystoneScan ? $t('common.back') : $t('common.cancel') }}
           </v-btn>
-          <v-btn v-if="!keystoneScan" small class="geroButton" style="color: black!important;" @click="keystoneScan = true">
+          <v-btn v-if="!keystoneScan" size="small" class="geroButton" @click="keystoneScan = true">
             {{ $t('common.next') }}
           </v-btn>
         </div>
@@ -126,13 +115,18 @@
 </template>
 
 <script setup lang="ts">
+import { useApprovalFreshness, awaitFreshApproval, StaleApprovalError } from "@/shared/composables/useApprovalFreshness";
 import { computed, getCurrentInstance, onMounted, ref } from 'vue';
 import { useTranslation } from '@/shared/composables/useTranslation';
 import rules from '@/utils/rules';
 import PopupHeader from '@/popup/modules/components/PopupHeader.vue';
 import EmbeddedSiteWarning from '@/shared/components/EmbeddedSiteWarning.vue';
+import BitcoinPsbtReview from '@/shared/components/BitcoinPsbtReview.vue';
+import { useBitcoinPsbtReview } from '@/shared/composables/useBitcoinPsbtReview';
 import { getErrorMessage } from '@/shared/utils/errorHandler';
-import type { Psbt } from 'bitcoinjs-lib';
+import { assertApprovedPsbt } from '@/chains/bitcoin/psbtApproval';
+import { resolveAccountIndex } from '@/shared/utils/walletAccount';
+import type { BitcoinHardwareAccount } from '@/chains/bitcoin/bitcoinKeyManager';
 
 interface BtcSignPsbtOptions {
   autoFinalized?: boolean;
@@ -142,7 +136,8 @@ interface BtcSignPsbtOptions {
 interface BtcSignPsbtRequest {
   /** Browser-derived embedding site, set by the background. */
   embeddedIn?: string | null;
-  data?: { psbtHex: string; options?: BtcSignPsbtOptions };
+  /** `options` is a bare toSignInputs list on a WalletConnect request. */
+  data?: { psbtHex: string; options?: BtcSignPsbtOptions | unknown[] };
 }
 import PassKeyPasswordField from '@/shared/components/PassKeyPasswordField.vue';
 import PassKeyAuthButton from '@/shared/components/PassKeyAuthButton.vue';
@@ -166,8 +161,13 @@ const form = ref(null);
 const valid = ref(false);
 const loading = ref(false);
 const spendingPassword = ref('');
-const passwordField = ref(null);
-const privateKeyBytes = ref<Uint8Array | null>(null);
+
+/**
+ * The PassKey's raw PRF output: the Bitcoin signer decrypts the recovery phrase with it
+ * (WalletBg.signBitcoinDappPsbt). PassKeyAuthButton emits it as `prf-output` just before `success`,
+ * whose PRF-decrypted private key cannot open the phrase and is wiped on arrival.
+ */
+const prfOutput = ref<Uint8Array | null>(null);
 const controller = ref(null);
 const request = ref<BtcSignPsbtRequest | null>(null);
 const signed = ref(false);
@@ -179,12 +179,11 @@ const keystoneOverlay = ref(false);
 const keystoneScan = ref(false);
 const keystoneType = ref('');
 const keystoneCbor = ref('');
-
-const psbtInfo = ref({ inputs: 0, outputs: 0, autoFinalized: undefined as boolean | undefined });
+let keystoneApprovalCurrent: (() => boolean) | null = null;
 
 const hasWebsite = computed(() => {
   const q = vmProxy.$route?.query;
-  return !(q?.website === 'undefined' || !q || Object.keys(q).length === 0);
+  return !(q?.['website'] === 'undefined' || !q || Object.keys(q).length === 0);
 });
 
 const isNormalWallet = computed(() => loggedWallet.value?.type === WalletType.Normal);
@@ -196,47 +195,91 @@ const isLedger = computed(() => loggedWallet.value?.type === WalletType.Ledger);
 const isTrezor = computed(() => loggedWallet.value?.type === WalletType.Trezor);
 const isKeystone = computed(() => loggedWallet.value?.type === WalletType.Keystone);
 
+// The review is decoded from request.data, the same psbtHex every signing path
+// below sends. A hardware device signs all of the wallet's own inputs, whatever
+// toSignInputs lists, so its review shows exactly that.
+const { review: psbtReview, blocked: psbtBlocked } = useBitcoinPsbtReview(() => ({
+  psbtHex: request.value?.data?.psbtHex,
+  options: request.value?.data?.options,
+  wallet: loggedWallet.value,
+  utxos: walletStore.utxos,
+  ignoreToSignInputs: isLedger.value || isTrezor.value || isKeystone.value,
+}));
+const autoFinalized = computed(() => {
+  const options = request.value?.data?.options;
+  return options && !Array.isArray(options) ? options.autoFinalized : undefined;
+});
+// What the signature produces, when the site said whether to finalize
+const resultLabel = computed(() => {
+  if (autoFinalized.value === undefined) return '';
+  return autoFinalized.value ? t('bitcoin.finalizedTx') : t('bitcoin.signedPsbt');
+});
+
 const canSign = computed(() => {
+  if (psbtBlocked.value) return false;
   if (isNormalWallet.value && !isPrfWallet.value) return valid.value;
   return true;
 });
 
-const handlePassKeyAuthSuccess = async (pkBytes: Uint8Array) => {
-  privateKeyBytes.value = pkBytes;
-  await doSign();
+
+const approval = useApprovalFreshness(
+  () => [request.value, loggedWallet.value?.id, loggedWallet.value?.chain, loggedWallet.value?.network, loggedWallet.value?.webAuthnCredentialId, loggedWallet.value?.encryptionMethod],
+  () => !!request.value && !!loggedWallet.value && !walletStore.isLocked,
+  () => { prfOutput.value?.fill(0); prfOutput.value = null; keystoneApprovalCurrent = null; keystoneOverlay.value = false; keystoneScan.value = false; keystoneCbor.value = ''; signed.value = false; signedHex.value = ""; },
+);
+// A copy: the button's array is a view over the buffer it goes on to decrypt with.
+const handlePrfOutput = (bytes: Uint8Array) => {
+  prfOutput.value?.fill(0);
+  prfOutput.value = new Uint8Array(bytes);
+};
+
+const handlePassKeyAuthSuccess = async (decryptedKey: Uint8Array) => {
+  decryptedKey.fill(0);
+  if (!prfOutput.value) {
+    snackbar.setError(t('security.passKeyAuthFailed'));
+    return;
+  }
+  await sign();
 };
 
 const handlePassKeyAuthError = (error: Error) => {
   snackbar.setError(error.message || t('security.passKeyAuthFailed'));
-  privateKeyBytes.value = null;
+  prfOutput.value?.fill(0);
+  prfOutput.value = null;
 };
 
 const decline = async () => {
+  approval.invalidate();
   await controller.value.returnData({ error: { code: 4001, message: 'User rejected the request' } });
   window.close();
 };
 
 const returnSigned = async () => {
-  await controller.value.returnData({ data: signedHex.value });
+  const approvalCurrent = approval.capture();
+  if (!approvalCurrent()) return;
+  await awaitFreshApproval(async () => (controller.value.returnData({ data: signedHex.value })), approvalCurrent);
   window.close();
 };
 
 const doSign = async () => {
+  const approvalCurrent = approval.capture();
+  if (!approvalCurrent()) return;
   loading.value = true;
   try {
     const { psbtHex, options } = request.value.data;
-    const signingData: { psbtHex: string; options?: BtcSignPsbtOptions; privateKeyBytes?: number[]; password?: string } = { psbtHex, options };
+    const signingData: { psbtHex: string; options?: BtcSignPsbtOptions | unknown[]; privateKeyBytes?: number[]; password?: string } = { psbtHex, options };
 
-    if (isPrfWallet.value && privateKeyBytes.value) {
-      signingData.privateKeyBytes = Array.from(privateKeyBytes.value);
+    // `privateKeyBytes` is the wire name the background reads the raw PRF output under.
+    if (isPrfWallet.value && prfOutput.value) {
+      signingData.privateKeyBytes = Array.from(prfOutput.value);
     } else {
       signingData.password = spendingPassword.value;
     }
 
-    const response = await Messaging.sendToBackgroundFromOptions({
+    const response = await awaitFreshApproval(async () => (Messaging.sendToBackgroundFromOptions({
       method: MessageTypes.BITCOIN_DAPP_SIGN_PSBT,
       data: signingData,
-    }) as { data: { success: boolean; error?: string; signedHex?: string } };
+    })), approvalCurrent) as { data: { success: boolean; error?: string; signedHex?: string } };
 
     if (!response.data.success) throw new Error(response.data.error || 'Signing failed');
 
@@ -244,62 +287,68 @@ const doSign = async () => {
     signed.value = true;
 
     // Auto-confirm (txAutoSubmit or after PRF)
-    await controller.value.returnData({ data: signedHex.value });
+    await awaitFreshApproval(async () => (controller.value.returnData({ data: signedHex.value })), approvalCurrent);
     window.close();
   } catch (e: unknown) {
+    if (e instanceof StaleApprovalError) { loading.value = false; return; }
     snackbar.setError(getErrorMessage(e, 'Failed to sign PSBT') || 'Failed to sign PSBT');
     loading.value = false;
   }
 };
 
-const sign = async () => {
+const sign = () => approval.run(async () => {
+  const approvalCurrent = approval.capture();
+  if (!approvalCurrent() || psbtBlocked.value) return;
   if (isNormalWallet.value) {
     if (isPrfWallet.value) {
-      // PRF handled by PassKeyAuthButton → handlePassKeyAuthSuccess
+      if (prfOutput.value) await awaitFreshApproval(() => doSign(), approvalCurrent);
       return;
     }
-    if (!form.value?.validate()) return;
-    await doSign();
+    if (!(await awaitFreshApproval(async () => (form.value?.validate()), approvalCurrent))?.valid) return;
+    await awaitFreshApproval(async () => (doSign()), approvalCurrent);
   } else if (isLedger.value) {
-    await signWithLedger();
+    await awaitFreshApproval(async () => (signWithLedger()), approvalCurrent);
   } else if (isTrezor.value) {
-    await signWithTrezor();
+    await awaitFreshApproval(async () => (signWithTrezor()), approvalCurrent);
   } else if (isKeystone.value) {
-    await showKeystoneQR();
+    await awaitFreshApproval(async () => (showKeystoneQR()), approvalCurrent);
   }
+});
+
+/** The logged hardware wallet's Bitcoin account, which the device signs with. */
+const hardwareAccount = (): BitcoinHardwareAccount => {
+  const wallet = loggedWallet.value;
+  return { xpub: wallet.publicKey, network: wallet.network, addressType: wallet.addressType, accountIndex: resolveAccountIndex(wallet) };
 };
 
 const signWithLedger = async () => {
+  const approvalCurrent = approval.capture();
+  if (!approvalCurrent()) return;
   loading.value = true;
   // The device holds the PSBT on its own screen; without this the view shows
   // only a spinner that cannot resolve until the user acts on it.
   hardwareLoading.begin('Ledger', t('wallet.ledgerPleaseConfirmDevice') as string);
   try {
-    const { signPsbtWithLedger } = await import('@/chains/bitcoin/bitcoinHardwareSigner');
-    const result = await signPsbtWithLedger(
-      request.value.data.psbtHex,
-      loggedWallet.value.publicKey,
-      loggedWallet.value.network,
-      loggedWallet.value.addressType,
-      !isBT.value
-    );
-    if (!result.success || !result.signedPsbtHex) throw new Error(result.error || 'Ledger signing failed');
+    const { default: ledger } = await awaitFreshApproval(() => import('@/shared/utils/ledger'), approvalCurrent);
+    const account = hardwareAccount();
+    const signedPsbtHex = await awaitFreshApproval(() => ledger.signBitcoinTransaction(request.value.data.psbtHex, account, !isBT.value), approvalCurrent);
 
-    const options = request.value.data.options;
-    let returnHex = result.signedPsbtHex;
-    if (options?.autoFinalized !== false) {
+    assertApprovedPsbt(request.value.data.psbtHex, signedPsbtHex);
+    let returnHex = signedPsbtHex;
+    if (autoFinalized.value !== false) {
       // Finalize in browser context
-      const bitcoin = await import('bitcoinjs-lib');
-      const { getBitcoinNetwork } = await import('@/chains/bitcoin/bitcoinPsbtBuilder');
+      const bitcoin = await awaitFreshApproval(async () => (import('bitcoinjs-lib')), approvalCurrent);
+      const { getBitcoinNetwork } = await awaitFreshApproval(async () => (import('@/chains/bitcoin/bitcoinPsbtBuilder')), approvalCurrent);
       const network = getBitcoinNetwork(loggedWallet.value.network);
-      const psbt = bitcoin.Psbt.fromHex(result.signedPsbtHex, { network });
+      const psbt = bitcoin.Psbt.fromHex(signedPsbtHex, { network });
       psbt.finalizeAllInputs();
       returnHex = psbt.extractTransaction().toHex();
     }
 
-    await controller.value.returnData({ data: returnHex });
+    await awaitFreshApproval(async () => (controller.value.returnData({ data: returnHex })), approvalCurrent);
     window.close();
   } catch (e: unknown) {
+    if (e instanceof StaleApprovalError) { loading.value = false; return; }
     snackbar.setError(getErrorMessage(e, t('wallet.ledgerDeviceError', { message: '' })) || t('wallet.ledgerDeviceError', { message: '' }));
     loading.value = false;
   } finally {
@@ -308,33 +357,32 @@ const signWithLedger = async () => {
 };
 
 const signWithTrezor = async () => {
+  const approvalCurrent = approval.capture();
+  if (!approvalCurrent()) return;
   loading.value = true;
   // Trezor reports no intermediate stages, so this one label covers the whole
   // call — connecting through the confirmation it is waiting on.
   hardwareLoading.begin('Trezor', t('wallet.confirmOnTrezor') as string);
   try {
-    const { signPsbtWithTrezor } = await import('@/chains/bitcoin/bitcoinHardwareSigner');
-    const result = await signPsbtWithTrezor(
-      request.value.data.psbtHex,
-      loggedWallet.value.addressType,
-      loggedWallet.value.network
-    );
-    if (!result.success || !result.signedPsbtHex) throw new Error(result.error || 'Trezor signing failed');
+    const account = hardwareAccount();
+    const { default: trezor } = await awaitFreshApproval(() => import('@/shared/utils/trezor'), approvalCurrent);
+    const signedPsbtHex = await awaitFreshApproval(() => trezor.signBitcoinTransaction(request.value.data.psbtHex, account), approvalCurrent);
 
-    const options = request.value.data.options;
-    let returnHex = result.signedPsbtHex;
-    if (options?.autoFinalized !== false) {
-      const bitcoin = await import('bitcoinjs-lib');
-      const { getBitcoinNetwork } = await import('@/chains/bitcoin/bitcoinPsbtBuilder');
+    assertApprovedPsbt(request.value.data.psbtHex, signedPsbtHex);
+    let returnHex = signedPsbtHex;
+    if (autoFinalized.value !== false) {
+      const bitcoin = await awaitFreshApproval(async () => (import('bitcoinjs-lib')), approvalCurrent);
+      const { getBitcoinNetwork } = await awaitFreshApproval(async () => (import('@/chains/bitcoin/bitcoinPsbtBuilder')), approvalCurrent);
       const network = getBitcoinNetwork(loggedWallet.value.network);
-      const psbt = bitcoin.Psbt.fromHex(result.signedPsbtHex, { network });
+      const psbt = bitcoin.Psbt.fromHex(signedPsbtHex, { network });
       psbt.finalizeAllInputs();
       returnHex = psbt.extractTransaction().toHex();
     }
 
-    await controller.value.returnData({ data: returnHex });
+    await awaitFreshApproval(async () => (controller.value.returnData({ data: returnHex })), approvalCurrent);
     window.close();
   } catch (e: unknown) {
+    if (e instanceof StaleApprovalError) { loading.value = false; return; }
     snackbar.setError(getErrorMessage(e, t('wallet.trezorSigningFailed')) || t('wallet.trezorSigningFailed'));
     loading.value = false;
   } finally {
@@ -343,47 +391,56 @@ const signWithTrezor = async () => {
 };
 
 const showKeystoneQR = async () => {
+  const approvalCurrent = approval.capture();
+  if (!approvalCurrent()) return;
   try {
-    const { generateKeystonePsbtQR } = await import('@/chains/bitcoin/bitcoinHardwareSigner');
-    const result = await generateKeystonePsbtQR(request.value.data.psbtHex);
-    if (!result.success) throw new Error(result.error || 'QR generation failed');
-    keystoneType.value = result.keystoneQrType!;
-    keystoneCbor.value = result.keystoneQrCbor!;
+    const { generateBitcoinPSBTQR } = await awaitFreshApproval(() => import('@/shared/utils/keystone'), approvalCurrent);
+    const { URDecoder } = await awaitFreshApproval(() => import('@ngraveio/bc-ur'), approvalCurrent);
+    const decoder = new URDecoder();
+    decoder.receivePart(String(generateBitcoinPSBTQR(request.value.data.psbtHex).data));
+    const ur = decoder.resultUR();
+    keystoneType.value = ur.type;
+    keystoneCbor.value = ur.cbor.toString('hex');
+    keystoneApprovalCurrent = approvalCurrent;
     keystoneOverlay.value = true;
     keystoneScan.value = false;
   } catch (e: unknown) {
+    if (e instanceof StaleApprovalError) { loading.value = false; return; }
     snackbar.setError(getErrorMessage(e, 'Failed to generate Keystone QR code') || 'Failed to generate Keystone QR code');
   }
 };
 
-const onKeystoneScan = async (ur: UR) => {
+const onKeystoneScan = (ur: UR) => approval.run(async () => {
+  const approvalCurrent = keystoneApprovalCurrent;
+  if (!approvalCurrent?.() || !keystoneOverlay.value) return;
+  keystoneApprovalCurrent = null;
   try {
-    const { parseKeystoneSignedPsbt } = await import('@/chains/bitcoin/bitcoinHardwareSigner');
-    const result = await parseKeystoneSignedPsbt(ur, request.value.data.psbtHex, loggedWallet.value.network);
-    if (!result.success || !result.signedPsbtHex) throw new Error(result.error || 'Failed to parse Keystone signature');
+    const { parseBitcoinSignature } = await awaitFreshApproval(() => import('@/shared/utils/keystone'), approvalCurrent);
+    const signedPsbtHex = parseBitcoinSignature(ur);
 
     keystoneOverlay.value = false;
     keystoneScan.value = false;
 
-    const options = request.value.data.options;
-    let returnHex = result.signedPsbtHex;
-    if (options?.autoFinalized !== false) {
-      const bitcoin = await import('bitcoinjs-lib');
-      const { getBitcoinNetwork } = await import('@/chains/bitcoin/bitcoinPsbtBuilder');
+    assertApprovedPsbt(request.value.data.psbtHex, signedPsbtHex);
+    let returnHex = signedPsbtHex;
+    if (autoFinalized.value !== false) {
+      const bitcoin = await awaitFreshApproval(async () => (import('bitcoinjs-lib')), approvalCurrent);
+      const { getBitcoinNetwork } = await awaitFreshApproval(async () => (import('@/chains/bitcoin/bitcoinPsbtBuilder')), approvalCurrent);
       const network = getBitcoinNetwork(loggedWallet.value.network);
-      const psbt = bitcoin.Psbt.fromHex(result.signedPsbtHex, { network });
+      const psbt = bitcoin.Psbt.fromHex(signedPsbtHex, { network });
       psbt.finalizeAllInputs();
       returnHex = psbt.extractTransaction().toHex();
     }
 
-    await controller.value.returnData({ data: returnHex });
+    await awaitFreshApproval(async () => (controller.value.returnData({ data: returnHex })), approvalCurrent);
     window.close();
   } catch (e: unknown) {
+    if (e instanceof StaleApprovalError) { loading.value = false; return; }
     snackbar.setError(getErrorMessage(e, t('wallet.keystoneQRScanError')) || t('wallet.keystoneQRScanError'));
     keystoneOverlay.value = false;
     keystoneScan.value = false;
   }
-};
+});
 
 const onKeystoneError = (error: string) => {
   snackbar.setError(error || t('wallet.keystoneScanError'));
@@ -391,23 +448,7 @@ const onKeystoneError = (error: string) => {
 
 const backKeystoneScan = () => {
   if (keystoneScan.value) keystoneScan.value = false;
-  else keystoneOverlay.value = false;
-};
-
-const decodePsbt = async (psbtHex: string, options: BtcSignPsbtOptions | undefined) => {
-  try {
-    const bitcoin = await import('bitcoinjs-lib');
-    let psbt: Psbt;
-    try { psbt = bitcoin.Psbt.fromHex(psbtHex); }
-    catch { psbt = bitcoin.Psbt.fromBase64(psbtHex); }
-    psbtInfo.value = {
-      inputs: psbt.data.inputs.length,
-      outputs: psbt.data.outputs.length,
-      autoFinalized: options?.autoFinalized,
-    };
-  } catch {
-    psbtInfo.value = { inputs: 0, outputs: 0, autoFinalized: options?.autoFinalized };
-  }
+  else { approval.invalidate(); keystoneOverlay.value = false; }
 };
 
 onMounted(async () => {
@@ -422,8 +463,6 @@ onMounted(async () => {
 
   try {
     request.value = await controller.value.requestData();
-    const { psbtHex, options } = request.value?.data || {};
-    if (psbtHex) await decodePsbt(psbtHex, options);
   } catch (e) {
     console.error('[BitcoinSignPsbt] Failed to get request data:', e);
   }
@@ -433,17 +472,7 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.psbt-row {
-  display: flex;
-  justify-content: space-between;
-  padding: 4px 0;
-  font-size: 13px;
-}
-.psbt-label {
-  color: rgba(255, 255, 255, 0.6);
-}
-.psbt-value {
-  color: white;
-  font-weight: 500;
+.btc-sign__title {
+  margin: 0 0 var(--g-s-2);
 }
 </style>

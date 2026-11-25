@@ -4,7 +4,6 @@ import { sharedConfig } from './vite.config.mts';
 import { isDev, r } from './scripts/utils';
 import packageJson from './package.json';
 import rollupTla from 'rollup-plugin-tla';
-import commonjs from '@rollup/plugin-commonjs';
 import wasm from 'vite-plugin-wasm';
 import { mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { dirname } from 'node:path';
@@ -157,6 +156,15 @@ assert.match = function (s, r, m) { if (!r.test(s)) fail(s, r, m); };
 assert.doesNotMatch = function (s, r, m) { if (r.test(s)) fail(s, r, m); };
 assert.rejects = async function (fn) { try { await (typeof fn === 'function' ? fn() : fn); } catch (e) { return; } throw new Error('Did not reject'); };
 assert.doesNotReject = async function (fn) { await (typeof fn === 'function' ? fn() : fn); };
+// CommonJS consumers (the Midnight SDK utilities do __importDefault(require("assert")))
+// get this module as a namespace object: it has named exports, so Rollup's
+// requireReturnsDefault:'auto' cannot hand them the default alone. Without an
+// __esModule marker __importDefault wraps the namespace once more and the
+// SDK calls (0, r.default)(...) on an object: "(0 , r.default) is not a
+// function" from every deriveMidnightKeys call (DUST address encoding) in
+// the background worker. The marker makes __importDefault return the
+// namespace itself, whose default export is the function.
+export const __esModule = true;
 export default assert;
 export { assert, fail };
 export const ok = assert.ok;
@@ -268,9 +276,11 @@ export default defineConfig({
       // ('pbkdf2' -> 'pbkdf2/browser') races with the virtual module plugin because Vite
       // aliases resolve BEFORE Rollup plugins, causing sporadic "pbkdf2Sync is not exported"
       // errors when the alias wins the race.
-      const aliases = { ...sharedConfig.resolve?.alias } as Record<string, string>;
-      delete aliases['pbkdf2'];
-      return aliases;
+      const sharedAliases = sharedConfig.resolve?.alias ?? [];
+      const aliases = Array.isArray(sharedAliases)
+        ? sharedAliases
+        : Object.entries(sharedAliases).map(([find, replacement]) => ({ find, replacement }));
+      return aliases.filter(alias => alias.find !== 'pbkdf2');
     })(),
   },
   server: {
@@ -299,13 +309,27 @@ export default defineConfig({
     // https://github.com/vitejs/vite/issues/9320
     // https://github.com/vitejs/vite/issues/9186
     'process.env.NODE_ENV': JSON.stringify(isDev ? 'development' : 'production'),
-    // Service worker compatibility
-    'typeof document': '"undefined"',
-    'typeof window': '"undefined"',
+    // Service workers have neither document nor window. Keep native typeof
+    // checks: Vite 7's define transform accepts identifiers, not expressions.
     // Note: 'global' is handled by nodePolyfills plugin from sharedConfig
     // Don't define it here to avoid conflicts with terser minification
   },
   build: {
+    // This IIFE runs in an MV3 worker, where document-based preload is invalid.
+    modulePreload: false,
+    commonjsOptions: {
+      include: [/node_modules/],
+      // `require('assert')` must be the assert function itself: the stub also has
+      // named exports, so 'auto' would hand CommonJS callers its namespace, which
+      // `__importDefault` wraps again (@subsquid/scale-codec, used by the Midnight
+      // address codecs) and a direct `assert(x)` cannot call.
+      requireReturnsDefault: (id: string) => (id === '\0virtual:assert-stub' ? true : 'auto'),
+      defaultIsModuleExports: 'auto',
+      esmExternals: true,
+      transformMixedEsModules: true,
+      strictRequires: true,
+      ignore: (id) => id === 'window/window' || id.includes('window/window'),
+    },
     minify: isDev ? false : 'terser',
     target: 'es2020',
     assetsDir: '.',
@@ -372,6 +396,8 @@ export default defineConfig({
         if (warning.code === 'PLUGIN_WARNING' && warning.message?.includes('externalized')) return;
         // Suppress eval warnings from third-party dependencies (protobufjs)
         if (warning.code === 'EVAL' && warning.id?.includes('node_modules')) return;
+        // Suppress misplaced /* @__PURE__ */ annotations in third-party code (@scure/base, ox, @polkadot)
+        if (warning.code === 'INVALID_ANNOTATION' && warning.id?.includes('node_modules')) return;
         // Use default warning handler for everything else
         warn(warning);
       },
@@ -404,19 +430,6 @@ export default pbkdf2Browser;
             return null;
           }
         },
-        commonjs({
-          include: [/node_modules/],
-          requireReturnsDefault: 'auto',
-          defaultIsModuleExports: 'auto',
-          esmExternals: true,
-          transformMixedEsModules: true,
-          strictRequires: true,
-          ignore: (id) => {
-            // Ignore spurious window/window imports
-            if (id === 'window/window' || id.includes('window/window')) return true;
-            return false;
-          },
-        }),
         wasm(),
         rollupTla(),
         // Service worker compatibility fixes

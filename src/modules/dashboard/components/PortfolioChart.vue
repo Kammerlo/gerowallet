@@ -7,9 +7,9 @@
         <div class="metrics-header-row">
           <div class="portfolio-label">{{ $t('dashboard.portfolio') }}</div>
           <v-spacer />
-          <v-tooltip v-if="!isApex && !adaOnly" bottom content-class="custom-tooltip">
-            <template v-slot:activator="{ on, attrs }">
-              <div class="mode-segmented-toggle" v-bind="attrs" v-on="on">
+          <v-tooltip location="bottom" v-if="!adaOnly"  content-class="custom-tooltip">
+            <template v-slot:activator="{ props: activatorProps }">
+              <div class="mode-segmented-toggle" v-bind="activatorProps" >
                 <button
                   class="mode-segment"
                   :class="{ active: portfolioMode === 'ada-only' }"
@@ -24,8 +24,8 @@
             </template>
             <span>{{ portfolioMode === 'ada-only' ? $t('dashboard.adaOnlyTooltip') : $t('dashboard.fullPortfolioTooltip') }}</span>
           </v-tooltip>
-          <v-btn icon x-small @click="handleRefresh" :disabled="isRefreshing">
-            <v-icon small :class="{ 'rotating': isRefreshing }">mdi-refresh</v-icon>
+          <v-btn icon variant="text" size="x-small" @click="handleRefresh" :disabled="isRefreshing" :aria-label="$t('common.refresh')">
+            <v-icon size="small" :class="{ 'rotating': isRefreshing }">mdi-refresh</v-icon>
           </v-btn>
         </div>
 
@@ -72,12 +72,13 @@
           <template v-else-if="totalRealizedPnl != null || totalUnrealizedPnl != null">
             <div class="pnl-item">
               <span class="pnl-label">{{ $t('market.unrealizedPnlDetail') }}</span>
-              <v-tooltip v-if="pnlIncomplete" bottom max-width="220" content-class="custom-tooltip">
-                <template v-slot:activator="{ on }">
+              <v-tooltip location="bottom" v-if="pnlIncomplete"  max-width="220" content-class="custom-tooltip">
+                <template v-slot:activator="{ props: activatorProps }">
                   <span
+                    v-bind="activatorProps"
                     class="pnl-value"
                     :style="{ color: (totalUnrealizedPnl || 0) >= 0 ? '#47CD89' : '#F97066' }"
-                    v-on="on"
+
                   >
                     {{ hideBalances ? '••••••' : '~' + ((totalUnrealizedPnl || 0) >= 0 ? '+' : '') + formatPnl(totalUnrealizedPnl || 0) + ' ₳' }}
                   </span>
@@ -94,12 +95,13 @@
             </div>
             <div class="pnl-item">
               <span class="pnl-label">{{ $t('market.realizedPnlDetail') }}</span>
-              <v-tooltip v-if="pnlIncomplete" bottom max-width="220" content-class="custom-tooltip">
-                <template v-slot:activator="{ on }">
+              <v-tooltip location="bottom" v-if="pnlIncomplete"  max-width="220" content-class="custom-tooltip">
+                <template v-slot:activator="{ props: activatorProps }">
                   <span
+                    v-bind="activatorProps"
                     class="pnl-value"
                     :style="{ color: hideBalances ? 'rgba(255,255,255,0.35)' : (totalRealizedPnl || 0) >= 0 ? '#47CD89' : '#F97066' }"
-                    v-on="on"
+
                   >
                     {{ hideBalances ? '••••••' : '~' + ((totalRealizedPnl || 0) >= 0 ? '+' : '') + formatPnl(totalRealizedPnl || 0) + ' ₳' }}
                   </span>
@@ -151,9 +153,9 @@
       <!-- Chart Area -->
       <div class="chart-area">
         <!-- Loading State -->
-        <div v-if="globalLoading" class="loading-container">
-          <v-progress-circular indeterminate color="primary" :size="40" :width="3"></v-progress-circular>
-          <div class="loading-text">{{ $t('dashboard.loadingChart') }}</div>
+        <div v-if="globalLoading || showHistoryPending" class="loading-container">
+          <v-progress-circular indeterminate color="primary" :size="40" :width="3" :aria-label="$t('common.loading')"></v-progress-circular>
+          <div class="loading-text">{{ showHistoryPending ? $t('dashboard.fetchingWalletHistory') : $t('dashboard.loadingChart') }}</div>
         </div>
 
         <!-- Lightweight Charts Container -->
@@ -170,7 +172,7 @@
         </div>
 
         <!-- Empty State -->
-        <div v-if="!hasAnyChartData && !globalLoading" class="empty-state text-center">
+        <div v-if="!hasAnyChartData && !globalLoading && !showHistoryPending" class="empty-state text-center">
           <v-avatar size="24">
             <v-img :src="assets.walletSvg" :alt="$t('common.wallet')"></v-img>
           </v-avatar>
@@ -190,7 +192,6 @@ import filters from '@/shared/utils/filters';
 import networks from '@/utils/networks';
 import assets from '@/utils/assets';
 import { walletStore } from '@/stores/walletStore';
-import { Blockchain } from '@/models/types';
 import { chainAccents, chainKeyFor } from '@/config/themes';
 import CopyButton from '@/shared/components/CopyButton.vue';
 import OdometerCounter from '@/shared/components/OdometerCounter.vue';
@@ -243,13 +244,8 @@ const priceFormatter = (price: number) => {
   return price.toFixed(4);
 };
 
-const isApex = computed(() => {
-  const chain = loggedWallet.value?.chain;
-  return chain === Blockchain.APEX_PRIME || chain === Blockchain.APEX_VECTOR;
-});
-
-// Follows the chain accent for EVERY chain. The old branching was
-// Apex-vs-Cardano only, so Bitcoin and Midnight drew a Cardano cyan line.
+// Follows the chain accent for EVERY chain, so Bitcoin and Midnight do not
+// draw a Cardano cyan line.
 const chartTheme = computed(() => {
   const hex = chainAccents[chainKeyFor(loggedWallet.value?.chain)].accent;
   const r = parseInt(hex.slice(1, 3), 16);
@@ -336,6 +332,12 @@ const props = defineProps({
     default: false,
   },
   pnlIncomplete: {
+    type: Boolean,
+    default: false,
+  },
+  // The wallet's full history is still being fetched upstream (the history API answered
+  // 202 PENDING). An empty chart then means "not ready yet", never "no data in wallet".
+  historyPending: {
     type: Boolean,
     default: false,
   },
@@ -495,6 +497,8 @@ const globalLoading = computed(() => {
   // imported wallet) — those must fall through to the empty state instead.
   return props.loading && !hasAnyChartData.value;
 });
+
+const showHistoryPending = computed(() => props.historyPending && !hasAnyChartData.value);
 
 const isReadyToRender = computed(() => {
   return hasAnyChartData.value;
@@ -812,13 +816,21 @@ const initChart = () => {
       },
     });
 
-    // Set up resize observer
+    // Set up resize observer. A narrower chart keeps its bar spacing and left edge,
+    // so without a refit the newest points (the live balance tail among them) slide
+    // out of view and the price axis rescales to the older data (issue 1584). Refit
+    // on a width change only: a height change keeps the user's zoom.
     if ('ResizeObserver' in window) {
+      let lastWidth = containerWidth;
       resizeObserver = new ResizeObserver((entries) => {
         for (const entry of entries) {
           const { width, height } = entry.contentRect;
           if (width > 0 && height > 0 && chart) {
             chart.applyOptions({ width, height });
+            if (width !== lastWidth) {
+              lastWidth = width;
+              chart.timeScale().fitContent();
+            }
           }
         }
       });
@@ -836,7 +848,7 @@ const initChart = () => {
       }
 
       const data = param.seriesData.get(areaSeries);
-      if (!data || data.value === undefined) {
+      if (!data || !('value' in data) || typeof data.value !== 'number') {
         el.style.display = 'none';
         return;
       }
@@ -1215,7 +1227,7 @@ onBeforeUnmount(() => {
   transition: opacity var(--g-dur-base) ease, filter var(--g-dur-base) ease;
 }
 
-.balance-fade-enter,
+.balance-fade-enter-from,
 .balance-fade-leave-to {
   opacity: 0;
   filter: blur(4px);

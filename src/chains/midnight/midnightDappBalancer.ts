@@ -1,13 +1,16 @@
 // Balance a dapp's proven-but-unbound transaction (DApp Connector
 // `balanceUnsealedTransaction`) on ledger 8:
 //
-//   decode → SDK balanceUnboundTransaction (the wallet's NIGHT inputs and
+//   decode → refuse a tx that already spends the wallet's coins (signing
+//   below signs every input the wallet owns, the approval lists only what
+//   balancing adds) → SDK balanceUnboundTransaction (the wallet's NIGHT inputs and
 //   change are merged into the dapp's OWN intent) → DUST fee tx from the
 //   existing helper → prove the fee tx wallet-side → merge → sign every
 //   NightExternal segment → bind → serialize.
 //
 // The fee transaction is the only part that needs a ZK proof (a DUST spend),
-// so it is the only part that touches the user's proof server. The dapp's
+// so it is the only part the wallet proves: on this device in Gero Cloud mode,
+// else on the user's proof server. The dapp's
 // contract proofs are untouched: PreBinding exists precisely so a wallet can
 // add inputs and outputs before the transaction is bound.
 //
@@ -15,9 +18,11 @@
 
 import type * as ledger from '@midnight-ntwrk/ledger-v8';
 import type { MidnightNetworkEndpoints } from './midnightConfig';
-import { decodeUnboundTransaction, summarizeContributions } from './midnightConnectorBalance';
+import { countWalletOwnedInputs, decodeUnboundTransaction, summarizeContributions } from './midnightConnectorBalance';
 import type { ConnectorContribution, UnboundTransaction } from './midnightConnectorBalance';
-import { requireMidnightLedger8 } from './midnightLedger';
+import { requireChainLedger8 } from './midnightChainLedger';
+import type { WalletProvingRequest } from './midnightProvingTarget';
+import { describeWalletProving, walletProvingProvider } from './midnightWalletProver';
 import { debugLog } from '@/utils/debug';
 
 export interface BalanceDappTransactionArgs {
@@ -30,8 +35,8 @@ export interface BalanceDappTransactionArgs {
   /** Sender's DUST secret seed. Caller wipes after. */
   readonly dustSecretSeed: Uint8Array;
   readonly dustRegisteredAt?: Date;
-  /** Native-API proof server for the DUST fee proof (resolveDappProvingTarget). */
-  readonly proving: { readonly url: string; readonly headers?: Record<string, string> };
+  /** Where the DUST fee proof is made: this device, or the user's proof server (resolveDappProvingTarget). */
+  readonly proving: WalletProvingRequest;
 }
 
 export interface BalanceDappTransactionResult {
@@ -52,7 +57,7 @@ export interface UnshieldedSdkWallet {
 /** Injected so the pipeline is unit-testable without SDK sync or a proof server. */
 export interface BalanceDappTransactionDeps {
   startUnshieldedWallet: (sdkNetworkId: string, endpoints: MidnightNetworkEndpoints, secretKey: Uint8Array) =>
-    Promise<{ wallet: UnshieldedSdkWallet; keystore: { signData(data: Uint8Array): ledger.Signature } }>;
+    Promise<{ wallet: UnshieldedSdkWallet; keystore: { signData(data: Uint8Array): ledger.Signature; getAddress(): ledger.UserAddress } }>;
   balanceFees: (
     args: { sdkNetworkId: string; endpoints: MidnightNetworkEndpoints; dustSecretSeed: Uint8Array; ttl: Date; dustRegisteredAt?: Date },
     txs: ReadonlyArray<UnboundTransaction>,
@@ -87,7 +92,7 @@ export async function balanceDappTransaction(
   args: BalanceDappTransactionArgs,
   deps?: BalanceDappTransactionDeps,
 ): Promise<BalanceDappTransactionResult> {
-  requireMidnightLedger8(args.sdkNetworkId, 'Dapp transaction balancing');
+  await requireChainLedger8(args.sdkNetworkId, 'Dapp transaction balancing');
   const tx = await decodeUnboundTransaction(args.txHex, args.sdkNetworkId);
   const contributions = summarizeContributions(tx);
   const ttl = earliestTtl(tx);
@@ -99,6 +104,11 @@ export async function balanceDappTransaction(
 
   const { wallet, keystore } = await d.startUnshieldedWallet(args.sdkNetworkId, args.endpoints, args.unshieldedSecretKey);
   try {
+    // The SDK signs every input this key owns, including any the dapp put in;
+    // the approval listed only what balancing adds, so refuse those up front.
+    if (countWalletOwnedInputs(tx, keystore.getAddress()) > 0) {
+      throw new Error('This transaction already spends from your wallet; the wallet only adds its own inputs when it balances');
+    }
     await Promise.race([
       wallet.waitForSyncedState(),
       new Promise<never>((_, reject) => {
@@ -118,10 +128,9 @@ export async function balanceDappTransaction(
     );
 
     // URL only — never the auth header values.
-    debugLog('🌙 dapp balance: proving fee tx wallet-side', { url: args.proving.url });
+    debugLog('🌙 dapp balance: proving fee tx wallet-side', { prover: describeWalletProving(args.proving) });
     const proveStart = Date.now();
-    const { makeLocalProvingProvider } = await import('./midnightLocalProver');
-    const provider = makeLocalProvingProvider(args.proving.url, { headers: args.proving.headers, sdkNetworkId: args.sdkNetworkId });
+    const provider = await walletProvingProvider(args.proving, { sdkNetworkId: args.sdkNetworkId, shielded: false });
     const provenFee = await (feeTx as unknown as {
       prove: (p: ledger.ProvingProvider, c: ledger.CostModel) => Promise<UnboundTransaction>;
     }).prove(provider, ledgerMod.CostModel.initialCostModel());

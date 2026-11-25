@@ -7,14 +7,31 @@
     </div>
 
     <!-- ═══════ NETWORK GUARD: never mount the widget with network=undefined (e.g. Bitcoin,
-         Apex, preview wallets — toNexusNetwork only resolves mainnet/preprod) ═══════ -->
+         preview wallets — toNexusNetwork only resolves mainnet/preprod) ═══════ -->
     <div v-else-if="!network" class="gero-swap-embed__maintenance">
-      <v-alert type="info" color="primary" text border="left" dense class="ma-0">
+      <v-alert type="info" color="primary" variant="text" border="start" density="compact" class="ma-0">
         {{ $t('miniGero.swapNetworkNotSupported') }}
       </v-alert>
     </div>
 
     <template v-else>
+      <!-- A sale the largest UTxOs one transaction holds cannot cover: the aggregator would
+           build a swap too large for any node, so the wallet is merged into itself first. In
+           the Swap dialog it opens in a drawer beside it, leaving the widget where it was. -->
+      <DialogDrawer :open="!!(mergeLanding || mergeOffered)" :label="mergeDrawerLabel">
+        <section class="glass-tier gero-swap-embed__merge" role="status">
+          <template v-if="mergeLanding">
+            <v-progress-circular indeterminate size="18" width="2" color="var(--g-accent)" aria-hidden="true" />
+            <p class="t-caption gero-swap-embed__merge-text">{{ $t('swap.mergeLanding') }}</p>
+          </template>
+          <template v-else>
+            <p class="t-body-sm gero-swap-embed__merge-title">{{ $t('swap.mergeNeededTitle') }}</p>
+            <p class="t-caption gero-swap-embed__merge-text">{{ $t('swap.mergeNeededBody', { count: mergeUtxoCount }) }}</p>
+            <GButton tier="primary" class="gero-swap-embed__merge-action" @click="mergeOpen = true">{{ $t('swap.mergeFirst') }}</GButton>
+          </template>
+        </section>
+      </DialogDrawer>
+
       <gero-swap
         ref="geroSwapEl"
         mode="native"
@@ -22,6 +39,7 @@
         :base-url="baseUrl"
         :token-in="tokenIn"
         :token-out="resolvedTokenOut"
+        :locale="widgetLocale"
       />
 
       <!-- Keystone QR sign dialog — the SAME component + wiring SwapSheet.vue uses
@@ -98,15 +116,15 @@
           <v-text-field
             v-model="pwValue"
             type="password"
-            outlined
-            dense
+            variant="outlined"
+            density="compact"
             hide-details
             autofocus
             :placeholder="$t('wallet.enterPassword')"
             @keydown.enter="onPasswordConfirm"
           />
           <div class="d-flex align-center mt-4" style="gap: 8px">
-            <v-btn text @click="onPasswordCancel">{{ $t('common.cancel') }}</v-btn>
+            <v-btn variant="text" @click="onPasswordCancel">{{ $t('common.cancel') }}</v-btn>
             <v-spacer />
             <v-btn color="primary" :disabled="!pwValue" @click="onPasswordConfirm">
               {{ $t('common.confirm') }}
@@ -114,13 +132,26 @@
           </div>
         </v-card-text>
       </BaseDialog>
+
+      <SwapMergeDialog v-if="mergeOpen" :open="mergeOpen" :cache="mergeCache" @close="mergeOpen = false" @merged="onMerged" />
     </template>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import type { Cardano } from '@cardano-sdk/core';
 import { useNativeSwapSigner } from '../composables/useNativeSwapSigner';
+import { swapNeedsMerge } from '../composables/swapMergeNeed';
+import { paymentUtxos } from '@/shared/utils/pendingSpends';
+import SwapMergeDialog from './SwapMergeDialog.vue';
+import { createSweepCache } from '@/api/sweepCache';
+import DialogDrawer from '@/shared/dialogs/DialogDrawer.vue';
+import {
+  TOKEN_SALE_LIMIT_ADA, routeFromQuoteEvent, swapSpendBound, toBaseUnits, type QuotedRoute, type SwapIntent,
+} from '../composables/orderSpendBound';
+import { TxIntentMismatchError, type SpendBound } from '@/shared/utils/txIntentGuard';
+import { confirmTokenDecimals, TokenDecimalsError } from '@/shared/utils/verifiedDecimals';
 import { useSwapTokenResolver, buildHeldBalanceMap } from '../composables/useSwapTokenResolver';
 import TokenMetadataStore from '@/stores/tokenMetadataStore';
 import { refreshSwapTokensIfStale } from '../swapTokenRefresh';
@@ -296,11 +327,111 @@ function onTransportCancel() {
   transportReject = null;
 }
 
+// A quote only tells us an order is being placed. What the signer lets the order take
+// comes from what the user asked for: the token they are selling (our prop and the
+// widget's own token-change events) and the amount they typed (the widget exposes its
+// input as `amountIn`). Never from the quote: the server that quotes builds the order.
+let quotedRoute: QuotedRoute | null = null;
+const sellingUnit = ref<string>(props.tokenIn ?? 'lovelace');
+watch(() => props.tokenIn, (unit) => {
+  if (unit !== undefined) sellingUnit.value = unit;
+});
+
+async function currentSwapIntent(): Promise<SwapIntent | null> {
+  if (!quotedRoute) return null;
+  const tokenIn = sellingUnit.value;
+  const typed = (geroSwapEl.value as unknown as { amountIn?: unknown } | null)?.amountIn;
+  // The decimals the widget converted the typed amount with: ours, through resolveToken.
+  const decimals = tokenIn === 'lovelace' ? 6 : (await resolveToken(tokenIn))?.decimals;
+  if (typeof decimals !== 'number') return null;
+  // They come from the catalogue and gero-sync: the budget is sized with the ones gero-backend
+  // confirms, and a token whose decimals it does not confirm gets none (verifiedDecimals.ts).
+  const confirmed = tokenIn === 'lovelace'
+    ? decimals
+    : (await confirmTokenDecimals([{ unit: tokenIn, decimals }], walletStore.loggedWallet)).get(tokenIn);
+  if (typeof confirmed !== 'number') return null;
+  const amountIn = toBaseUnits(typed, confirmed);
+  return amountIn ? { tokenIn, amountIn } : null;
+}
+
+// ── Merge first: a sale the largest UTxOs one transaction holds cannot cover ──
+// The aggregator selects inputs largest first with no cap, so such a swap comes back too
+// large for any node (the signer refuses it). The wallet offers to merge itself first; the
+// swap goes once that merge is in a block. Only a password, PassKey or Google wallet signs
+// a merge under one approval, so only those are offered one.
+const mergeNeeded = ref(false);
+const mergeOpen = ref(false);
+/** Merges the dialog built, kept here so opening it again does not rebuild them (see createSweepCache). */
+const mergeCache = createSweepCache();
+/** The merge sent from here, by its last transaction, until the wallet holds its output. */
+const mergeLanding = ref<string | null>(null);
+const canMerge = computed(() =>
+  walletStore.loggedWallet?.type === WalletType.Normal || walletStore.loggedWallet?.type === WalletType.Google);
+const mergeOffered = computed(() => mergeNeeded.value && canMerge.value);
+// The drawer holds the offer and then the merge landing: named for the merge, it fits both.
+const mergeDrawerLabel = computed(() => String(i18n.t('swap.mergeTitle')));
+// The widget renders its own copy (issue 1591): hand it the wallet's language
+// ('us' | 'de' | 'es'; the widget maps 'us' to English), and follow a change.
+const widgetLocale = computed(() => i18n.locale);
+
+function swapUtxos(): Cardano.Utxo[] {
+  return paymentUtxos((walletStore.utxos ?? []) as Cardano.Utxo[], walletStore.collateral as Cardano.Utxo | null | undefined, walletStore.transactions);
+}
+const mergeUtxoCount = computed(() => swapUtxos().length);
+
+async function checkMergeNeed(): Promise<void> {
+  try {
+    const intent = await currentSwapIntent();
+    mergeNeeded.value = !!intent && !mergeLanding.value && swapNeedsMerge(swapUtxos(), intent.tokenIn, intent.amountIn);
+  } catch {
+    mergeNeeded.value = false;
+  }
+}
+
+function onMerged(txId: string): void {
+  mergeLanding.value = txId;
+  mergeNeeded.value = false;
+}
+
+// The merge has landed once the wallet holds an output of its last transaction.
+watch(() => walletStore.utxos, (utxos) => {
+  const landing = mergeLanding.value;
+  if (!landing || !((utxos ?? []) as Cardano.Utxo[]).some(([txIn]) => txIn.txId === landing)) return;
+  mergeLanding.value = null;
+  void checkMergeNeed();
+});
+
+/** The budget for the order being signed, or null (only a signature taking almost nothing passes). */
+async function spendBoundForSignature(): Promise<SpendBound | null> {
+  try {
+    const intent = await currentSwapIntent();
+    return intent ? swapSpendBound(intent) : null;
+  } catch (e) {
+    // Said as itself, not as the order exceeding a near-zero budget.
+    if (e instanceof TokenDecimalsError) throw e;
+    return null;
+  }
+}
+
 const { signer: sharedSigner, keystone } = useNativeSwapSigner({
   getPassword,
   getPrfBytes,
   getIsBT: () => isBT.value,
+  getSpendBound: spendBoundForSignature,
+  orderBuilder: 'swapAggregator',
 });
+
+// Why the wallet last refused to sign, for onSwapError: the widget reports a signer
+// error with code UNKNOWN, which would otherwise show a generic message.
+let signRefusal: string | null = null;
+
+/** A refused order, reworded when it is a token sale over the size the budget allows. */
+function refusalFor(error: TxIntentMismatchError): TxIntentMismatchError {
+  const tokenSale = quotedRoute !== null && sellingUnit.value !== 'lovelace';
+  if (!tokenSale || !error.violations.includes('spendExceeded')) return error;
+  const message = String(i18n.t('swap.tokenSaleTooLarge', { limit: String(TOKEN_SALE_LIMIT_ADA) }));
+  return new TxIntentMismatchError(message, error.violations);
+}
 
 // The widget signs both swaps and order cancels through signTx, so the question sits
 // in front of every Ledger signature. Everything else passes through unchanged.
@@ -310,7 +441,18 @@ const signer = {
     const w = walletStore.loggedWallet;
     isBT.value = false;
     if (w?.type === WalletType.Ledger && w.btSupported) await chooseTransport();
-    return sharedSigner.signTx(unsignedTxCbor);
+    try {
+      return await sharedSigner.signTx(unsignedTxCbor);
+    } catch (e) {
+      if (e instanceof TokenDecimalsError) {
+        signRefusal = e.message;
+        throw e;
+      }
+      if (!(e instanceof TxIntentMismatchError)) throw e;
+      const refused = refusalFor(e);
+      signRefusal = refused.message;
+      throw refused;
+    }
   },
 };
 const { resolveToken } = useSwapTokenResolver();
@@ -455,10 +597,20 @@ function resolveOwnerPkh(): string | undefined {
 function wireProps() {
   const node = geroSwapEl.value as (HTMLElement & Record<string, unknown>) | null;
   if (!node) return;
-  node.signer = signer;
-  node.resolveToken = resolveToken;
-  node.tokens = buildTokenCatalog(); // optional catalog
-  node.ownerPkh = resolveOwnerPkh(); // for in-widget swap history (indexed orders lookup)
+  node['signer'] = signer;
+  node['resolveToken'] = resolveToken;
+  node['tokens'] = buildTokenCatalog(); // optional catalog
+  node['ownerPkh'] = resolveOwnerPkh(); // for in-widget swap history (indexed orders lookup)
+}
+
+// The widget is a Vue custom element: it dispatches every emit as a CustomEvent whose
+// `detail` is the emit's argument ARRAY (`[payload]`), not the payload. Reading
+// `detail.txHash` off that array silently found nothing, so swaps were never
+// registered for fill/cancel alerts and error codes never mapped to a message.
+// A plain payload (older builds, tests) is accepted as well.
+function widgetPayload(e: Event): unknown {
+  const detail = (e as CustomEvent).detail;
+  return Array.isArray(detail) ? detail[0] : detail;
 }
 
 // Ask the worker to watch this swap for a fill or cancel push. Fire-and-forget: a wallet that has not
@@ -479,8 +631,15 @@ function registerSwapForAlerts(detail: unknown) {
   }
 }
 
+function onQuote(e: Event) {
+  quotedRoute = routeFromQuoteEvent(widgetPayload(e));
+  void checkMergeNeed();
+}
+
 function onSwapSubmitted(e: Event) {
-  const detail = (e as CustomEvent).detail;
+  // The quote is spent: a later signature (e.g. an order cancel) gets no budget from it.
+  quotedRoute = null;
+  const detail = widgetPayload(e);
   emit('swap-submitted', detail);
   registerSwapForAlerts(detail);
 }
@@ -495,11 +654,15 @@ const SWAP_ERROR_CODE_TO_I18N_KEY: Record<string, string> = {
 };
 
 function onSwapError(e: Event) {
-  const detail = (e as CustomEvent).detail as { code?: string; message?: string } | undefined;
+  const detail = widgetPayload(e) as { code?: string; message?: string } | undefined;
   emit('swap-error', detail);
 
+  const refusal = signRefusal;
+  signRefusal = null;
   const key = detail?.code ? SWAP_ERROR_CODE_TO_I18N_KEY[detail.code] : undefined;
-  const text = key ? (i18n.t(key) as string) : detail?.message || (i18n.t('errors.unknownError') as string);
+  const text = refusal && detail?.message === refusal
+    ? refusal
+    : key ? (i18n.t(key) as string) : detail?.message || (i18n.t('errors.unknownError') as string);
   snackbar.setError(text);
 }
 function onTokenChange(e: Event) {
@@ -508,7 +671,10 @@ function onTokenChange(e: Event) {
   // emit" comment), so from here on the default-GERO logic above must never override
   // whatever the user has chosen.
   userPickedTokenOut.value = true;
-  emit('token-change', (e as CustomEvent).detail);
+  const detail = widgetPayload(e);
+  const tokenIn = (detail as { tokenIn?: unknown } | undefined)?.tokenIn;
+  if (typeof tokenIn === 'string' && tokenIn) sellingUnit.value = tokenIn;
+  emit('token-change', detail);
 }
 
 function attach() {
@@ -516,6 +682,7 @@ function attach() {
   if (!node) return;
   wireProps();
   tryResolveDefaultGeroTokenOut();
+  node.addEventListener('quote', onQuote);
   node.addEventListener('swap-submitted', onSwapSubmitted);
   node.addEventListener('swap-error', onSwapError);
   node.addEventListener('token-change', onTokenChange);
@@ -528,6 +695,7 @@ function detach() {
   }
   const node = geroSwapEl.value;
   if (!node) return;
+  node.removeEventListener('quote', onQuote);
   node.removeEventListener('swap-submitted', onSwapSubmitted);
   node.removeEventListener('swap-error', onSwapError);
   node.removeEventListener('token-change', onTokenChange);
@@ -652,6 +820,39 @@ watch(network, async (value) => {
   display: flex;
   justify-content: flex-end;
   gap: var(--g-s-2);
+}
+
+/* A column, so it reads the same in the drawer, the side panel and the page. */
+.gero-swap-embed__merge {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--g-s-2);
+  padding: var(--g-s-4);
+  margin-bottom: var(--g-s-3);
+  text-align: left;
+}
+
+/* In the drawer it is the drawer's only card: no space to keep from the widget below. */
+.dialog-drawer--side .gero-swap-embed__merge {
+  margin-bottom: 0;
+}
+
+.gero-swap-embed__merge-action {
+  margin-top: var(--g-s-2);
+  align-self: stretch;
+}
+
+.gero-swap-embed__merge-title {
+  margin: 0;
+  color: var(--g-text-1);
+  font-weight: 550;
+}
+
+.gero-swap-embed__merge-text {
+  margin: 0;
+  line-height: 1.5;
+  color: var(--g-text-2);
 }
 
 .gero-swap-embed__maintenance {

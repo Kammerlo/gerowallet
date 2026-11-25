@@ -23,7 +23,7 @@
     </GButton>
     <v-divider vertical></v-divider>
     <GButton tier="tertiary" compact :ripple="false" class="footer-btn" @click="changeLogDialog = true">
-      Change Log ({{ `v${version}` }})
+      {{ $t('help.welcome.whatsNew') }} (v{{ version }})
     </GButton>
 
     <!-- Dialogs -->
@@ -46,28 +46,21 @@ const version = ref<string>(APP_VERSION);
   display: flex;
   align-items: center;
   justify-content: center;
+  /* No scrim: the footer sits on the chain's background image as it is. The links stay
+     readable through their own tone and edge below. */
   background: transparent;
-  padding: 0 20px;
+  padding: 0 var(--g-s-5);
 }
 
-/* Legal links are quiet chrome, not accents. The foreground comes from
-   GButton's --g-btn-fg seam (custom properties resolve on this element, so no
-   specificity contest). The size needs a real rule, qualified up to 0,5,0 so it
-   beats GButton's own 0,4,0 base rule deterministically rather than by
-   stylesheet injection order. 11px is the ramp floor (was 10px). */
-.footer-btn {
-  text-transform: none;
-  --g-btn-fg: var(--g-text-3);
-}
-.v-btn.footer-btn.g-btn.g-btn--tertiary {
-  font-size: 11px;
-}
-
-/* .footer-btn is forwarded onto GButton's inner v-btn, which doesn't carry this
-   component's scope id — so a plain scoped rule never matches. Pierce with
-   ::v-deep and target the button text so the smaller size actually applies. */
-.footer-legal ::v-deep .footer-btn,
-.footer-legal ::v-deep .footer-btn .v-btn__content {
-  font-size: 11px;
+/* Legal links are quiet chrome, not accents: compact tertiary GButtons at caption
+   size and weight, in the primary text tone so they stay readable on the image,
+   through GButton's --g-btn-fg seam. */
+.footer-legal :deep(.v-btn.g-btn.footer-btn) {
+  --g-btn-fg: var(--g-text-1);
+  font-size: 12px;
+  font-weight: 400;
+  /* A soft dark edge on the letters only (no band across the image) keeps them readable
+     where they cross the background's brightest highlights. */
+  text-shadow: 0 0 4px color-mix(in srgb, var(--g-canvas) 80%, transparent);
 }
 </style>

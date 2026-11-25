@@ -1,4 +1,5 @@
-import { ref, computed, onUnmounted } from 'vue';
+import { ref, computed, watch, onUnmounted } from 'vue';
+import { passwordCheckFailure } from '@/shared/utils/passwordCheck';
 import { Cardano, Serialization } from '@cardano-sdk/core';
 import { HexBlob } from '@cardano-sdk/util';
 import { strikeUserApi } from '@/api/strike-v2.user';
@@ -11,7 +12,12 @@ import { Messaging, type BackgroundResponse, type VerifyPasswordResponse } from 
 import { MessageTypes } from '@/models/MessageTypes';
 import { serializeCardanoJsSdkTx } from '@/chrome/cardanoJsSdkCbor';
 import { debugLog } from '@/utils/debug';
+import i18n from '@/plugins/i18n';
 import { utxoToCip30Hex } from '@/modules/swap/composables/utxoToCip30Hex';
+import { parseStrikeAmount } from '@/modules/market/utils/strikeFundingAmount';
+import { isStrikeQuoteExpired, verifyStrikeDepositTx } from '@/modules/market/utils/strikeDepositGuard';
+import { derivedOwnAddresses, derivedOwnKeyHashes } from '@/shared/utils/ownAddresses';
+import { backendSource, historySource, proveOwnInputs } from '@/shared/utils/provenInputs';
 
 /**
  * Lifecycle states for the deposit flow.
@@ -46,7 +52,37 @@ const quote = ref<DepositQuoteResponse | null>(null);
 const status = ref<DepositStatus>('idle');
 const txHash = ref<string | null>(null);
 const error = ref<string | null>(null);
-const requestId = ref<string | null>(null);
+let quoteRequestVersion = 0;
+
+/**
+ * What became of a deposit once its transaction was handed to the network.
+ *
+ * From the SUBMIT_TX send onwards the ADA may have moved, so the result no longer
+ * belongs to the review on screen: `reset()`, closing the sheet, a new quote and a
+ * wallet switch all leave it alone. It is kept under the wallet it was sent from
+ * (`strikeWalletKey()`), shown only while that wallet is the logged one, and
+ * dropped by `acknowledgeSubmission()` once it is final and has been seen.
+ */
+export interface StrikeDepositSubmission {
+  walletKey: string;
+  requestId: string;
+  /** The quoted deposit, in lovelace. */
+  lovelace: string;
+  status: 'submitting' | 'confirming' | 'confirmed' | 'error';
+  txHash: string | null;
+  error: string | null;
+}
+const submissions = ref<Record<string, StrikeDepositSubmission>>({});
+
+/** Identifies the logged wallet account: one record per account, and its base address. */
+export function strikeWalletKey(): string {
+  const wallet = walletStore.loggedWallet;
+  return wallet ? `${wallet.id ?? ''}|${wallet.baseAddress ?? ''}` : '';
+}
+
+function isPendingSubmission(submission: StrikeDepositSubmission | null | undefined): boolean {
+  return submission?.status === 'submitting' || submission?.status === 'confirming';
+}
 const quoteCountdown = ref<number>(0);
 let countdownTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -117,15 +153,33 @@ export function useStrikeDeposit() {
   const depositStatus = status;
   const depositError = error;
 
+  /** The submitted deposit of the logged wallet, if it has one that was not acknowledged. */
+  const submission = computed<StrikeDepositSubmission | null>(
+    () => submissions.value[strikeWalletKey()] ?? null,
+  );
+
+  /** Drop the logged wallet's result once it is final. A pending one stays. */
+  function acknowledgeSubmission(): void {
+    const key = strikeWalletKey();
+    const current = submissions.value[key];
+    if (!current || isPendingSubmission(current)) return;
+    const rest = { ...submissions.value };
+    delete rest[key];
+    submissions.value = rest;
+  }
+
   /**
    * Step 1 — request a deposit quote from Strike.
    *
    * @param amountAda - amount the user wants to deposit, in ADA (whole units).
    */
   async function requestQuote(amountAda: number | string): Promise<void> {
+    const version = ++quoteRequestVersion;
+    clearCountdown();
+    quoteCountdown.value = 0;
+    quote.value = null;
     error.value = null;
     txHash.value = null;
-    requestId.value = null;
     status.value = 'quoting';
 
     // Authenticated endpoint — without a loaded API-wallet key this would be sent
@@ -136,36 +190,35 @@ export function useStrikeDeposit() {
       return;
     }
 
-    const numeric = typeof amountAda === 'string' ? parseFloat(amountAda) : amountAda;
-    if (!numeric || isNaN(numeric) || numeric <= 0) {
+    const lovelace = parseStrikeAmount(amountAda, 6);
+    if (lovelace == null || lovelace <= 0n) {
       error.value = 'Invalid deposit amount.';
       status.value = 'error';
       return;
     }
 
-    const lovelaceStr = String(Math.floor(numeric * 1_000_000));
-
     try {
       const response = await strikeUserApi.getDepositQuote({
         blockchain: 'cardano',
         asset_symbol: 'ADA',
-        asset_amount: lovelaceStr,
+        asset_amount: lovelace.toString(),
       });
+      if (version !== quoteRequestVersion) return;
 
       // Defensive shape check — bail out if the API drifts from the typed
       // contract instead of crashing later in the build step.
-      if (!response?.deposit_address || !response?.quote?.asset_amount) {
+      if (!response?.request_id || !response.deposit_address || !response.quote?.asset_amount) {
         debugLog('[strike-deposit] quote response missing required fields:', response);
         throw new Error('Strike quote response missing deposit_address / asset_amount.');
       }
 
       quote.value = response;
-      requestId.value = response.request_id;
       status.value = 'quoted';
       if (response.quote.expiration_at) {
         startCountdown(Number(response.quote.expiration_at));
       }
     } catch (e) {
+      if (version !== quoteRequestVersion) return;
       // Surface Strike's real rejection reason (e.g. a minimum-deposit message)
       // instead of the opaque "Request failed with status code 400". Log the raw
       // body too so the exact server text (and any minimum threshold) is visible.
@@ -194,19 +247,27 @@ export function useStrikeDeposit() {
    *
    * @param password - The wallet's spending password. Pass an empty string
    *   for hardware wallets (currently unsupported here — see comment below).
-   * @param _vaultId - Reserved for future vault-deposit support. Currently
-   *   ignored; the wallet always deposits to the user's main account.
+   * @param vaultId - Unsupported: reject vault funding rather than silently
+   *   crediting the user's general trading account.
    */
   async function buildAndSign(
     password: string,
-    // eslint-disable-next-line @typescript-eslint/no-unused-vars
-    _vaultId?: string,
+    vaultId?: string,
     // Pre-decrypted root key bytes for PRF (passkey) wallets, obtained from
     // PassKeyAuthButton. When present we skip password verification and pass
     // these as privateKeyBytes to SIGN_TX (mirrors useTransactionSigning).
     pkBytes?: Uint8Array,
   ): Promise<boolean> {
-    if (!quote.value || !requestId.value) {
+    if (isDepositing.value || status.value === 'confirmed') return false;
+    // A deposit of this wallet is still on its way: its outcome comes first.
+    if (isPendingSubmission(submissions.value[strikeWalletKey()])) return false;
+    if (vaultId !== undefined) {
+      error.value = i18n.t('vaults.transfersUnavailable');
+      status.value = 'error';
+      return false;
+    }
+    const confirmedQuote = quote.value;
+    if (!confirmedQuote) {
       error.value = 'No active deposit quote. Call requestQuote() first.';
       status.value = 'error';
       return false;
@@ -233,20 +294,46 @@ export function useStrikeDeposit() {
       return false;
     }
 
+    const current = () => quote.value === confirmedQuote;
+    // The result belongs to the wallet whose UTxOs fund the deposit, whatever is logged later.
+    const submittedFrom = strikeWalletKey();
+    let submitted: StrikeDepositSubmission | null = null;
+    const record = (patch: Partial<StrikeDepositSubmission>): void => {
+      const before: StrikeDepositSubmission = submitted ?? {
+        walletKey: submittedFrom,
+        requestId: confirmedQuote.request_id,
+        lovelace: confirmedQuote.quote.asset_amount,
+        status: 'submitting',
+        txHash: null,
+        error: null,
+      };
+      submitted = { ...before, ...patch };
+      submissions.value = { ...submissions.value, [submittedFrom]: submitted };
+    };
+    const wasSubmitted = () => submitted !== null;
+    if (isStrikeQuoteExpired(confirmedQuote.quote.expiration_at)) {
+      error.value = String(i18n.t('perpetuals.deposit.quoteExpired'));
+      status.value = 'error';
+      return false;
+    }
+
     try {
       // ── 1. Ask STRIKE to build the deposit tx (POST /v2/deposit/build-tx). ──
       // Strike constructs the real vault deposit — correct script/datum + the
       // builder fee — and returns an unsigned CBOR. We must NOT build our own
       // transfer to the deposit address: a plain ADA send to the vault script is
       // NOT a creditable Strike deposit (that's why a self-built deposit didn't
-      // credit). The wallet only signs + submits what Strike builds.
+      // credit). The wallet signs + submits what Strike builds only once it
+      // fits the confirmed quote (checked below, before signing). For ADA it pays
+      // an exchanger address Strike creates during build-tx, not deposit_address.
       status.value = 'building';
       const cip30Utxos = utxos.map(utxoToCip30Hex);
       const buildResp = await strikeUserApi.buildDepositTx({
-        request_id: requestId.value,
+        request_id: confirmedQuote.request_id,
         user_address: wallet.baseAddress,
         utxos: cip30Utxos,
       });
+      if (!current()) return false;
       if (!buildResp?.unsigned_tx) {
         throw new Error('Strike did not return an unsigned deposit transaction.');
       }
@@ -254,6 +341,39 @@ export function useStrikeDeposit() {
       const transaction = Serialization.Transaction.fromCbor(HexBlob(buildResp.unsigned_tx));
       const txCore = transaction.toCore();
       const txCbor = serializeCardanoJsSdkTx(txCore);
+
+      // Strike built this transaction from every UTxO the wallet holds: sign it
+      // only if what leaves the wallet fits the deposit the user confirmed (see
+      // strikeDepositGuard.ts). The bytes checked are the bytes signed and submitted.
+      const requireUnexpired = () => {
+        if (isStrikeQuoteExpired(confirmedQuote.quote.expiration_at) || isStrikeQuoteExpired(buildResp.expires_at)) {
+          throw new Error(String(i18n.t('perpetuals.deposit.quoteExpired')));
+        }
+      };
+      requireUnexpired();
+      const signedTx = Serialization.Transaction.fromCbor(HexBlob(txCbor)).toCore();
+      // Derived addresses only: the UTxO list comes from gero-sync (ownAddresses.ts),
+      // and so do its values, so each input is valued from its creating transaction.
+      const ownAddresses = derivedOwnAddresses(keys, wallet.baseAddress);
+      const inputs = await proveOwnInputs(signedTx, {
+        ownAddresses,
+        claimed: utxos,
+        sources: [historySource(walletStore.transactions as unknown[]), backendSource(wallet.network)],
+      });
+      if (!current()) return false;
+      const violations = inputs.violation
+        ? [inputs.violation]
+        : verifyStrikeDepositTx(signedTx, {
+          assetSymbol: confirmedQuote.quote.asset_symbol,
+          lovelace: confirmedQuote.quote.asset_amount,
+          ownAddresses,
+          ownUtxos: inputs.ownUtxos,
+          ownKeyHashes: derivedOwnKeyHashes(keys),
+        });
+      if (violations.length > 0) {
+        debugLog('[strike-deposit] refused the built transaction:', violations);
+        throw new Error(String(i18n.t('txGuard.builtTxMismatch')));
+      }
 
       // ── 2. Sign via background. Hardware wallets and Keystone require an
       // interactive UI flow that's out of scope for this composable; the Send
@@ -273,10 +393,12 @@ export function useStrikeDeposit() {
           data: { password },
         })) as BackgroundResponse<VerifyPasswordResponse>;
         if (!passwordVerification.data.success) {
-          throw new Error('Incorrect spending password.');
+          throw new Error(passwordCheckFailure(passwordVerification, 'Incorrect spending password.'));
         }
       }
 
+      if (!current()) return false;
+      requireUnexpired();
       const signResult = (await Messaging.sendToBackgroundFromOptions({
         method: MessageTypes.SIGN_TX,
         data: {
@@ -284,35 +406,44 @@ export function useStrikeDeposit() {
           partialSign: false,
           password: isPrf ? '' : password,
           ...(isPrf && pkBytes ? { privateKeyBytes: Array.from(pkBytes) } : {}),
-          accountIndex: 0,
           utxos,
           addresses: keys,
           mergeWitnesses: false,
         },
-      })) as { data: { witnesses?: string; error?: string } };
+      })) as { data?: { witnesses?: string; error?: string } } | null | undefined;
 
-      if (signResult.data.error || !signResult.data.witnesses) {
-        throw new Error(signResult.data.error || 'Failed to sign deposit transaction.');
+      if (!current()) return false;
+      const witnesses = signResult?.data?.witnesses;
+      if (signResult?.data?.error || !witnesses) {
+        throw new Error(signResult?.data?.error || 'Failed to sign deposit transaction.');
       }
 
       // ── 3. Submit to chain ──
+      requireUnexpired();
+      // Submission starts here. Whatever happens next is recorded, even if the review is gone.
+      record({ status: 'submitting' });
       status.value = 'submitting';
       const submitResult = (await Messaging.sendToBackgroundFromOptions({
         method: MessageTypes.SUBMIT_TX,
         data: {
           txCbor,
-          witnessHex: signResult.data.witnesses,
+          witnessHex: witnesses,
           utxos,
         },
-      })) as { data: { txId?: string; error?: string } };
+      })) as { data?: { txId?: string; error?: string } } | null | undefined;
 
-      if (submitResult.data.error || !submitResult.data.txId) {
-        throw new Error(submitResult.data.error || 'Failed to submit deposit transaction.');
+      if (submitResult?.data?.error) throw new Error(submitResult.data.error);
+      const finalTxHash = submitResult?.data?.txId;
+      // A lost runtime reply can follow a successful broadcast. Only the worker can acknowledge it,
+      // and without its txId there is nothing to confirm with Strike.
+      if (typeof finalTxHash !== 'string' || !finalTxHash.trim()) {
+        throw new Error(String(i18n.t('errors.submitUnconfirmed')));
       }
-
-      // The on-chain txId returned by the submitter (validated non-empty above).
-      const finalTxHash = submitResult.data.txId;
-      txHash.value = finalTxHash;
+      record({ status: 'confirming', txHash: finalTxHash });
+      if (current()) {
+        txHash.value = finalTxHash;
+        status.value = 'confirming';
+      }
 
       // ── 4. Confirm with Strike so they associate this tx with the quote ──
       // This is the FINAL step. Strike's deposit API is quote → build-tx →
@@ -322,9 +453,8 @@ export function useStrikeDeposit() {
       // `/v2/transaction/status` poll hit a route that doesn't exist, so every
       // tick 401'd, which tripped the auth interceptor into wiping the keys and
       // showing a "reconnect" prompt on an otherwise-successful deposit.
-      status.value = 'confirming';
       try {
-        await strikeUserApi.confirmDeposit(requestId.value, finalTxHash);
+        await strikeUserApi.confirmDeposit(confirmedQuote.request_id, finalTxHash);
       } catch (confirmErr) {
         // Soft-fail: the unsigned tx Strike built carries the request_id in its
         // vault datum, so Strike credits the deposit from the on-chain tx even
@@ -335,12 +465,17 @@ export function useStrikeDeposit() {
 
       // Deposit complete from the wallet's side. We emit 'confirmed' as the
       // terminal status because legacy consumers (the dashboard
-      // PerpsAccountSection / VaultDepositSheet) listen for 'confirmed'; the
+      // PerpsAccountSection) listen for 'confirmed'; the
       // side-panel sheet treats 'credited' and 'confirmed' as equivalent. The
       // balance updates on Strike once on-chain confirmations land.
-      status.value = 'confirmed';
+      record({ status: 'confirmed' });
+      if (current()) status.value = 'confirmed';
       return true;
     } catch (e) {
+      if (wasSubmitted()) {
+        record({ status: 'error', error: extractStrikeError(e, 'Failed to build or submit the deposit transaction.') });
+      }
+      if (!current()) return false;
       const anyErr = e as { response?: { status?: number; data?: unknown } };
       debugLog(
         '[strike-deposit] buildAndSign failed:',
@@ -355,14 +490,18 @@ export function useStrikeDeposit() {
 
   /** Reset all state back to idle. Safe to call at any point. */
   function reset(): void {
+    ++quoteRequestVersion;
     quote.value = null;
     status.value = 'idle';
     txHash.value = null;
     error.value = null;
-    requestId.value = null;
     quoteCountdown.value = 0;
     clearCountdown();
   }
+
+  // Another wallet must not see or sign this wallet's review. A submitted deposit is
+  // kept under its own wallet (see `submissions`), so only the review is dropped.
+  watch(strikeWalletKey, reset, { flush: 'sync' });
 
   // Tear down the countdown timer if the last consumer unmounts.
   onUnmounted(() => {
@@ -385,10 +524,12 @@ export function useStrikeDeposit() {
     isDepositing,
     depositStatus,
     depositError,
+    submission,
     // Methods
     requestQuote,
     buildAndSign,
     reset,
+    acknowledgeSubmission,
     // Backwards-compat alias used by existing components
     resetDeposit: reset,
   };

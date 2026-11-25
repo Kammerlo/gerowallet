@@ -541,7 +541,7 @@ describe('WalletBg.signTx with an indexed programmable input', () => {
   const walletUtxos = () => [[{ ...walletIn, address: ownAddress as Cardano.PaymentAddress }, out(ownAddress, 9_000_000n)]] as Cardano.Utxo[];
 
   async function signatures(bg: WalletBg, tx: Cardano.Tx, options?: { consumeCip113Approval?: () => boolean }, privateKeyBytes?: Uint8Array) {
-    const { witnesses } = await bg.signTx(tx, PW, 0, walletUtxos(), keys, privateKeyBytes, undefined, options);
+    const { witnesses } = await bg.signTx(tx, PW, walletUtxos(), keys, privateKeyBytes, undefined, options);
     const core = Serialization.TransactionWitnessSet.fromCbor(witnesses as never).toCore();
     return new Map([...(core.signatures ?? new Map())].map(([k, v]) => [String(k), String(v)]));
   }
@@ -557,8 +557,8 @@ describe('WalletBg.signTx with an indexed programmable input', () => {
     expect(bg.findProgrammableInputs(tx)).toEqual([`${noteIn.txId}#0`]);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any -- spying on a private method
     const decrypt = vi.spyOn(bg as any, 'decryptRootPrivateKey');
-    await expect(bg.signTx(tx, PW, 0, walletUtxos(), keys)).rejects.toThrow(CIP113_SIGN_REFUSAL_MESSAGE);
-    await expect(bg.signTx(tx, PW, 0, walletUtxos(), keys, undefined, undefined, {})).rejects.toThrow(CIP113_SIGN_REFUSAL_MESSAGE);
+    await expect(bg.signTx(tx, PW, walletUtxos(), keys)).rejects.toThrow(CIP113_SIGN_REFUSAL_MESSAGE);
+    await expect(bg.signTx(tx, PW, walletUtxos(), keys, undefined, undefined, {})).rejects.toThrow(CIP113_SIGN_REFUSAL_MESSAGE);
     expect(decrypt).not.toHaveBeenCalled();
   });
 
@@ -629,7 +629,7 @@ describe('WalletBg.signTx with an indexed programmable input', () => {
     const origin = 'https://cnote.example';
     const approvalId = authorizations.grant(String(tx.id), bg.id, origin);
     // Each attempt is a fresh SIGN_TX, which offers the approval only while it is live.
-    const attempt = (password: string) => bg.signTx(tx, password, 0, walletUtxos(), keys, undefined, undefined, {
+    const attempt = (password: string) => bg.signTx(tx, password, walletUtxos(), keys, undefined, undefined, {
       consumeCip113Approval: cip113ApprovalConsumer(authorizations, { txCbor: cborOf(tx), requestOrigin: origin, cip113ApprovalId: approvalId }, String(tx.id), bg.id),
     });
 
@@ -684,7 +684,7 @@ describe('analyzeTransactionForSignatures (unchanged)', () => {
     stake: [{ address: 'stake_test1x', cred: stakeCred, path: "m/1852'/1815'/0'/2/0" }],
   }) as unknown as Keys;
   const paths = (tx: Cardano.Tx) =>
-    analyzeTransactionForSignatures(tx, [], stakeKeys(), 0, 'stake_test1x').map((s) => s.derivationPath.join(','));
+    analyzeTransactionForSignatures(tx, [], stakeKeys()).map((s) => s.derivationPath.join(','));
 
   it('scriptCredStakeRegistrationAddsNoStakeWitness (deploy step b)', () => {
     const tx = finalize({ inputs: [walletIn], outputs: [out(ownAddress, 1_000_000n)] });
@@ -713,14 +713,17 @@ describe('background.ts CIP-113 refusal paths', () => {
   };
 
   it('crossDeviceAndTrezorStillRefuse (and the WebUSB preflight)', () => {
-    expect(between('MessageTypes.CIP113_SIGN_PREFLIGHT', '});')).toContain('refusalForProgrammableInputs(request.data?.txCbor)');
-    expect(between('MessageTypes.REQUEST_CROSS_DEVICE_SIGNATURE', 'const to =')).toContain('refusalForProgrammableInputs(unsignedCbor)');
+    expect(between('MessageTypes.CIP113_SIGN_PREFLIGHT', '});')).toContain('hardwareSignRefusal(request.data?.txCbor)');
+    expect(between('MessageTypes.REQUEST_CROSS_DEVICE_SIGNATURE', 'const to =')).toContain('dappSignRefusal(unsignedCbor)');
     expect(between("request.data.method === 'signTx'", 'deserializeCardanoJsSdkTx(txCbor)'))
-      .toMatch(/refusalForProgrammableInputs\(txCbor\)[\s\S]*throw new Error\(CIP113_SIGN_REFUSAL_MESSAGE\)/);
+      .toMatch(/hardwareSignRefusal\(txCbor\)[\s\S]*throw new Error\(trezorRefusal\.message\)/);
+    // Both helpers end in the CIP-113 refusal for a programmable input (upstream's names for the old inline checks).
+    expect(between('function dappSignRefusal(', '\n}')).toMatch(/refusalForProgrammableInputs\(txCbor\)[\s\S]*CIP113_SIGN_REFUSAL_MESSAGE/);
+    expect(between('function hardwareSignRefusal(', '\n}')).toMatch(/refusalForProgrammableInputs\(txCbor\)[\s\S]*message: CIP113_SIGN_REFUSAL_MESSAGE/);
   });
 
   it('cip45AndWalletConnectStillRefuse: WalletConnect at entry, CIP-45 never consumes an approval', () => {
-    expect(between("case 'cardano_signTx':", 'routeWcSigningRequest(')).toMatch(/refusalForProgrammableInputs\(wcTx\)[\s\S]*CIP113_SIGN_REFUSAL_MESSAGE/);
+    expect(between("case 'cardano_signTx':", 'routeWcSigningRequest(')).toMatch(/dappSignRefusal\(wcTx\)[\s\S]*respondError\(topic, id, 4100, wcSignRefusal\)/);
     const signTxHandler = between('app.addToOptions(MessageTypes.SIGN_TX,', 'app.addToOptions(');
     // The CIP-45 / CBOR / origin / id conditions live in cip113ApprovalConsumer (tested above).
     expect(signTxHandler).toContain('cip113ApprovalConsumer(cip113SignAuthorizations, request.data, String(transaction.id), walletBg.id)');
@@ -737,7 +740,7 @@ describe('background.ts CIP-113 refusal paths', () => {
     expect(entry).toMatch(/earlyPanelOpen = openSidebar\(gestureTabId, 'sidepanel\/index\.html'\);\s*\}\s*const decision = await decideCip113SignEntry/);
     expect(entry).toContain("await (earlyPanelOpen ?? openSidebar(tabId, 'sidepanel/index.html'))");
     // The pool cold-key signer never passes a CIP-113 approval.
-    expect(source).toMatch(/walletWitnesses = await walletBg\.signTx\(transaction, password, accountIndex \|\| 0, utxos, addresses, prfSecret\);/);
+    expect(source).toMatch(/walletWitnesses = await walletBg\.signTx\(transaction, password, utxos, addresses, prfSecret\);/);
   });
 });
 

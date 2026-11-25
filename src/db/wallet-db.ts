@@ -1,4 +1,5 @@
 import Dexie from 'dexie';
+import { configureCloneBoundary } from '@/db/cloneBoundary';
 import {
   walletDBSchema,
   walletDBVersion
@@ -19,7 +20,7 @@ export async function getDb(id: number): Promise<Dexie | null> {
   // Publish the pending open before any asynchronous initialization. Parallel
   // background callers must share one connection, including on first login.
   const opening = Promise.resolve().then(async (): Promise<Dexie | null> => {
-    const db = new Dexie(dbName);
+    const db = configureCloneBoundary(new Dexie(dbName));
     try {
       // All historical changes were additive, with no data transformations.
       // The complete shared schema upgrades old wallets and retains multisig.
@@ -66,6 +67,13 @@ export async function addOrUpdateContact(id: number, contact, address?: string) 
 export async function removeContact(id: number, address: string) {
   const db: Dexie = await getDb(id);
   await db.table('contacts').delete(address);
+}
+
+/** The dApps a wallet is connected to, as its database lists them. */
+export async function getConnectedDapps(walletId: number): Promise<Array<{ id?: number; domain: string; time?: number }>> {
+  const db = await getDb(walletId);
+  if (!db) throw new Error('Wallet database unavailable');
+  return db.table('connected_dapps').toArray();
 }
 
 export async function addConnectedDapp(walletId: number, domain: string) {

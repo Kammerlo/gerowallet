@@ -1,5 +1,6 @@
-import VueRouter, { NavigationGuardNext, Route, RouteRecord } from 'vue-router';
+import { createRouter, createWebHashHistory, type NavigationGuardNext, type RouteLocationNormalized, type RouteRecordNormalized, type RouteRecordRaw } from 'vue-router';
 import { Blockchain } from '@/models/types';
+import { isMidnightSwapNetwork } from '@/chains/midnight/midnightSwapConfig';
 import { lazyPage } from './lazyPage';
 import HelpLayout from '@/modules/help/HelpLayout.vue';
 import { blogHelpRedirect } from './helpAccess';
@@ -24,6 +25,7 @@ const MediaPlayer = lazyPage(() => import("@/modules/media-player/MediaPlayer.vu
 const Swap = lazyPage(() => import('@/modules/swap/Swap.vue'));
 // Market.vue no longer used as standalone route — unified into PortfolioPage
 const DevTools = lazyPage(() => import('@/modules/devTools/DevTools.vue'));
+const SigningCeremony = lazyPage(() => import('@/modules/signingCeremony/SigningCeremony.vue'));
 const GovernanceActionList = lazyPage(() => import('@/modules/governance/views/ActionList.vue'));
 const GovernanceActionDetail = lazyPage(() => import('@/modules/governance/views/ActionDetail.vue'));
 const GovernanceDReps = lazyPage(() => import('@/modules/governance/views/DRepDirectory.vue'));
@@ -50,12 +52,13 @@ const PoolOperator = lazyPage(() => import('@/modules/pool-operator/PoolOperator
 const RealFi = lazyPage(() => import('@/modules/realfi/RealFi.vue'));
 const NexusPage = lazyPage(() => import('@/modules/nexus/NexusPage.vue'));
 const ProofServerPage = lazyPage(() => import('@/modules/midnight/ProofServerPage.vue'));
+const MidnightSwapDeskPage = lazyPage(() => import('@/modules/midnight/swap/MidnightSwapDeskPage.vue'));
 
 import WalletStore from '@/stores/walletStore';
 import featureFlagsStore from '@/stores/featureFlagsStore';
 import networks from '@/utils/networks';
 
-const routes = [
+const routes: RouteRecordRaw[] = [
   {
     path: '/',
     name: 'dashboard',
@@ -116,7 +119,7 @@ const routes = [
   {
     path: '/governance',
     name: 'governance',
-    redirect: (to: Route) => ({ name: to.query.drep ? 'governanceDReps' : 'governanceMe', query: to.query }),
+    redirect: (to: RouteLocationNormalized) => ({ name: to.query['drep'] ? 'governanceDReps' : 'governanceMe', query: to.query }),
     meta: {
       layout: ContentLayout,
       requiresAuth: true,
@@ -214,6 +217,16 @@ const routes = [
     },
   },
   {
+    // Midnight P2P swap, preprod only: the guard below sends any other wallet home.
+    path: '/midnight-swap',
+    name: 'midnightSwap',
+    component: MidnightSwapDeskPage,
+    meta: {
+      layout: ContentLayout,
+      requiresAuth: true,
+    },
+  },
+  {
     path: '/media-player',
     name: 'mediaPlayer',
     component: MediaPlayer,
@@ -261,6 +274,16 @@ const routes = [
     path: '/dev-tools',
     name: 'devTools',
     component: DevTools,
+    meta: {
+      layout: ContentLayout,
+      requiresAuth: true,
+    },
+  },
+  {
+    // The root-key holders' signing page; deliberately not in the navigation.
+    path: '/signing-ceremony',
+    name: 'signingCeremony',
+    component: SigningCeremony,
     meta: {
       layout: ContentLayout,
       requiresAuth: true,
@@ -424,14 +447,14 @@ const routes = [
     },
   },
   {
-    path: '*',
+    path: '/:pathMatch(.*)*',
     name: 'other',
     redirect: '/',
   },
 ];
 
-const router = new VueRouter({
-  mode: 'hash',
+const router = createRouter({
+  history: createWebHashHistory(),
   // base: process.env['BASE_URL'],
   routes,
 });
@@ -490,13 +513,12 @@ function isRouteUnderMaintenance(routeName: string | null | undefined): boolean 
   }
 }
 
-router.beforeEach(async (to: Route, from: Route, next: NavigationGuardNext) => {
+router.beforeEach(async (to: RouteLocationNormalized, from: RouteLocationNormalized, next: NavigationGuardNext) => {
   const isLoggedIn: boolean = !!WalletStore.state.loggedWallet;
   const isLocked: boolean = WalletStore.state.isLocked;
   const isSyncing: boolean = WalletStore.state.isSyncing;
-  const needsAuth: boolean = to.matched.some((routeRecord: RouteRecord) => routeRecord.meta['requiresAuth']);
+  const needsAuth: boolean = to.matched.some((routeRecord: RouteRecordNormalized) => routeRecord.meta['requiresAuth']);
   const isWelcome: boolean = to.name === 'welcome';
-  console.log(`[ROUTER] ${from.path} → ${to.path} | loggedIn=${isLoggedIn} locked=${isLocked} syncing=${isSyncing} welcome=${isWelcome}`);
 
   // Prevent redirect loops: if we're already being redirected to welcome, just allow it
   if (isWelcome && from.path === '/') {
@@ -508,11 +530,7 @@ router.beforeEach(async (to: Route, from: Route, next: NavigationGuardNext) => {
     // EXCEPT the passkey-auth popup: in a pre-switch/first-login unlock it resolves
     // its target wallet from the `walletId` query param, so it can run before any
     // wallet is the active/logged-in one.
-    let redirectTo = '/welcome';
-    if (to.path !== '/') {
-      redirectTo += `?redirect=${encodeURIComponent(to.fullPath)}`;
-    }
-    return next({ path: redirectTo });
+    return next({ path: '/welcome', query: to.path !== '/' ? { redirect: to.fullPath } : {} });
   }
   // ?addWallet=1 is the escape hatch for "Enter Setup" (WalletSelector.vue):
   // adding a wallet from an already-logged-in session used to force a global
@@ -541,11 +559,7 @@ router.beforeEach(async (to: Route, from: Route, next: NavigationGuardNext) => {
     // route. Redirecting is an in-app next(), so the window stays open showing
     // /welcome — nothing closes it, so tabs.onRemoved never fires, and the side panel
     // waits out its whole timeout for a result that can never come.
-    let redirectTo = '/welcome';
-    if (to.path !== '/') {
-      redirectTo += `?redirect=${encodeURIComponent(to.fullPath)}`;
-    }
-    return next({ path: redirectTo });
+    return next({ path: '/welcome', query: to.path !== '/' ? { redirect: to.fullPath } : {} });
   }
 
   // Check chain/network feature support for restricted routes
@@ -564,10 +578,10 @@ router.beforeEach(async (to: Route, from: Route, next: NavigationGuardNext) => {
       governanceDRep: (c, n) => networks.resolveGovernanceSupport(c, n),
       staking: (c, n) => networks.resolveStakingSupport(c, n),
       // The swap page's route is named 'swap' (‘/market’ is only a redirect, no
-      // named route). Keying this guard 'market' left #/swap ungated, so an Apex
-      // wallet (swapSupport=false) could reach it by direct URL. Key it 'swap'.
+      // named route). Keying this guard 'market' left #/swap ungated, so a
+      // wallet without swapSupport could reach it by direct URL. Key it 'swap'.
       swap: (c, n) => networks.resolveSwapSupport(c, n),
-      transactions: (c, n) => networks.resolveTransactionsSupport(c, n),
+      transactions: (c, n) => networks.resolveTransactionHistorySupport(c, n),
       card: (c, n) => networks.resolveGeroCardSupport(c, n),
       // Bitcoin-dependent routes — gated by both the chain's own support flag AND the
       // isBitcoinEnabled feature flag. The flag is the master gate for Bitcoin (it replaced
@@ -597,8 +611,10 @@ router.beforeEach(async (to: Route, from: Route, next: NavigationGuardNext) => {
       // Proof server settings only apply to Midnight wallets (shielded-proving
       // config). Direct-URL visits from a non-Midnight wallet redirect home.
       proofServer: (c) => c === Blockchain.MIDNIGHT,
+      // Midnight P2P swap: a Midnight wallet on a network of MIDNIGHT_SWAP_NETWORKS (build time).
+      midnightSwap: (c, n) => c === Blockchain.MIDNIGHT && isMidnightSwapNetwork(n),
     };
-    const guard = routeNetworkGuards[to.name];
+    const guard = routeNetworkGuards[String(to.name)];
     if (guard && !guard(chain, network)) {
       return next({ path: '/' });
     }
@@ -606,8 +622,8 @@ router.beforeEach(async (to: Route, from: Route, next: NavigationGuardNext) => {
 
   // Check if the route is under maintenance
   // Only check maintenance if feature flags are initialized to avoid false redirects on page refresh
-  if (featureFlagsStore.state.isInitialized && isRouteUnderMaintenance(to.name)) {
-    console.warn(`🚧 Route "${to.name}" is under maintenance. Redirecting to dashboard.`);
+  if (featureFlagsStore.state.isInitialized && isRouteUnderMaintenance(typeof to.name === 'string' ? to.name : undefined)) {
+    console.warn(`🚧 Route "${String(to.name)}" is under maintenance. Redirecting to dashboard.`);
     return next({ path: '/' });
   }
 

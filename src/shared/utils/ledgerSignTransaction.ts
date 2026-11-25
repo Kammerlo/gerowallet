@@ -1,16 +1,18 @@
 import {
+  Ada,
   BIP32Path,
   DatumType,
-  DeviceStatusCodes,
   TransactionSigningMode,
   TxOutput,
   TxOutputFormat,
+  Witness,
 } from '@cardano-foundation/ledgerjs-hw-app-cardano';
 import { Cardano, Serialization } from '@cardano-sdk/core';
 import * as Crypto from '@cardano-sdk/crypto';
 import { LedgerKeyAgent, toLedgerTx } from '@cardano-sdk/hardware-ledger';
 import {
-  Cip1852PathLevelIndexes,
+  Bip32Account,
+  CardanoKeyConst,
   errors,
   KeyPurpose,
   KeyRole,
@@ -20,10 +22,68 @@ import {
 } from '@cardano-sdk/key-management';
 import { areStringsEqualInConstantTime } from '@cardano-sdk/util';
 
-/** The multisig witness LedgerKeyAgent asks the device for. */
-const multiSigWitnessPaths: BIP32Path[] = [
-  util.accountKeyDerivationPathToBip32Path(0, { index: 0, role: KeyRole.External }, KeyPurpose.MULTI_SIG),
+/**
+ * The multisig witness to ask the device for: the CIP-1854 key of the wallet's own account.
+ * LedgerKeyAgent always asks for account 0's, which is the right key only on account #0.
+ */
+const multiSigWitnessPaths = (accountIndex: number): BIP32Path[] => [
+  util.accountKeyDerivationPathToBip32Path(accountIndex, { index: 0, role: KeyRole.External }, KeyPurpose.MULTI_SIG),
 ];
+
+/**
+ * The public key each witness the device returns is paired with, read from the witness's own
+ * path. LedgerKeyAgent derives every witness under its 1852' account key, so it pairs a CIP-1854
+ * multisig signature with the 1852' key at the same role and index: a key that did not make it,
+ * and the witness never verifies (issue 1347). Here a 1852' witness takes the agent's key, as
+ * before; a 1854' witness takes the multisig account key, which the wallet does not store, so the
+ * device exports it the first time one comes back. Both only at the wallet's own account, the
+ * only one it asks the device to sign with: any other witness is refused.
+ */
+const witnessPublicKeys = (agent: LedgerKeyAgent, deviceConnection: Pick<Ada, 'getExtendedPublicKey'>) => {
+  let multiSigAccount: Promise<Bip32Account> | undefined;
+  const exportMultiSigAccount = async (): Promise<Bip32Account> => {
+    const { publicKeyHex, chainCodeHex } = await deviceConnection.getExtendedPublicKey({
+      path: [util.harden(KeyPurpose.MULTI_SIG), util.harden(CardanoKeyConst.COIN_TYPE), util.harden(agent.accountIndex)],
+    });
+    return new Bip32Account(
+      {
+        accountIndex: agent.accountIndex,
+        chainId: agent.chainId,
+        extendedAccountPublicKey: Crypto.Bip32PublicKeyHex(`${publicKeyHex}${chainCodeHex}`),
+      },
+      { bip32Ed25519: agent.bip32Ed25519, blake2b: Crypto.blake2b },
+    );
+  };
+
+  return async ({ path }: Witness): Promise<Crypto.Ed25519PublicKeyHex> => {
+    const [purpose, coinType, account, role, index] = path;
+    const ownAccount =
+      path.length === 5 &&
+      coinType === util.harden(CardanoKeyConst.COIN_TYPE) &&
+      account === util.harden(agent.accountIndex);
+    if (ownAccount && purpose === util.harden(KeyPurpose.STANDARD)) {
+      return agent.derivePublicKey({ index, role });
+    }
+    if (ownAccount && purpose === util.harden(KeyPurpose.MULTI_SIG)) {
+      multiSigAccount ??= exportMultiSigAccount();
+      return (await multiSigAccount).derivePublicKey({ index, role });
+    }
+    throw new errors.HwMappingError('Ledger returned a witness for a key the wallet did not ask for');
+  };
+};
+
+/**
+ * Cardano app 7's "rejected by user" status, the one code the agent compares with. ledgerjs 8
+ * no longer exports its status codes; app 8 reports a rejection as 0x6985, which the agent maps
+ * to a transport error, so this path does too.
+ */
+const ERR_REJECTED_BY_USER_V7 = 0x6e09;
+
+/** The agent's error mapping. */
+const agentError = (error: unknown): Error =>
+  (error as { code?: number } | null)?.code === ERR_REJECTED_BY_USER_V7
+    ? new errors.AuthenticationError('Transaction signing aborted', error)
+    : new errors.TransportError('Ledger transport failed', error);
 
 const outputFormat = (output: Serialization.TransactionOutput | undefined): TxOutputFormat =>
   output?.isBabbageOutput() ? TxOutputFormat.MAP_BABBAGE : TxOutputFormat.ARRAY_LEGACY;
@@ -68,8 +128,10 @@ const withOriginalBytes = (ledgerOutput: TxOutput, output: Serialization.Transac
  * here waits for upstream: this path is the wallet's own. ledgerSignTransaction.spec.ts compares
  * its device request with the agent's, so an upgrade that changes the agent fails there.
  *
- * Only such a transaction takes the path below, a copy of the agent's own with those put back:
- * every other transaction is the agent's to sign, unchanged.
+ * Only such a transaction takes the path below, a copy of the agent's own with those put back,
+ * and so does every multisig-mode transaction, on account #0 too: the agent asks for account 0's
+ * multisig witness path whatever the account, and pairs the multisig witness with a 1852' key
+ * (see witnessPublicKeys). Every other transaction is the agent's to sign, unchanged.
  */
 export async function signLedgerTransaction(
   agent: LedgerKeyAgent,
@@ -79,19 +141,18 @@ export async function signLedgerTransaction(
   const body = txBody.toCore();
   const outputs = txBody.outputs();
   const collateralReturn = txBody.collateralReturn();
-  if (
+  const agentSendsBody =
     !outputs.some(agentReencodes) &&
     !(collateralReturn && agentReencodes(collateralReturn)) &&
-    body.networkId !== Cardano.NetworkId.Testnet
-  ) {
-    return agent.signTransaction(txBody, { knownAddresses, txInKeyPathMap });
-  }
+    body.networkId !== Cardano.NetworkId.Testnet;
 
+  let hash: string;
+  let tx: Awaited<ReturnType<typeof toLedgerTx>>;
   try {
-    const hash = txBody.hash();
+    hash = txBody.hash();
     const dRepPublicKey = await agent.derivePublicKey(util.DREP_KEY_DERIVATION_PATH);
     const dRepKeyHashHex = (await Crypto.Ed25519PublicKey.fromHex(dRepPublicKey).hash()).hex();
-    const tx = await toLedgerTx(body, {
+    tx = await toLedgerTx(body, {
       accountIndex: agent.accountIndex,
       chainId: agent.chainId,
       collateralReturnFormat: outputFormat(collateralReturn),
@@ -100,39 +161,43 @@ export async function signLedgerTransaction(
       outputsFormat: outputs.map(outputFormat),
       txInKeyPathMap,
     });
+  } catch (error) {
+    throw agentError(error);
+  }
+  const signingMode = LedgerKeyAgent.getSigningMode(tx);
+  if (agentSendsBody && signingMode !== TransactionSigningMode.MULTISIG_TRANSACTION) {
+    return agent.signTransaction(txBody, { knownAddresses, txInKeyPathMap });
+  }
+
+  try {
     tx.outputs = tx.outputs.map((ledgerOutput, index) => withOriginalBytes(ledgerOutput, outputs[index]));
     if (tx.collateralOutput && collateralReturn) tx.collateralOutput = withOriginalBytes(tx.collateralOutput, collateralReturn);
     tx.includeNetworkId = body.networkId !== undefined;
 
     const { communicationType } = agent.serializableData as SerializableLedgerKeyAgentData;
     const deviceConnection = await LedgerKeyAgent.checkDeviceConnection(communicationType, agent.deviceConnection);
-    const signingMode = LedgerKeyAgent.getSigningMode(tx);
     const result = await deviceConnection.signTransaction({
       options: { tagCborSets: txBody.hasTaggedSets() },
       signingMode,
       tx,
-      ...(signingMode === TransactionSigningMode.MULTISIG_TRANSACTION && { additionalWitnessPaths: multiSigWitnessPaths }),
+      ...(signingMode === TransactionSigningMode.MULTISIG_TRANSACTION && {
+        additionalWitnessPaths: multiSigWitnessPaths(agent.accountIndex),
+      }),
     });
     if (!areStringsEqualInConstantTime(result.txHashHex, hash)) {
       throw new errors.HwMappingError('Ledger computed a different transaction id');
     }
 
+    const witnessPublicKey = witnessPublicKeys(agent, deviceConnection);
     return new Map(
       await Promise.all(
         result.witnesses.map(async (witness): Promise<[Crypto.Ed25519PublicKeyHex, Crypto.Ed25519SignatureHex]> => [
-          await agent.derivePublicKey({
-            index: witness.path[Cip1852PathLevelIndexes.INDEX],
-            role: witness.path[Cip1852PathLevelIndexes.ROLE],
-          }),
+          await witnessPublicKey(witness),
           Crypto.Ed25519SignatureHex(witness.witnessSignatureHex),
         ]),
       ),
     );
   } catch (error) {
-    // The agent's error mapping.
-    if ((error as { code?: number } | null)?.code === DeviceStatusCodes.ERR_REJECTED_BY_USER) {
-      throw new errors.AuthenticationError('Transaction signing aborted', error);
-    }
-    throw new errors.TransportError('Ledger transport failed', error);
+    throw agentError(error);
   }
 }

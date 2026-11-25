@@ -4,7 +4,7 @@
     <!-- ── Sticky Header ── -->
     <div class="vaults-header pa-3">
       <div class="d-flex align-center" style="gap: 8px;">
-        <v-btn icon small @click="$router.push('/')">
+        <v-btn icon variant="text" size="small" @click="$router.push('/')">
           <v-icon color="white">mdi-arrow-left</v-icon>
         </v-btn>
         <span class="vaults-title">{{ $t('vaults.title') }}</span>
@@ -65,9 +65,9 @@
           v-model="searchQuery"
           :placeholder="$t('vaults.searchPlaceholder')"
           prepend-inner-icon="mdi-magnify"
-          outlined
-          dense
-          dark
+          variant="outlined"
+          density="compact"
+          theme="dark"
           hide-details
           class="vaults-search"
           clearable
@@ -90,11 +90,11 @@
         <v-select
           v-model="sortBy"
           :items="sortOptions"
-          item-text="label"
+          item-title="label"
           item-value="id"
-          outlined
-          dense
-          dark
+          variant="outlined"
+          density="compact"
+          theme="dark"
           hide-details
           class="sort-select"
           attach
@@ -114,7 +114,7 @@
       >
         <v-icon size="40" color="var(--g-text-3)">mdi-safe-square-outline</v-icon>
         <div class="text-body-2 grey--text mt-3 text-center">{{ $t('vaults.noVaultsFound') }}</div>
-        <v-btn x-small text :color="primaryColor" class="mt-2" @click="clearFilters()">
+        <v-btn size="x-small" variant="text" :color="primaryColor" class="mt-2" @click="clearFilters()">
           {{ $t('common.clearFilters') }}
         </v-btn>
       </div>
@@ -140,8 +140,8 @@
         <!-- Load More -->
         <div v-if="hasMore" class="text-center mt-3 mb-4">
           <v-btn
-            small
-            text
+            size="small"
+            variant="text"
             :color="primaryColor"
             :loading="loading"
             @click="loadMore()"
@@ -157,29 +157,11 @@
     <VaultDetailSheet
       v-if="selectedVaultId"
       :vault-id="selectedVaultId"
-      :value="showDetail"
-      @input="showDetail = $event"
-      @deposit="onDepositRequest()"
-      @withdraw="onWithdrawRequest()"
+      :model-value="showDetail"
+      @update:model-value="showDetail = $event"
     />
-
-    <!-- ── Deposit Sheet ── -->
-    <VaultDepositSheet
-      v-if="selectedVaultId && showDeposit"
-      :vault-id="selectedVaultId"
-      :vault-name="selectedVaultName"
-      :value="showDeposit"
-      @input="showDeposit = $event"
-    />
-
-    <!-- ── Withdraw Sheet ── -->
-    <VaultWithdrawSheet
-      v-if="selectedVaultId && showWithdraw"
-      :vault-id="selectedVaultId"
-      :vault-name="selectedVaultName"
-      :value="showWithdraw"
-      @input="showWithdraw = $event"
-    />
+    <!-- Vault deposit/withdraw sheets were removed: the account funding APIs
+         cannot target a vault. Add them back with a verified vault-transfer API. -->
 
   </div>
 </template>
@@ -190,8 +172,6 @@ import { useStrikeVaults } from '@/modules/market/composables/useStrikeVaults';
 import { useStrikeOnboarding } from '@/modules/market/composables/useStrikeOnboarding';
 import VaultCard from '../components/perps/VaultCard.vue';
 import VaultDetailSheet from '../components/perps/VaultDetailSheet.vue';
-import VaultDepositSheet from '../components/perps/VaultDepositSheet.vue';
-import VaultWithdrawSheet from '../components/perps/VaultWithdrawSheet.vue';
 import StrikeOnboarding from '../components/perps/StrikeOnboarding.vue';
 import { useChainContext } from '../composables/useChainContext';
 
@@ -215,10 +195,7 @@ const { isConnected } = useStrikeOnboarding();
 // ── State ─────────────────────────────────────────────────────────────────────
 
 const selectedVaultId = ref<string>('');
-const selectedVaultName = ref<string>('');
 const showDetail = ref(false);
-const showDeposit = ref(false);
-const showWithdraw = ref(false);
 const searchQuery = ref('');
 const activeFilter = ref<'all' | 'verified' | 'protocol'>('all');
 const sortBy = ref<'tvl' | 'apr' | 'pnl'>('tvl');
@@ -276,18 +253,7 @@ const hasMore = computed(() => filteredVaults.value.length > visibleCount.value)
 
 function openDetail(vaultId: string) {
   selectedVaultId.value = vaultId;
-  selectedVaultName.value = vaultNameById(vaultId);
   showDetail.value = true;
-}
-
-function onDepositRequest() {
-  showDetail.value = false;
-  showDeposit.value = true;
-}
-
-function onWithdrawRequest() {
-  showDetail.value = false;
-  showWithdraw.value = true;
 }
 
 function onConnected() {

@@ -3,7 +3,7 @@
     <div class="d-flex align-center">
       <span class="t-label">{{ t('midnight.privateBalances.title') }}</span>
       <v-spacer />
-      <v-btn small text :loading="syncing" @click="open = true">
+      <v-btn size="small" variant="text" :loading="syncing" @click="open = true">
         {{ t('midnight.privateBalances.refresh') }}
       </v-btn>
     </div>
@@ -55,8 +55,8 @@ import TransactionAuthSection from '@/shared/components/TransactionAuthSection.v
 
 const { t } = useTranslation();
 const wallet = computed(() => walletStore.loggedWallet);
-// Private balances sync on every Midnight network now (ledger 9 on Stagenet,
-// ledger 8 elsewhere — see midnightPrivateSyncSession.ts).
+// Private balances sync on every Midnight network (see
+// midnightPrivateSyncSession.ts).
 const isMidnight = computed(() => wallet.value?.chain === Blockchain.MIDNIGHT);
 const isPrf = computed(() => wallet.value?.encryptionMethod === 'prf');
 const syncing = computed(() => midnightStore.privateSyncStatus === 'syncing');

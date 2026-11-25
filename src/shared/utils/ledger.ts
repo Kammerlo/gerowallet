@@ -27,6 +27,10 @@ import { HexBlob } from '@cardano-sdk/util';
 import { debugLog } from '@/utils/debug';
 import { DeviceModel } from '@ledgerhq/devices';
 import { signLedgerTransaction } from '@/shared/utils/ledgerSignTransaction';
+import { assertCip113SignAllowed } from '@/shared/utils/cip113SignPreflight';
+import { accountIndexFromKeys, assertAccountIndices, cardanoAccountPath, accountXpub, type AccountXpub } from '@/shared/utils/walletAccount';
+import type { BitcoinHardwareAccount } from '@/chains/bitcoin/bitcoinKeyManager';
+import { ACCOUNT_XPUB_VERSION, bitcoinAccountPath, bitcoinAddressPath } from '@/chains/bitcoin/bitcoinPaths';
 
 /**
  * The wallet's network as the Ledger agent's chain. The device builds the body's network id,
@@ -63,29 +67,8 @@ export default {
     }[],
     btSupported: boolean;
   }> {
-    const pathArray = hdPathToArray(path);
     try {
-      let transport: Transport;
-      if (!isBluetooth) {
-        transport = await this.connectViaUSB();
-      } else {
-        transport = await this.connectViaBT();
-      }
-      const ledger: Ada = new Ada(transport);
-      if (!ledger) {
-        return undefined;
-      }
-      hardwareLoading.setText('Retrieving Hardware Wallet Name ...');
-      const deviceModel: DeviceModel = ledger.transport.deviceModel;
-      const btSupported: boolean = !!deviceModel.bluetoothSpec
-      console.log('[LEDGER] Device Model:', deviceModel);
-      const productName: string = deviceModel.productName;
-      hardwareLoading.setText('Retrieving Cardano App Version ...');
-      const version: GetVersionResponse = await this.retrieveCardanoAppVersion(ledger);
-      hardwareLoading.setText('Please Confirm Exporting Hardware Wallet Public Keys on Your Ledger Device.');
-      const ledgerKeys: GetExtendedPublicKeysResponse = await ledger.getExtendedPublicKeys({
-        paths: [pathArray],
-      });
+      const { productName, version, btSupported, ledgerKeys } = await this.exportLedgerPublicKeys(isBluetooth, [path]);
       const bip32PublicKey: Bip32PublicKey = Bip32PublicKey.fromHex(ledgerKeys[0].publicKeyHex + ledgerKeys[0].chainCodeHex);
       const words = bech32.toWords(bip32PublicKey.bytes());
       const hwPublicKey = bech32.encode('xpub', words, 1023);
@@ -101,6 +84,44 @@ export default {
       this.usbDevice = undefined;
     }
     return this.usbDevice;
+  },
+  /**
+   * Pair several Cardano accounts at once: the device exports every account key in
+   * one request, so the user confirms once however many accounts are asked for.
+   * Throws instead of returning undefined, so the caller can show what went wrong.
+   */
+  async initLedgerAccounts(isBluetooth: boolean, accountIndices: number[]): Promise<{
+    productName: string;
+    btSupported: boolean;
+    accounts: AccountXpub[];
+  }> {
+    const paths = assertAccountIndices(accountIndices).map(cardanoAccountPath);
+    const { productName, btSupported, ledgerKeys } = await this.exportLedgerPublicKeys(isBluetooth, paths);
+    if (ledgerKeys.length !== paths.length) throw new Error(i18n.t('welcome.hardwareConnectionFailed') as string);
+    const accounts = ledgerKeys.map((key, i) => accountXpub(key.publicKeyHex, key.chainCodeHex, paths[i]));
+    return { productName, btSupported, accounts };
+  },
+  /** Connects, reads the device model and Cardano app version, then exports the keys at `paths`. */
+  async exportLedgerPublicKeys(isBluetooth: boolean, paths: string[]): Promise<{
+    productName: string;
+    version: GetVersionResponse;
+    btSupported: boolean;
+    ledgerKeys: GetExtendedPublicKeysResponse;
+  }> {
+    const transport: Transport = isBluetooth ? await this.connectViaBT() : await this.connectViaUSB();
+    const ledger: Ada = new Ada(transport);
+    hardwareLoading.setText('Retrieving Hardware Wallet Name ...');
+    const deviceModel: DeviceModel = ledger.transport.deviceModel;
+    const btSupported: boolean = !!deviceModel.bluetoothSpec
+    console.log('[LEDGER] Device Model:', deviceModel);
+    const productName: string = deviceModel.productName;
+    hardwareLoading.setText('Retrieving Cardano App Version ...');
+    const version: GetVersionResponse = await this.retrieveCardanoAppVersion(ledger);
+    hardwareLoading.setText('Please Confirm Exporting Hardware Wallet Public Keys on Your Ledger Device.');
+    const ledgerKeys: GetExtendedPublicKeysResponse = await ledger.getExtendedPublicKeys({
+      paths: paths.map(hdPathToArray),
+    });
+    return { productName, version, btSupported, ledgerKeys };
   },
   async retrieveCardanoAppVersion(ledger: Ada): Promise<GetVersionResponse> {
     try {
@@ -203,6 +224,9 @@ export default {
     const deserializedTx: Serialization.Transaction = originalTxCbor
       ? Serialization.Transaction.fromCbor(Serialization.TxCBOR(originalTxCbor))
       : Serialization.Transaction.fromCore(tx);
+    // Ledger signs in the page, which cannot read the CIP-113 refusal index; every caller,
+    // the dApp approvals included, passes through here, so the worker is asked here.
+    await assertCip113SignAllowed(deserializedTx.toCbor(), i18n.t('wallet.ledgerSigningFailed') as string);
     const txBody: Cardano.TxBody = tx.body;
     const knownAddresses: GroupedAddress[] = this.createKnownAddressesFromKeys(keys, network);
     const inputResolver: Cardano.InputResolver = this.createInputResolver(utxos);
@@ -210,7 +234,7 @@ export default {
 
     const ledgerTxTransformerContext: LedgerTxTransformerContext = {
       chainId: ledgerChainId(network),
-      accountIndex: 0,
+      accountIndex: accountIndexFromKeys(keys),
       outputsFormat: tx.body.outputs.map(_out => TxOutputFormat.MAP_BABBAGE),
       collateralReturnFormat: TxOutputFormat.MAP_BABBAGE,
       txInKeyPathMap,
@@ -283,7 +307,7 @@ export default {
     const ledgerKeyAgent: LedgerKeyAgent = await LedgerKeyAgent.createWithDevice(
       {
         chainId: ledgerChainId(network),
-        accountIndex: 0,
+        accountIndex: accountIndexFromKeys(keys),
         communicationType: CommunicationType.Web,
         deviceConnection: await LedgerKeyAgent.createDeviceConnection(transport),
       },
@@ -363,6 +387,7 @@ export default {
    */
   createKnownAddressesFromKeys(keys: Keys, network: NetworkInfo): GroupedAddress[] {
     const knownAddresses: GroupedAddress[] = [];
+    const accountIndex = accountIndexFromKeys(keys);
 
     // Process payment addresses (External)
     keys.payment.forEach((key: Key, _arrayIndex: number) => {
@@ -376,7 +401,7 @@ export default {
             type: AddressType.External, // Payment addresses are external
             index: derivationIndex,
             networkId,
-            accountIndex: 0, // Assuming account 0 could be parameterized
+            accountIndex,
             address: key.address as Cardano.PaymentAddress,
             rewardAccount: toStakeAddress(key.address, networkId) as Cardano.RewardAccount,
             stakeKeyDerivationPath: this.getStakeKeyDerivationPath(key, keys.stake)
@@ -398,7 +423,7 @@ export default {
             type: AddressType.Internal, // Change addresses are internal
             index: derivationIndex,
             networkId,
-            accountIndex: 0, // Assuming account 0 could be parameterized
+            accountIndex,
             address: key.address as Cardano.PaymentAddress,
             rewardAccount: toStakeAddress(key.address, networkId) as Cardano.RewardAccount,
             stakeKeyDerivationPath: this.getStakeKeyDerivationPath(key, keys.stake)
@@ -423,7 +448,7 @@ export default {
               type: AddressType.External, // Stake addresses use External type
               index: derivationIndex,
               networkId,
-              accountIndex: 0,
+              accountIndex,
               address: key.address as Cardano.PaymentAddress, // The stake address itself
               rewardAccount: key.address as Cardano.RewardAccount, // Same as address for stake keys
               stakeKeyDerivationPath: {
@@ -606,28 +631,12 @@ export default {
 
       hardwareLoading.setText('Please Confirm Exporting Hardware Wallet Public Key on Your Ledger Device.');
 
-      // Determine derivation path based on address type
-      let purpose: number;
-      switch (addressType) {
-        case 'legacy':
-          purpose = 44; // BIP44
-          break;
-        case 'taproot':
-          purpose = 86; // BIP86
-          break;
-        case 'segwit':
-        default:
-          purpose = 84; // BIP84
-          break;
-      }
+      const path = bitcoinAccountPath(network, addressType, accountIndex);
 
-      // BIP44 coin type: 0 = mainnet, 1 = testnet
-      const coinType = network === 'Mainnet' ? 0 : 1;
-      const path = `m/${purpose}'/${coinType}'/${accountIndex}'`;
-
-      // Get extended public key from Ledger
-      // getWalletXpub returns a base58-encoded xpub string directly (not an object)
-      const xpub = await btc.getWalletXpub({ path, xpubVersion: 0x0488B21E });
+      // getWalletXpub returns the base58 key directly, in the version asked for: the
+      // wallet's `xpub` form on every network, as a software wallet stores it (a `tpub`
+      // would be refused by every derivation).
+      const xpub = await btc.getWalletXpub({ path, xpubVersion: ACCOUNT_XPUB_VERSION });
 
       return { productName, version, xpub, btSupported };
     } catch (error: unknown) {
@@ -661,24 +670,7 @@ export default {
       const transport: Transport = isUsb ? await this.connectViaUSB() : await this.connectViaBT();
       const btc = new AppBtc({ transport });
 
-      // Determine derivation path
-      let purpose: number;
-      switch (addressType) {
-        case 'legacy':
-          purpose = 44;
-          break;
-        case 'taproot':
-          purpose = 86;
-          break;
-        case 'segwit':
-        default:
-          purpose = 84;
-          break;
-      }
-
-      // BIP44 coin type: 0 = mainnet, 1 = testnet
-      const coinType = network === 'Mainnet' ? 0 : 1;
-      const path = `m/${purpose}'/${coinType}'/${accountIndex}'/${isChange ? 1 : 0}/${addressIndex}`;
+      const path = bitcoinAddressPath(network, addressType, accountIndex, isChange, addressIndex);
 
       if (verify) {
         hardwareLoading.setText('Please Verify Address on Your Ledger Device.');
@@ -698,31 +690,31 @@ export default {
   },
 
   /**
-   * Sign Bitcoin transaction (PSBT) with Ledger
-   * @param psbtHex - Unsigned PSBT in hex format
-   * @param _addressType - Bitcoin address type (unused: PSBT already encodes the paths to sign)
-   * @param _accountIndex - Account index (unused: PSBT already encodes the paths to sign)
+   * Sign a Bitcoin transaction (PSBT) with the Ledger's account
+   * @param psbt - Unsigned PSBT, hex or base64
+   * @param account - The wallet's account: its xpub, network, address type and index
    * @param isUsb - Use USB or Bluetooth
-   * @returns Signed PSBT in hex format
+   * @returns The same PSBT with the device's signatures, in hex (not finalized)
    */
   async signBitcoinTransaction(
-    psbtHex: string,
-    _addressType: string = 'segwit',
-    _accountIndex: number = 0,
+    psbt: string,
+    account: BitcoinHardwareAccount,
     isUsb: boolean = true
   ): Promise<string> {
     try {
+      // Loaded here so the Cardano screens that use this module don't bundle Bitcoin's crypto.
+      const { ledgerSignPsbtOptions, mergeLedgerSignatures, parseBitcoinPsbt } = await import('@/chains/bitcoin/ledgerPsbt');
+      const unsigned = parseBitcoinPsbt(psbt, account.network);
+      const options = ledgerSignPsbtOptions(account);
       const transport: Transport = isUsb ? await this.connectViaUSB() : await this.connectViaBT();
       const btc = new AppBtc({ transport });
 
       hardwareLoading.setText('Please Confirm Transaction on Your Ledger Device.');
 
-      // Sign the PSBT
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const signedPsbt = await (btc as any).signPsbt(psbtHex);
+      const { psbt: signed } = await btc.signPsbtBuffer(unsigned.toBuffer(), options);
 
       hardwareLoading.setLoading(false);
-      return signedPsbt;
+      return mergeLedgerSignatures(unsigned, signed).toHex();
     } catch (error: unknown) {
       console.error('[LEDGER] Error signing Bitcoin transaction:', error);
       hardwareLoading.setLoading(false);
@@ -737,17 +729,19 @@ export default {
    * @param addressIndex - Address index
    * @param isChange - Internal or external address
    * @param isUsb - Use USB or Bluetooth
+   * @param network - The wallet's network, which picks the coin type of the path
    */
   async verifyBitcoinAddress(
     addressType: string = 'segwit',
     accountIndex: number = 0,
     addressIndex: number = 0,
     isChange: boolean = false,
-    isUsb: boolean = true
+    isUsb: boolean = true,
+    network: string = 'Mainnet'
   ): Promise<void> {
     hardwareLoading.setLoading(true);
     try {
-      await this.getBitcoinAddress(addressType, accountIndex, addressIndex, isChange, true, isUsb);
+      await this.getBitcoinAddress(addressType, accountIndex, addressIndex, isChange, true, isUsb, network);
       hardwareLoading.setLoading(false);
       snackbar.fireSuccess(i18n.t('wallet.ledgerAddressVerified') as string);
     } catch (error: unknown) {

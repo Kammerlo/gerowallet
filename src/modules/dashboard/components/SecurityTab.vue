@@ -1,33 +1,33 @@
 <template>
-  <v-tab-item eager>
+  <v-window-item eager>
     <v-list nav class="transparent px-0">
-      <v-list-item class="px-2 py-1">
-        <v-list-item-avatar class="my-0" style="align-self: self-start;">
+      <v-list-item v-if="showsPublicKey" class="px-2 py-1">
+        <v-avatar class="my-0" style="align-self: self-start;">
           <v-icon
-            left
-            dark
+            start
+            theme="dark"
             class="mr-1"
           >
             mdi-key-chain
           </v-icon>
-        </v-list-item-avatar>
-        <v-list-item-content class="py-0" style="align-self: self-start;">
+        </v-avatar>
+        <div class="py-0 g-list-content" style="align-self: self-start;">
           <v-list-item-title class="text-left">
-            <h3 style="color: white; font-size: 16px;">{{ $t('settings.extendedPublicKey') }}</h3>
+            <h3 style="color: white; font-size: 16px;">{{ inAccountGroup ? $t('accounts.accountPublicKey', { index: loggedWallet?.accountIndex ?? 0 }) : $t('settings.extendedPublicKey') }}</h3>
           </v-list-item-title>
           <v-list-item-subtitle class="text-left">
-            {{ $t('settings.ed25519ExtendedKey') }}
+            {{ $t(publicKeyKind) }}
           </v-list-item-subtitle>
           <v-list-item-subtitle class="text-left">
             <CopyButton v-if="loggedWallet" :title="filters.truncate(loggedWallet?.publicKey) " :value="loggedWallet?.publicKey" x-small />
           </v-list-item-subtitle>
-        </v-list-item-content>
-        <v-list-item-avatar size="120" rounded>
-          <div ref="qrCodeRef" style="width: 120px; height: 120px;"></div>
-        </v-list-item-avatar>
+        </div>
+        <v-avatar size="120" rounded>
+          <div ref="qrCodeRef" class="security-public-key-qr" style="width: 120px; height: 120px;"></div>
+        </v-avatar>
       </v-list-item>
-      <v-list-item class="px-2 py-1" v-if="canBackup" @click="backupWalletDialog = true">
-        <v-list-item-avatar class="my-0">
+      <v-list-item class="px-2 py-1" v-if="canBackup && !managedBy" @click="backupWalletDialog = true">
+        <v-avatar class="my-0">
           <v-badge
             v-if="!backup"
             bordered
@@ -36,7 +36,7 @@
             overlap
           >
             <v-icon
-              dark
+              theme="dark"
               class="mr-1"
             >
               mdi-key
@@ -44,23 +44,23 @@
           </v-badge>
           <v-icon
             v-else
-            left
-            dark
+            start
+            theme="dark"
             class="mr-1"
           >
             mdi-key
           </v-icon>
-        </v-list-item-avatar>
-        <v-list-item-content class="py-0">
+        </v-avatar>
+        <div class="py-0 g-list-content">
           <v-list-item-title class="text-left">
             <h3 style="color: white; font-size: 16px;">{{ $t('settings.recoveryPhrase') }}
-              <v-tooltip top v-if="backup" content-class="custom-tooltip">
-                <template v-slot:activator="{ on, attrs }">
+              <v-tooltip location="top"  v-if="backup" content-class="custom-tooltip">
+                <template v-slot:activator="{ props: activatorProps }">
                   <v-icon
                     color="primary"
-                    small
-                    v-bind="attrs"
-                    v-on="on"
+                    size="small"
+                    v-bind="activatorProps"
+
                   >
                     mdi-shield-check-outline
                   </v-icon>
@@ -72,74 +72,92 @@
           <v-list-item-subtitle class="text-left">
             {{ backup ? $t('settings.seedPhraseMasterKey') : $t('settings.walletBackupRequired') }}
           </v-list-item-subtitle>
-        </v-list-item-content>
-        <v-list-item-icon class="my-0" style="align-self: center">
-          <v-icon large>
+        </div>
+        <div class="my-0 g-list-icon" style="align-self: center">
+          <v-icon size="large">
             mdi-chevron-right
           </v-icon>
-        </v-list-item-icon>
+        </div>
       </v-list-item>
 
       <!-- MPC "Sign in with Google": change recovery password -->
-      <v-list-item v-if="isMpcWallet" class="px-2 py-1" @click="changeRecoveryPasswordDialog = true">
-        <v-list-item-avatar class="my-0">
+      <v-list-item v-if="isMpcWallet && !managedBy" class="px-2 py-1" @click="changeRecoveryPasswordDialog = true">
+        <v-avatar class="my-0">
           <v-icon>mdi-form-textbox-password</v-icon>
-        </v-list-item-avatar>
-        <v-list-item-content class="py-0">
+        </v-avatar>
+        <div class="py-0 g-list-content">
           <v-list-item-title class="text-left">
             <h3 style="color: white; font-size: 16px;">{{ $t('security.mpcRecoveryChangeTitle') }}</h3>
           </v-list-item-title>
           <v-list-item-subtitle class="text-left">
             {{ $t('security.mpcRecoveryChangeRowSubtitle') }}
           </v-list-item-subtitle>
-        </v-list-item-content>
-        <v-list-item-icon class="my-0" style="align-self: center">
-          <v-icon large>mdi-chevron-right</v-icon>
-        </v-list-item-icon>
+        </div>
+        <div class="my-0 g-list-icon" style="align-self: center">
+          <v-icon size="large">mdi-chevron-right</v-icon>
+        </div>
       </v-list-item>
 
       <!-- MPC "Sign in with Google": reveal secret recovery phrase -->
-      <v-list-item v-if="isMpcWallet" class="px-2 py-1" @click="revealRecoveryPhraseDialog = true">
-        <v-list-item-avatar class="my-0">
+      <v-list-item v-if="isMpcWallet && !managedBy" class="px-2 py-1" @click="revealRecoveryPhraseDialog = true">
+        <v-avatar class="my-0">
           <v-icon>mdi-key-alert-outline</v-icon>
-        </v-list-item-avatar>
-        <v-list-item-content class="py-0">
+        </v-avatar>
+        <div class="py-0 g-list-content">
           <v-list-item-title class="text-left">
             <h3 style="color: white; font-size: 16px;">{{ $t('security.mpcRevealTitle') }}</h3>
           </v-list-item-title>
           <v-list-item-subtitle class="text-left">
             {{ $t('security.mpcRevealRowSubtitle') }}
           </v-list-item-subtitle>
-        </v-list-item-content>
-        <v-list-item-icon class="my-0" style="align-self: center">
-          <v-icon large>mdi-chevron-right</v-icon>
-        </v-list-item-icon>
+        </div>
+        <div class="my-0 g-list-icon" style="align-self: center">
+          <v-icon size="large">mdi-chevron-right</v-icon>
+        </div>
       </v-list-item>
 
-      <v-list-item class="px-2 py-1" v-if="loggedWallet?.type === WalletType.Normal && !isPrfWallet" @click="changePasswordDialog = true">
-        <v-list-item-avatar class="my-0">
+      <v-list-item class="px-2 py-1" v-if="loggedWallet?.type === WalletType.Normal && !isPrfWallet && !managedBy" @click="changePasswordDialog = true">
+        <v-avatar class="my-0">
           <v-icon>
             mdi-shield-key-outline
           </v-icon>
-        </v-list-item-avatar>
-        <v-list-item-content class="py-0">
+        </v-avatar>
+        <div class="py-0 g-list-content">
           <v-list-item-title class="text-left">
             <h3 style="color: white; font-size: 16px;">{{ $t('settings.spendingSecuritySettings') }}</h3>
           </v-list-item-title>
           <v-list-item-subtitle class="text-left">
             {{ $t('settings.modifySpendingSecuritySettings') }}
           </v-list-item-subtitle>
-        </v-list-item-content>
-        <v-list-item-icon class="my-0" style="align-self: center">
-          <v-icon large>
+        </div>
+        <div class="my-0 g-list-icon" style="align-self: center">
+          <v-icon size="large">
             mdi-chevron-right
           </v-icon>
-        </v-list-item-icon>
+        </div>
+      </v-list-item>
+
+      <!-- An added account: its recovery phrase, password and lock are its account #0's -->
+      <v-list-item v-if="managedBy" class="px-2 py-1" :disabled="openingManagingWallet" @click="openManagingWallet">
+        <v-avatar class="my-0">
+          <v-icon>mdi-shield-lock-outline</v-icon>
+        </v-avatar>
+        <div class="py-0 g-list-content">
+          <v-list-item-title class="text-left">
+            <h3 class="t-body-lg">{{ $t('accounts.groupSecurity') }}</h3>
+          </v-list-item-title>
+          <v-list-item-subtitle class="text-left">
+            {{ $t('accounts.managedBy', { name: managedBy.name }) }}
+          </v-list-item-subtitle>
+        </div>
+        <div class="my-0 g-list-icon" style="align-self: center">
+          <v-icon size="large">mdi-chevron-right</v-icon>
+        </div>
       </v-list-item>
 
       <!-- Lock Settings (Unlock Method + Auto-Lock) -->
-      <v-list-item class="px-2 py-1" @click="handleLockSettingsClick">
-        <v-list-item-avatar class="my-0">
+      <v-list-item v-else class="px-2 py-1" @click="handleLockSettingsClick">
+        <v-avatar class="my-0">
           <!-- New Feature Notification Dot -->
           <NotificationDot
             :show="isFeatureNew('settings.security.lockSettings')"
@@ -151,8 +169,8 @@
               mdi-shield-lock-outline
             </v-icon>
           </NotificationDot>
-        </v-list-item-avatar>
-        <v-list-item-content class="py-0">
+        </v-avatar>
+        <div class="py-0 g-list-content">
           <v-list-item-title class="text-left">
             <h3 style="color: white; font-size: 16px;">
               {{ isPrfWallet ? $t('security.lockSettingsOnly') : $t('security.lockSettings') }}
@@ -166,30 +184,30 @@
               {{ $t('security.unlockMethod') }}: {{ unlockMethodText }} • {{ $t('security.autoLock') }}: {{ autoLockText }} • PassKey: {{ passKeyText }}
             </template>
           </v-list-item-subtitle>
-        </v-list-item-content>
-        <v-list-item-icon class="my-0" style="align-self: center">
-          <v-icon large>
+        </div>
+        <div class="my-0 g-list-icon" style="align-self: center">
+          <v-icon size="large">
             mdi-chevron-right
           </v-icon>
-        </v-list-item-icon>
+        </div>
       </v-list-item>
 
       <!-- Remote signing (cross-device) - flag-gated, Cardano software wallets -->
       <v-list-item v-if="canRemoteSigning" class="px-2 py-1" @click="handleRemoteSigningClick">
-        <v-list-item-avatar class="my-0">
+        <v-avatar class="my-0">
           <v-icon>mdi-cellphone-link</v-icon>
-        </v-list-item-avatar>
-        <v-list-item-content class="py-0">
+        </v-avatar>
+        <div class="py-0 g-list-content">
           <v-list-item-title class="text-left">
             <h3 style="color: white; font-size: 16px;">{{ $t('crossDevice.settings.title') }}</h3>
           </v-list-item-title>
           <v-list-item-subtitle class="text-left" :class="{ 'warning--text': remoteSigningNeedsProof }">
             {{ remoteSigningSubtitle }}
           </v-list-item-subtitle>
-        </v-list-item-content>
-        <v-list-item-icon class="my-0" style="align-self: center">
-          <v-icon large>mdi-chevron-right</v-icon>
-        </v-list-item-icon>
+        </div>
+        <div class="my-0 g-list-icon" style="align-self: center">
+          <v-icon size="large">mdi-chevron-right</v-icon>
+        </div>
       </v-list-item>
 
       <!-- Verify Address on Device (Hardware Wallets Only) -->
@@ -198,88 +216,88 @@
         class="px-2 py-1"
         @click="verifyAddressOnDevice"
       >
-        <v-list-item-avatar class="my-0">
+        <v-avatar class="my-0">
           <v-icon>
             mdi-shield-check
           </v-icon>
-        </v-list-item-avatar>
-        <v-list-item-content class="py-0">
+        </v-avatar>
+        <div class="py-0 g-list-content">
           <v-list-item-title class="text-left">
             <h3 style="color: white; font-size: 16px;">{{ $t('settings.verifyAddress') }}</h3>
           </v-list-item-title>
           <v-list-item-subtitle class="text-left">
             {{ $t('settings.verifyAddressOnDevice') }}
           </v-list-item-subtitle>
-        </v-list-item-content>
-        <v-list-item-icon class="my-0" style="align-self: center">
-          <v-icon large>
+        </div>
+        <div class="my-0 g-list-icon" style="align-self: center">
+          <v-icon size="large">
             mdi-chevron-right
           </v-icon>
-        </v-list-item-icon>
+        </div>
       </v-list-item>
 
       <!-- Two-Factor Authentication - DISABLED FOR NOW (see 2FA_IMPLEMENTATION_PLAN.md) -->
       <template v-if="false">
         <v-list-item class="px-2 py-1" @click="twoFactorDialog = true">
-          <v-list-item-avatar class="my-0">
+          <v-avatar class="my-0">
             <v-icon>
               mdi-two-factor-authentication
             </v-icon>
-          </v-list-item-avatar>
-          <v-list-item-content class="py-0">
+          </v-avatar>
+          <div class="py-0 g-list-content">
             <v-list-item-title class="text-left">
               <h3 style="color: white; font-size: 16px;">{{ $t('security.twoFactorAuth') }}</h3>
             </v-list-item-title>
             <v-list-item-subtitle class="text-left">
               {{ twoFactorEnabled ? $t('security.2FAEnabled') : $t('security.2FADisabled') }}
             </v-list-item-subtitle>
-          </v-list-item-content>
-          <v-list-item-icon class="my-0" style="align-self: center">
-            <v-icon large>
+          </div>
+          <div class="my-0 g-list-icon" style="align-self: center">
+            <v-icon size="large">
               mdi-chevron-right
             </v-icon>
-          </v-list-item-icon>
+          </div>
         </v-list-item>
 
         <v-divider />
       </template>
       <v-list-item>
-        <v-list-item-avatar size="30" class="my-0 ml-1 mr-5" tile>
-          <v-img :src="assets.cardanoShieldLogo" :alt="$t('common.cardanoShieldLogo')" contain />
-        </v-list-item-avatar>
-        <v-list-item-content>
+        <v-avatar size="30" class="my-0 ml-1 mr-5" rounded="0">
+          <v-img :src="assets.cardanoShieldLogo" :alt="$t('common.cardanoShieldLogo')"  />
+        </v-avatar>
+        <div class="g-list-content">
           <v-list-item-title class="text-left"><h2>Cardano Shield<v-icon>mdi-external-link</v-icon></h2></v-list-item-title>
-        </v-list-item-content>
+        </div>
       </v-list-item>
       <v-list-item class="px-2 py-1">
-        <v-list-item-avatar class="my-0">
+        <v-avatar class="my-0">
           <v-icon>
             mdi-security
           </v-icon>
-        </v-list-item-avatar>
-        <v-list-item-content class="py-0">
+        </v-avatar>
+        <div class="py-0 g-list-content">
           <v-list-item-title class="text-left">
             <h3 style="color: white; font-size: 16px;">{{ $t('settings.websiteProtection') }}</h3>
           </v-list-item-title>
           <v-list-item-subtitle class="text-left">
             {{ $t('settings.protectAgainstMalicious') }}
           </v-list-item-subtitle>
-        </v-list-item-content>
-        <v-list-item-action class="my-0">
-          <ToggleSwitch text-left="OFF" text-right="ON" font-size="10px" v-model="websiteProtection" />
-        </v-list-item-action>
+        </div>
+        <div class="my-0 g-list-action">
+          <ToggleSwitch text-left="OFF" text-right="ON" font-size="10px" v-model="websiteProtection" :label="$t('settings.websiteProtection')" />
+        </div>
       </v-list-item>
     </v-list>
 
     <!-- Verification Overlay -->
     <v-overlay
-      :value="showVerificationOverlay"
+      :model-value="showVerificationOverlay"
       opacity="0.95"
       z-index="9999"
     >
       <v-card class="verification-card px-3 pa-2 liquid-glass" elevation="8" max-width="400" rounded="lg">
         <v-card-title class="justify-center">
-          <v-icon left color="primary" large>mdi-lock-check</v-icon>
+          <v-icon start color="primary" size="large">mdi-lock-check</v-icon>
           {{ getVerifyTitle(unlockMethod) }}
         </v-card-title>
 
@@ -288,13 +306,13 @@
           <div v-if="unlockMethod === 'pin'" class="text-center">
             <v-card class="transparent" flat>
               <v-card-text class="text-center px-0">
-                <v-tooltip
+                <v-tooltip :open-on-hover="false" :open-on-focus="false" :open-on-click="false" location="top"
                   v-model="tooltip.enabled"
-                  top
+
                   color="red"
                 >
-                  <template v-slot:activator="{ }">
-                    <v-otp-input
+                  <template v-slot:activator="{ props: activatorProps }">
+                    <v-otp-input v-bind="activatorProps"
                       ref="verificationPinInput"
                       v-model="verificationInput"
                       :length="pinLength"
@@ -319,34 +337,34 @@
 
           <!-- Password Verification -->
           <div v-else-if="unlockMethod === 'password'">
-            <v-tooltip
+            <v-tooltip :open-on-hover="false" :open-on-focus="false" :open-on-click="false" location="top"
               v-model="tooltip.enabled"
-              top
+
               color="red"
             >
-              <template v-slot:activator="{ }">
-                <v-text-field
+              <template v-slot:activator="{ props: activatorProps }">
+                <v-text-field v-bind="activatorProps"
                   ref="verificationPasswordInput"
                   v-model="verificationInput"
                   :label="$t('security.spendingPassword')"
                   :type="showPassword ? 'text' : 'password'"
                   :rules="[rules.required()]"
-                  outlined
-                  dense
+                  variant="outlined"
+                  density="compact"
                   hide-details
                   :disabled="verifying"
                   @keydown.enter.stop="handleVerificationPasswordSubmit"
                 >
-                  <template v-slot:append>
+                  <template v-slot:append-inner>
                     <v-icon @click="showPassword = !showPassword" tabindex="-1">
                       {{ showPassword ? 'mdi-eye' : 'mdi-eye-off' }}
                     </v-icon>
                   </template>
-                  <template v-slot:append-outer>
+                  <template v-slot:append>
                     <v-btn
                       block
-                      outlined
-                      small
+                      variant="outlined"
+                      size="small"
                       color="primary"
                       class="ml-2 px-1"
                       style="height: 40px;"
@@ -368,8 +386,8 @@
           <!-- PassKey Option (if enabled) -->
           <div v-if="passKeyForUnlock && webAuthnCredentialId" class="text-center mt-4">
             <v-btn
-              small
-              text
+              size="small"
+              variant="text"
               color="primary"
               @click="handleVerificationPassKeyAuth"
               :loading="passKeyVerifying"
@@ -378,7 +396,7 @@
               <v-avatar size="18" class="mr-2">
                 <v-img
                   :src="assets.passKeySvg"
-                  contain
+
                   class="passkey-icon"
                   :style="{
                     width: '18px',
@@ -397,9 +415,9 @@
         <v-card-actions class="px-4 pb-4 pt-0">
           <v-btn
             block
-            text
+            variant="text"
             plain
-            small
+            size="small"
             @click="cancelVerification"
             :disabled="verifying"
             color="error"
@@ -429,10 +447,11 @@
 
     <!-- 2FA Dialog -->
     <TwoFactorSetupDialog v-model="twoFactorDialog" @updated="loadSecurityConfig" />
-  </v-tab-item>
+  </v-window-item>
 </template>
 <script setup lang="ts">
 import { useTranslation } from '@/shared/composables/useTranslation';
+import { passwordCheckFailure } from '@/shared/utils/passwordCheck';
 import { ref, computed, onMounted, nextTick, toRefs, watch } from 'vue';
 import BackupWalletDialog from '@/modules/navigation/dialogs/BackupWalletDialog.vue';
 import ChangePasswordDialog from '@/modules/dashboard/dialogs/ChangePasswordDialog.vue';
@@ -462,6 +481,8 @@ import rules from '@/utils/rules';
 import NotificationDot from '@/shared/components/NotificationDot.vue';
 import { isFeatureNew } from '@/shared/composables/useFeatureNotifications';
 import { getErrorMessage } from '@/shared/utils/errorHandler';
+import { geroStore } from '@/stores/geroStore';
+import { accountGroup, parentWallet, secretsWalletId } from '@/shared/utils/walletAccount';
 
 const { t } = useTranslation();
 const backupWalletDialog = ref<boolean>(false);
@@ -530,6 +551,22 @@ const getVerifyTitle = (method: string | null) => {
 
 const isPrfWallet = computed(() => loggedWallet.value?.encryptionMethod === 'prf');
 
+// An account added under another record keeps none of the group's secrets or
+// security settings: they are its account #0's, edited there.
+const managedBy = computed(() => (loggedWallet.value ? parentWallet(loggedWallet.value, geroStore.wallets) : null));
+const inAccountGroup = computed(() => !!loggedWallet.value && accountGroup(loggedWallet.value, geroStore.wallets).length > 1);
+const openingManagingWallet = ref(false);
+async function openManagingWallet() {
+  const wallet = managedBy.value;
+  if (!wallet || openingManagingWallet.value) return;
+  openingManagingWallet.value = true;
+  try {
+    await Messaging.sendToBackgroundFromOptions({ method: MessageTypes.LOGIN, data: { wallet } });
+  } finally {
+    openingManagingWallet.value = false;
+  }
+}
+
 // MPC "Sign in with Google" wallet: unlock is Google sign-in + the secret
 // chosen at creation, not a local unlock method / config-table passkey. The
 // lock-settings row therefore shows only the auto-lock summary (matching the
@@ -540,6 +577,14 @@ const isMpcWallet = computed(() => loggedWallet.value?.encryptionMethod === 'mpc
 const canBackup = computed(() => {
   return loggedWallet.value?.type === WalletType.Normal && WalletStore.hasBackup();
 });
+
+// The public key row: a Bitcoin wallet's key is a secp256k1 BIP32 account xpub, the
+// Cardano-family chains' an Ed25519 extended key. A Midnight wallet's publicKey is a
+// JSON of its addresses, not a key, so it gets no row.
+const showsPublicKey = computed(() => loggedWallet.value?.chain !== Blockchain.MIDNIGHT);
+const publicKeyKind = computed(() =>
+  loggedWallet.value?.chain === Blockchain.BITCOIN ? 'settings.bitcoinExtendedKey' : 'settings.ed25519ExtendedKey',
+);
 
 // Remote signing: shown for Cardano software wallets when the server flag is on.
 const canRemoteSigning = computed(() =>
@@ -647,11 +692,13 @@ const verifyAddressOnDevice = async () => {
     const accountIndex = 0;
     const addressIndex = 0;
     const isChange = false;
+    // The network picks the path's coin type: the device shows the address the wallet does.
+    const { network } = loggedWallet.value;
 
     if (loggedWallet.value.type === WalletType.Ledger) {
       // Verify address on Ledger
       const ledger = await import('@/shared/utils/ledger');
-      await ledger.default.verifyBitcoinAddress(addressType, accountIndex, addressIndex, isChange, true);
+      await ledger.default.verifyBitcoinAddress(addressType, accountIndex, addressIndex, isChange, true, network);
     } else if (loggedWallet.value.type === WalletType.Trezor) {
       // Verify address on Trezor
       const data = {
@@ -659,7 +706,8 @@ const verifyAddressOnDevice = async () => {
         addressType,
         accountIndex,
         addressIndex,
-        isChange
+        isChange,
+        network,
       };
       const response = (featureFlagsStore.state.flags.isTrezorWebUsbEnabled
         ? await dispatchTrezor(data)
@@ -678,13 +726,15 @@ const verifyAddressOnDevice = async () => {
   }
 };
 
-// Load security config from wallet database
+// Load security config from wallet database. An added account's lock settings
+// are its account #0's, so they are read from there, as the drawer and the lock
+// screen read them; the Remote Signing gate below verifies against the same.
 async function loadSecurityConfig() {
   try {
     if (!loggedWallet.value) return;
 
     const { getDb } = await import('@/db/wallet-db');
-    const db = await getDb(loggedWallet.value.id);
+    const db = await getDb(secretsWalletId(loggedWallet.value));
     const configTable = db.table('config');
 
     const unlockMethodConfig = await configTable.where({ key: 'unlockMethod' }).first();
@@ -756,7 +806,7 @@ async function startVerifiedOpen() {
     if (!wallet) return;
 
     const { getDb } = await import('@/db/wallet-db');
-    const db = await getDb(wallet.id);
+    const db = await getDb(secretsWalletId(wallet));
     const configTable = db.table('config');
     const pinLengthConfig = await configTable.where({ key: 'pinLength' }).first();
     pinLength.value = pinLengthConfig?.value || 6;
@@ -805,7 +855,7 @@ async function verifyCurrentMethod() {
     if (!wallet) throw new Error('No wallet logged in');
 
     const { getDb } = await import('@/db/wallet-db');
-    const db = await getDb(wallet.id);
+    const db = await getDb(secretsWalletId(wallet));
     const configTable = db.table('config');
 
     let isValid = false;
@@ -861,7 +911,7 @@ async function verifyCurrentMethod() {
           }) as BackgroundResponse<VerifyPasswordResponse>;
           isValid = passwordVerification.data.success;
           if (!isValid) {
-            tooltip.value.text = t('errors.wrongPassword');
+            tooltip.value.text = passwordCheckFailure(passwordVerification, t('errors.wrongPassword'));
             enableToolTip();
           }
         } catch (error) {
@@ -941,8 +991,8 @@ function cancelVerification() {
 
 const qrCodeRef = ref<HTMLElement|null>(null)
 
-// QR-center Gero logo, tinted per chain (Apex Prime teal / Vector orange).
-const qrLogo = computed(() => assets.resolveChainLogo(loggedWallet.value?.chain));
+// QR-center Gero logo.
+const qrLogo = computed(() => assets.geroLogo);
 
 const options = computed((): Partial<Options> => ({
   width: 170,
@@ -1009,43 +1059,44 @@ watch(showVerificationOverlay, async (newValue) => {
 });
 </script>
 <style scoped>
+/* Vuetify no longer scales nested SVGs to their avatar's dimensions. Keep
+   the complete QR viewBox visible instead of clipping its 170px drawing. */
+.security-public-key-qr :deep(svg) {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
 /* Make PIN password dots bigger and textboxes square */
-.verification-card ::v-deep .v-otp-input {
+.verification-card :deep(.v-otp-input) {
   display: inline-flex !important;
   justify-content: center;
   width: auto !important;
-  gap: 12px !important;
 }
 
-.verification-card ::v-deep .v-otp-input input {
-  font-size: 32px !important;
-  font-weight: bold !important;
-  width: 56px !important;
+.verification-card :deep(.v-otp-input__content) {
+  gap: 12px;
+  padding: 0;
+  width: auto;
+  max-width: none;
   height: 56px !important;
-  min-width: 56px !important;
+}
+
+.verification-card :deep(.v-otp-input .v-field) {
+  width: 56px !important;
+  min-width: 56px;
   max-width: 56px !important;
   flex: 0 0 56px !important;
   border-radius: 8px !important;
 }
 
-.verification-card ::v-deep .v-otp-input .v-input {
-  width: 56px !important;
-  max-width: 56px !important;
-  flex: 0 0 56px !important;
+.verification-card :deep(.v-otp-input__field) {
+  font-size: 32px !important;
+  font-weight: bold !important;
 }
 
-.verification-card ::v-deep .v-otp-input .v-input__control {
-  width: 56px !important;
-  max-width: 56px !important;
-}
-
-.verification-card ::v-deep .v-otp-input .v-input__slot {
-  width: 56px !important;
-  max-width: 56px !important;
-}
-
-/* Remove margin from append-outer slot */
-:deep(.v-input__append-outer) {
+/* The former append-outer slot is the native append cell. */
+:deep(.v-input__append) {
   margin: 0!important;
 }
 </style>

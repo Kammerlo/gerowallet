@@ -1,5 +1,5 @@
 <template>
-  <v-app dark>
+  <v-app>
     <notifications></notifications>
     <!-- Pushes that arrive while this page is focused (B8): top right, its own host. -->
     <NotifySnackbar />
@@ -61,22 +61,40 @@
     <!-- The bell's inbox (B-M3): the dashboard's notification centre in a sheet. Rows route on
          the panel's router where a page exists and hand over to the full dashboard otherwise. -->
     <BottomSheet v-model="showNotifications" height="85%">
-      <NotifyInbox surface="sidepanel" :open="showNotifications" @close="showNotifications = false" @settings="openDashboardSettings('notifications')" />
+      <NotifyInbox
+        surface="sidepanel"
+        :open="showNotifications"
+        :legacy-count="legacyCount"
+        @close="showNotifications = false"
+        @legacy="openDashboardCollectibles()"
+        @settings="openDashboardSettings('notifications')"
+      />
     </BottomSheet>
+
+    <!-- A broadcast announcement in full: opened from the inbox, a snackbar or `?announcement=<id>`. -->
+    <AnnouncementSheet v-if="hasActiveWallet && !isLocked" />
 
     <!-- Global, so every hardware-wallet signing path gets the "continue on
          your device" prompt without each sheet re-declaring it. -->
     <HardwareSignPrompt />
+    <!-- One-time "Restart your local proof server" notice (proofServerRestartNotice.ts),
+         here too for people who only use the side panel; waits behind the open sheets. -->
+    <ProofServerRestartNotice
+      v-if="hasActiveWallet && !isLocked"
+      :suppressed="showWalletSwitcher || showNotifications || dappRequestPending || announcementOpen"
+    />
     <!-- In-app toast for a push that arrives while the panel is focused (B8). -->
 
   </v-app>
 </template>
 <script setup lang="ts">
-import { ref, computed, watch, getCurrentInstance } from 'vue';
+import { ref, computed, watch } from 'vue';
+import i18n, { updateI18nLocale } from '@/plugins/i18n';
 import { geroStore } from '@/stores/geroStore';
 import { walletStore } from '@/stores/walletStore';
 import { Messaging } from '@/chrome/messaging';
 import { MessageTypes } from '@/models/MessageTypes';
+import ProofServerRestartNotice from '@/modules/midnight/ProofServerRestartNotice.vue';
 import MiniLayout from './layouts/MiniLayout.vue';
 import NoWalletScreen from './components/NoWalletScreen.vue';
 import WalletSelector from './components/WalletSelector.vue';
@@ -84,14 +102,22 @@ import LockScreen from './components/LockScreen.vue';
 import DAppOverlay from './components/DAppOverlay.vue';
 import PendingRequestBanner from './components/PendingRequestBanner.vue';
 import BottomSheet from './components/BottomSheet.vue';
-import { initDappRequestHub } from './services/dappRequestHub';
+import AnnouncementSheet from './components/AnnouncementSheet.vue';
+import { announcementsStore } from '@/stores/announcementsStore';
+import { hub, initDappRequestHub } from './services/dappRequestHub';
 import HardwareSignPrompt from '@/shared/components/HardwareSignPrompt.vue';
 import { useTranslation } from '@/shared/composables/useTranslation';
 import NotifySnackbar from '@/shared/components/NotifySnackbar.vue';
 import NotifyInbox from '@/shared/components/NotifyInbox.vue';
+import { useLegacyListings } from '@/shared/composables/useLegacyListings';
+import { useAvailableWallets } from '@/shared/composables/useAvailableWallets';
+import { openFullDashboard } from '@/shared/utils/openFullDashboard';
 import { useNotifyPresent } from '@/shared/composables/useNotifyPresent';
 import { Wallet } from '@/models/types';
+import { secretsWallet, secretsWalletId } from '@/shared/utils/walletAccount';
 import { useChainContext } from './composables/useChainContext';
+import { useMidnightTokenCatalog } from '@/shared/composables/useMidnightTokenCatalog';
+import { requestSettingsTabOnLoad } from '@/services/notify/notifyStorage';
 
 const { t } = useTranslation();
 // Answer the worker's NOTIFY_PRESENT when the panel is the focused page (B8).
@@ -100,6 +126,8 @@ useNotifyPresent('sidepanel');
 // Initialize chain context — applies CSS variables for the active wallet's theme.
 // Other components that call useChainContext() reuse the singleton CSS-variable watcher.
 useChainContext();
+// Token names on Midnight screens come from Nexus's catalog (midnightTokenCatalog.ts).
+useMidnightTokenCatalog();
 
 // Panel-lifetime dApp port: must outlive lock/logout so requests park instead
 // of being rejected when the overlay unmounts.
@@ -107,13 +135,25 @@ initDappRequestHub();
 
 const showWalletSwitcher = ref(false);
 const showNotifications = ref(false);
+// Items stuck on a closed marketplace (NFT rescue): the inbox's "Needs you" row. Calling the
+// composable here starts its lookup with the panel; opening the sheet asks again (it also retries
+// a failed lookup). The lookup is off (count 0) unless the isNftMarketEnabled flag is on and the
+// logged wallet is Cardano mainnet.
+const { count: legacyCount, refresh: refreshLegacyListings } = useLegacyListings();
+watch(showNotifications, (isOpen) => { if (isOpen) void refreshLegacyListings(); });
 // When set, a full-screen pre-switch unlock overlay is shown for this target MPC
 // wallet — we authenticate it (Google + passkey/password) BEFORE switching, so the
 // current wallet stays active until the switch actually completes.
 const pendingSwitchWallet = ref<Wallet | null>(null);
 
-const hasWallets = computed(() => Object.keys(geroStore.wallets || {}).length > 0);
+// The same rule as the wallet list this screen then shows (WalletSelector): a
+// stored wallet the list hides must not count as "a wallet exists".
+const { hasWallets } = useAvailableWallets();
 const hasActiveWallet = computed(() => !!walletStore.loggedWallet);
+/** A DApp request is waiting for approval: the restart notice never opens over it. */
+const dappRequestPending = computed(() => !!hub.currentRequest.value || hub.requestQueue.value.length > 0);
+// An announcement opened in full (AnnouncementSheet): the notice waits behind it too.
+const announcementOpen = computed(() => announcementsStore.state.openId !== null);
 const isLocked = computed(() => walletStore.isLocked);
 // No Gero Companion dock here by design: the mini panel is ~360px of
 // single-purpose surface, and a fixed FAB parked over it covered the very
@@ -121,21 +161,11 @@ const isLocked = computed(() => walletStore.isLocked);
 // Support lives on the full dashboard only (see options/App.vue).
 
 // Watch locale changes from geroStore
-const vmProxy = getCurrentInstance()!.proxy;
 watch(() => geroStore.config?.locale, async (newLocale, oldLocale) => {
-  if (!newLocale || !vmProxy.$i18n) return;
-  if (vmProxy.$i18n.locale === newLocale) return;
-  if (!oldLocale && newLocale === 'us' && vmProxy.$i18n.locale !== 'us') return;
-
-  const { loadLanguage } = await import('@/plugins/i18n');
-  try {
-    await loadLanguage(newLocale);
-    vmProxy.$i18n.locale = newLocale;
-  } catch (error) {
-    console.error(`Failed to load language ${newLocale}:`, error);
-  }
-}, { immediate: true, deep: true });
-
+  if (!newLocale || i18n.locale === newLocale) return;
+  if (!oldLocale && newLocale === 'us' && i18n.locale !== 'us') return;
+  await updateI18nLocale(newLocale);
+}, { immediate: true });
 // Login was the single most-repeated moment in the panel with zero feedback
 // — tapping a wallet did nothing visible until the whole screen swapped out
 // from under the logged-in branch (or never did, on failure, with only a
@@ -168,6 +198,15 @@ async function doLogin(wallet: Wallet): Promise<boolean> {
   }
 }
 
+/**
+ * An account of the unlocked wallet: the accounts of one Google wallet share its
+ * session, so switching between them needs no new sign-in.
+ */
+function inUnlockedGroup(wallet: Wallet): boolean {
+  const logged = walletStore.loggedWallet;
+  return !!logged && !walletStore.isLocked && secretsWallet(wallet, geroStore.wallets).id === secretsWalletId(logged);
+}
+
 async function onWalletSelect(wallet: Wallet) {
   // Already the active, unlocked wallet → nothing to do.
   if (wallet.id === walletStore.loggedWallet?.id && !walletStore.isLocked) {
@@ -178,7 +217,7 @@ async function onWalletSelect(wallet: Wallet) {
   // pre-switch unlock overlay (Google + passkey/password) which reconstructs the
   // target's key WITHOUT logging out the current wallet. onSwitchUnlocked then does
   // the real LOGIN; cancel keeps the current wallet. Non-MPC wallets log in directly.
-  if (wallet.encryptionMethod === 'mpc') {
+  if (wallet.encryptionMethod === 'mpc' && !inUnlockedGroup(wallet)) {
     showWalletSwitcher.value = false;
     pendingSwitchWallet.value = wallet;
     return;
@@ -193,7 +232,7 @@ async function onWalletSelect(wallet: Wallet) {
 // banner, before either could ever be seen from the switcher path.
 async function onWalletSwitch(wallet: Wallet) {
   if (
-    wallet.encryptionMethod === 'mpc' ||
+    (wallet.encryptionMethod === 'mpc' && !inUnlockedGroup(wallet)) ||
     (wallet.id === walletStore.loggedWallet?.id && !walletStore.isLocked)
   ) {
     await onWalletSelect(wallet);
@@ -208,9 +247,19 @@ async function onSwitchUnlocked(wallet: Wallet) {
   await doLogin(wallet);
 }
 
+/**
+ * The inbox row for stuck items: the card that gets them back lives on the full dashboard, at
+ * Portfolio -> Collectibles. An open dashboard tab is sent there too (forceNavigate), since the
+ * whole point of the click is to land on that view.
+ */
+function openDashboardCollectibles() {
+  showNotifications.value = false;
+  void openFullDashboard('#/?view=collectibles', true);
+}
+
 /** Open the full dashboard's settings dialog, on a given tab when asked (the bell's Settings link). */
 function openDashboardSettings(tab?: string) {
-  chrome.storage.local.set({ openSettingsOnLoad: tab ? { tab } : true });
+  void requestSettingsTabOnLoad(tab ? { tab } : true);
   const dashboardUrl = chrome.runtime.getURL('index.html');
   try {
     chrome.tabs.query({ url: `${dashboardUrl}*` }, (tabs) => {

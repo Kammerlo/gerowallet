@@ -61,7 +61,6 @@ function buildCSP(dev: boolean): string {
     'https://media.bringweb3.io/',
     'https://api.bringweb3.io/',
     'https://api.cardanoshield.com/api/',
-    'https://connect.trezor.io',
     // Strike Finance (perpetuals)
     'https://api.strikefinance.org',
     'https://api-v2.strikefinance.org',
@@ -74,16 +73,12 @@ function buildCSP(dev: boolean): string {
     // overridable per environment and the intent should be visible here.
     'https://support.gerowallet.io',
     'wss://support.gerowallet.io',
-    // Midnight mainnet/preprod: the SDK's UnshieldedWallet/DustWallet/
+    // Midnight mainnet/preprod/preview: the SDK's UnshieldedWallet/DustWallet/
     // ShieldedWallet sync goes through gero-sync's indexer relay
     // (sync.gerowallet.io, covered by *.gerowallet.io above). Gero's indexer
     // and node are private, and the extension no longer talks to the
-    // Foundation (*.midnight.network) or Blockfrost Midnight endpoints.
-    // Stagenet moved off midnight.network; keep the direct SDK endpoints usable.
-    'https://rpc.stagenet.shielded.tools',
-    'wss://rpc.stagenet.shielded.tools',
-    'https://indexer.stagenet.shielded.tools',
-    'wss://indexer.stagenet.shielded.tools',
+    // Foundation (*.midnight.network) or Blockfrost Midnight endpoints. The
+    // retired Stagenet's direct hosts (shielded.tools) are gone with it.
     // Arkhia zkPaaS (hosted Midnight proof server) — extension-page health
     // checks + BG proving fetches. Wildcard covers the starter tier plus any
     // other plan subdomain a user's project lands on; .network is Arkhia's
@@ -115,8 +110,8 @@ function buildCSP(dev: boolean): string {
           'ws://*.gerowallet.io',
           'https://fastly.jsdelivr.net/npm/@sec-ant/zxing-wasm@2.1.5/dist/reader/zxing_reader.wasm',
         ]
-      // Local Midnight proof servers: ledger 8 (mainnet, preprod) on 6300 and
-      // ledger 9 (stagenet) on 6301. Loopback only; the wallet refuses a
+      // Local Midnight proof servers, by the ledger the chain runs: ledger 9
+      // (mainnet, preprod, Preview) on 6301, ledger 8 on 6300. Loopback only; the wallet refuses a
       // "local" prover anywhere else (PRIV-01).
       : ['ws://127.0.0.1:*', 'http://localhost:6300', 'http://127.0.0.1:6300', 'http://localhost:6301', 'http://127.0.0.1:6301']),
     // SPO Node Monitor (Cloudflare Tunnel)
@@ -161,7 +156,6 @@ function buildCSP(dev: boolean): string {
   const frameSrc = [
     ...(dev ? ['http://localhost:*'] : ['https://api.gerowallet.io/', 'https://guardarian.com/']),
     'https://*.moonpay.com/',
-    'https://connect.trezor.io/',
     // Gero Card registration (Zione) and the Zoho form it submits to inside the frame.
     'https://zione.com/',
     'https://forms.zohopublic.eu/',
@@ -183,6 +177,11 @@ function buildCSP(dev: boolean): string {
     `frame-src ${frameSrc.join(' ')}`,
     `media-src ${mediaSrc.join(' ')}`,
     `object-src 'self'`,
+    // No extension page submits a native form or needs a <base>: anything
+    // injected into a page must not be able to post a form off-extension or
+    // re-point relative URLs.
+    `form-action 'none'`,
+    `base-uri 'none'`,
   ].join('; ');
 }
 
@@ -252,7 +251,19 @@ async function getManifest() {
       'identity',
       'sidePanel',
       'declarativeNetRequest',
+      // The on-device Midnight prover runs in a Worker inside an offscreen
+      // document (src/chains/midnight/midnightDeviceProver.ts).
+      'offscreen',
     ],
+    // Gero Prover, the desktop helper that makes Midnight proofs natively on this
+    // computer (src/chains/midnight/midnightHelperProver.ts), is reached over Chrome
+    // native messaging. OPTIONAL on purpose: adding a required permission that has a
+    // warning disables the extension for every installed user until they accept it,
+    // while an optional one changes nothing until the user asks for it. It is
+    // requested from the Proof server page (a click), only with the default-off
+    // isGeroProverEnabled flag on. The helper's own host manifest names this
+    // extension's id as its only allowed caller.
+    optional_permissions: ['nativeMessaging'],
     // The MoonPay frame-header rule is a SESSION rule scoped to frames this
     // extension initiates (src/chrome/moonpayFrameRule.ts), not a static ruleset:
     // a static rule can't name the runtime extension id, and without that
@@ -270,11 +281,10 @@ async function getManifest() {
           '<all_urls>',
         ],
         // Don't inject the wallet-standard/dApp provider into Trezor's own Suite:
-        // connect-webextension (coreMode 'suite-web') drives a suite.trezor.io
-        // connect-popup tab, and injecting window.cardano there disrupts its handshake.
+        // Trezor Connect 10 drives a suite.trezor.io connect-popup tab, and
+        // injecting window.cardano there disrupts its handshake.
         exclude_matches: [
           'https://suite.trezor.io/*',
-          'https://connect.trezor.io/*',
         ],
         js: [ 'content/content.js' ],
         run_at: "document_start",
@@ -283,6 +293,14 @@ async function getManifest() {
     ],
     side_panel: {
       default_path: 'sidepanel/index.html',
+    },
+    // Trezor Connect 10 (src/shared/utils/trezor.ts): when Suite desktop is not
+    // running, Connect opens Suite Web and Suite Web answers through
+    // runtime.sendMessage. Only that origin; declaring the key also stops other
+    // extensions from messaging this one, and nothing here relies on that.
+    // (Suite desktop is reached over ws://127.0.0.1, already in connect-src.)
+    externally_connectable: {
+      matches: ['https://suite.trezor.io/*'],
     },
     content_security_policy: {
       extension_pages: buildCSP(isDev),

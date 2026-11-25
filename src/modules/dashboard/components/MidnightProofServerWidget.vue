@@ -4,7 +4,7 @@
          Recent Transactions "View all" link pattern, tokenized). -->
     <div class="ps-widget__head">
       <div class="ps-widget__title t-label">
-        <v-icon x-small class="mr-1">mdi-server-security</v-icon>
+        <v-icon size="x-small" class="mr-1">mdi-server-security</v-icon>
         {{ t('midnight.proofServerPage.title') }}
       </div>
       <router-link to="/proof-server" class="ps-widget__link">
@@ -99,6 +99,7 @@ const statusValue = computed(() => {
   if (healthStatus.value === 'detected') return t('midnight.proofServerPage.statusDetectedShort');
   if (healthStatus.value === 'notDetected') return t('midnight.proofServer.statusNotDetected');
   if (healthStatus.value === 'notConfigured') return t('midnight.proofServerPage.statusNotConfiguredShort');
+  if (healthStatus.value === 'wrongVersion') return t('midnight.proofServerPage.statusWrongVersionShort');
   return t('midnight.proofServer.statusChecking');
 });
 const statusClass = computed(() => (

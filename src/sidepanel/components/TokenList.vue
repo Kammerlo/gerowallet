@@ -8,9 +8,9 @@
           <img :src="midnightLogo" alt="NIGHT" style="width: 24px; height: 24px" />
         </v-avatar>
         <div class="token-info">
-          <div class="token-name text-body-2 white--text text-truncate" style="font-weight: 600">
+          <div class="token-name text-body-2 text-truncate" style="font-weight: 600">
             {{ nightTicker }}
-            <v-icon x-small color="primary" class="ml-1" style="margin-top: -2px">mdi-check-decagram</v-icon>
+            <v-icon size="x-small" color="primary" class="ml-1" style="margin-top: -2px">mdi-check-decagram</v-icon>
           </div>
           <div class="token-amount text-caption grey--text">
             {{ hideBalances ? '••••••' : formattedNightBalance }}
@@ -34,14 +34,14 @@
           <v-icon v-else size="20" color="grey">mdi-circle-multiple-outline</v-icon>
         </v-avatar>
         <div class="token-info">
-          <div class="token-name text-body-2 white--text text-truncate" style="font-weight: 600">{{ row.ticker }}</div>
+          <div class="token-name text-body-2 text-truncate" style="font-weight: 600">{{ row.ticker }}</div>
           <div class="token-amount text-caption grey--text">
             {{ hideBalances ? '••••••' : row.balanceFormatted }}
           </div>
         </div>
       </div>
       <div class="token-right">
-        <div v-if="row.valueFormatted" class="token-value text-body-2 white--text">
+        <div v-if="row.valueFormatted" class="token-value text-body-2">
           {{ hideBalances ? '$•••' : row.valueFormatted }}
         </div>
         <div v-else class="token-value text-body-2 grey--text">--</div>
@@ -64,9 +64,9 @@
           <img :src="nativeLogo" :alt="nativeTicker" />
         </v-avatar>
         <div class="token-info">
-          <div class="token-name text-body-2 white--text text-truncate" style="font-weight: 600">
+          <div class="token-name text-body-2 text-truncate" style="font-weight: 600">
             {{ nativeTicker }}
-            <v-icon x-small color="primary" class="ml-1" style="margin-top: -2px">mdi-check-decagram</v-icon>
+            <v-icon size="x-small" color="primary" class="ml-1" style="margin-top: -2px">mdi-check-decagram</v-icon>
           </div>
           <div class="token-amount text-caption grey--text">
             {{ hideBalances ? '••••••' : formattedAdaBalance }}
@@ -74,7 +74,7 @@
         </div>
       </div>
       <div class="token-right">
-        <div class="token-value text-body-2 white--text" v-if="adaFiatValue">
+        <div class="token-value text-body-2" v-if="adaFiatValue">
           {{ hideBalances ? '$•••' : formattedAdaFiat }}
         </div>
         <div class="token-value text-body-2 grey--text" v-else>--</div>
@@ -107,27 +107,28 @@
             <v-icon v-else size="20" color="var(--g-text-3)">mdi-circle-outline</v-icon>
           </v-avatar>
           <div class="token-info">
-            <div class="token-name text-body-2 white--text text-truncate">
-              {{ getTokenName(token) }}
-              <v-tooltip v-if="token.isProgrammable" top :open-delay="300" content-class="custom-tooltip">
-                <template v-slot:activator="{ on, attrs }">
+            <!-- Only the name truncates: the lock or check sits outside the ellipsis, so a long
+                 name ("Minswap Dummy Test") no longer cuts its badge off with it. The flex row
+                 centres the icon, so it needs no nudge: with the old -2px it sat 1px higher
+                 than in the inline layout it replaced. -->
+            <div class="token-name token-name-row text-body-2">
+              <span class="text-truncate">{{ getTokenName(token) }}</span>
+              <v-tooltip location="top" v-if="token.isProgrammable && token.cip113Registered"  :open-delay="300" content-class="custom-tooltip">
+                <template v-slot:activator="{ props: activatorProps }">
                   <v-icon
-                    x-small
+                    size="x-small"
                     color="var(--g-warning)"
-                    class="ml-1"
-                    style="margin-top: -2px"
-                    v-bind="attrs"
-                    v-on="on"
+                    class="ml-1 flex-shrink-0"
+                    v-bind="activatorProps"
                   >mdi-lock-outline</v-icon>
                 </template>
                 {{ $t(programmableTooltipKey(token.unit)) }}
               </v-tooltip>
               <v-icon
                 v-else-if="token.verified"
-                x-small
+                size="x-small"
                 color="primary"
-                class="ml-1"
-                style="margin-top: -2px"
+                class="ml-1 flex-shrink-0"
               >mdi-check-decagram</v-icon>
             </div>
             <div v-if="isConfidential(token) && !hideBalances" class="token-amount confidential-amount text-caption grey--text">
@@ -135,7 +136,7 @@
                 {{ formatRevealed(token) }}
               </template>
               <template v-else>
-                <v-icon x-small class="grey--text">mdi-eye-off-outline</v-icon>
+                <v-icon size="x-small" class="grey--text">mdi-eye-off-outline</v-icon>
                 <span>{{ $t('confidentialReveal.hidden', { count: token.confidentialNotes }) }}</span>
                 <a class="reveal-link primary--text" @click.stop="revealOpen = true">{{ $t('confidentialReveal.reveal') }}</a>
               </template>
@@ -146,7 +147,7 @@
           </div>
         </div>
         <div class="token-right">
-          <div class="token-value text-body-2 white--text" v-if="getTokenPrice(token)">
+          <div class="token-value text-body-2" v-if="getTokenPrice(token)">
             {{ hideBalances ? '$•••' : formatFiatValue(token) }}
           </div>
           <div class="token-value text-body-2 grey--text" v-else>--</div>
@@ -164,8 +165,8 @@
     <!-- The lock icon on a row says a token is different; this says what to do about it.
          Shown only when the wallet actually holds one, so it never becomes chrome. -->
     <div v-if="hasProgrammableHoldings" class="programmable-note text-caption">
-      <v-icon x-small color="var(--g-warning)" class="mr-1">mdi-lock-outline</v-icon>
-      {{ $t('programmableTokens.listFootnote') }}
+      <v-icon size="x-small" color="var(--g-warning)" class="mr-1">mdi-lock-outline</v-icon>
+      {{ $t(programmableListFootnoteKey()) }}
     </div>
     <ConfidentialRevealDialog v-if="canReveal" v-model="revealOpen" />
 
@@ -180,7 +181,7 @@
 
 <script setup lang="ts">
 import { computed, ref, toRefs } from 'vue';
-import { programmableTooltipKey } from '@/shared/utils/programmableTokenDisplay';
+import { programmableListFootnoteKey, programmableTooltipKey } from '@/shared/utils/programmableTokenDisplay';
 import { canDeriveConfidentialViewingKey } from '@/services/cip9001/encryptionKeysRequest';
 import { revealedFor } from '@/modules/cip9002/composables/useConfidentialReveal';
 import { formatUnits } from '@/shared/utils/formatUnits';
@@ -200,15 +201,15 @@ import { MIDNIGHT_DECIMALS } from '@/chains/midnight/midnightTypes';
 import { midnightTokenBalances } from '@/chains/midnight/midnightTokenBalances';
 import { midnightTokenMeta } from '@/chains/midnight/midnightTokenRegistry';
 import { getTokenByUnit } from '@/modules/market/composables/useMarketData';
-import { formatUsd } from '@/shared/utils/format';
+import { formatTokenQuantity, formatUsd } from '@/shared/utils/format';
+import { listedTokens, tokenRowDecimals } from '../composables/listedTokens';
 import { useTranslation } from '@/shared/composables/useTranslation';
 
 const { t } = useTranslation();
 const adaLogo = assetsUtil.cardanoBlueLogo;
 
-// Native currency of the logged wallet's chain. Apex Fusion runs on an
-// ADA-denominated (lovelace) ledger but brands its unit AP3X, so the pinned
-// native row must show the chain's ticker + mark, not a hardcoded ADA.
+// Native currency of the logged wallet's chain: the pinned native row shows
+// the chain's ticker + mark, not a hardcoded ADA.
 const nativeTicker = computed(() =>
   networks.resolveCurrencyTicker(walletStore.loggedWallet?.chain ?? '', walletStore.loggedWallet?.network ?? '') || 'ADA');
 const nativeLogo = computed(() =>
@@ -305,6 +306,8 @@ interface TokenLike {
   verified?: boolean;
   isScam?: boolean;
   isProgrammable?: boolean;
+  /** Locked at the PLB address AND listed in the CIP-113 registry (issue 1267). */
+  cip113Registered?: boolean;
   metadata?: TokenMetadata;
   [key: string]: unknown;
 }
@@ -391,26 +394,14 @@ const adaToken = computed(() => ({
   change: adaPriceChange.value,
 }));
 
-// Use walletStore.tokens (enriched with img, verified, isScam from resolver)
-// Filter out: native ADA (shown in BalanceSection), scam tokens, unverified tokens
-const filteredTokens = computed(() => {
-  if (!rawTokens.value) return [];
-
-  // Programmable tokens are exempt from verified-only: inherently unverified.
-  return ([
-    ...Object.values(rawTokens.value),
-    ...Object.values(rawProgrammableTokens.value || {}),
-  ] as TokenLike[])
-    .filter((token: TokenLike) => {
-      if (token.policy_id === '') return false;
-      if (token.isScam) return false;
-      if (!token.verified && !token.isProgrammable) return false;
-      return true;
-    })
-    .sort((a: TokenLike, b: TokenLike) => {
-      return getTokenFiatValue(b) - getTokenFiatValue(a);
-    });
-});
+// walletStore.tokens (enriched with img, verified, isScam from resolver) plus the CIP-113
+// holdings, filtered by the rule HomePage's header count uses too (listedTokens).
+const filteredTokens = computed(() =>
+  listedTokens(
+    rawTokens.value as Record<string, TokenLike> | null,
+    rawProgrammableTokens.value as Record<string, TokenLike> | null,
+  ).sort((a: TokenLike, b: TokenLike) => getTokenFiatValue(b) - getTokenFiatValue(a)),
+);
 
 // A truly empty wallet holds no ADA and no other tokens. In that case we hide
 // the pinned ADA-0 row and show a single empty state instead of a "0" holding.
@@ -443,22 +434,17 @@ function getTokenChange(token: TokenLike): number | null {
 function getTokenFiatValue(token: TokenLike): number {
   const price = getTokenPrice(token);
   if (!price) return 0;
-  const decimals = token.metadata?.decimals ?? 0;
+  const decimals = tokenRowDecimals(token) ?? 0;
   let amount = Number(token.quantity || 0);
   if (decimals > 0) amount = amount / Math.pow(10, decimals);
   return amount * price;
 }
 
 function formatTokenAmount(token: TokenLike): string {
-  const decimals = token.metadata?.decimals ?? 0;
+  const decimals = tokenRowDecimals(token) ?? 0;
   let amount = Number(token.quantity || 0);
   if (decimals > 0) amount = amount / Math.pow(10, decimals);
-  if (amount === 0) return '0';
-  if (amount < 0.001) return '<0.001';
-  return amount.toLocaleString('en-US', {
-    minimumFractionDigits: 0,
-    maximumFractionDigits: amount < 1 ? 6 : 2,
-  });
+  return formatTokenQuantity(amount, decimals);
 }
 
 function formatFiatValue(token: TokenLike): string {
@@ -564,7 +550,13 @@ function onImgError(event: Event) {
 .token-name {
   font-size: 13px !important;
   font-weight: 500;
+  color: var(--g-text-1);
   max-width: 140px;
+}
+
+.token-name-row {
+  display: flex;
+  align-items: center;
 }
 
 .token-amount {
@@ -583,6 +575,7 @@ function onImgError(event: Event) {
 .token-value {
   font-size: 13px !important;
   font-weight: 500;
+  color: var(--g-text-1);
 }
 
 .token-change {

@@ -34,15 +34,15 @@
       <div class="flex-grow-1">
         <div class="d-flex align-center">
           <span class="text-h6 font-weight-bold mr-2">{{ token.ticker }}</span>
-          <v-icon v-if="token.verified" small color="primary" class="mr-1">mdi-check-decagram</v-icon>
-          <v-tooltip v-if="isProgrammableRow(token)" top :open-delay="300" content-class="custom-tooltip">
-            <template v-slot:activator="{ on, attrs }">
+          <v-icon v-if="token.verified" size="small" color="primary" class="mr-1">mdi-check-decagram</v-icon>
+          <v-tooltip location="top" v-if="isCip113BadgeRow(token)"  :open-delay="300" content-class="custom-tooltip">
+            <template v-slot:activator="{ props: activatorProps }">
               <v-chip
-                x-small label
+                size="x-small" label
                 class="mr-1 flex-shrink-0"
                 style="height: 16px; font-size: 10px; padding: 0 5px; color: var(--g-warning); background: var(--g-warning-fill); border: 1px solid var(--g-warning-line);"
-                v-bind="attrs"
-                v-on="on"
+                v-bind="activatorProps"
+
               >
                 {{ $t('programmableTokens.badge') }}
               </v-chip>
@@ -52,15 +52,15 @@
         </div>
         <span class="text--secondary text-caption">{{ token.name }}</span>
       </div>
-      <v-btn icon small @click="toggleWatch(token.unit)" class="mr-1">
+      <v-btn icon variant="text" size="small" @click="toggleWatch(token.unit)" class="mr-1">
         <v-icon :color="isWatched(token.unit) ? 'amber' : ''">
           {{ isWatched(token.unit) ? 'mdi-star' : 'mdi-star-outline' }}
         </v-icon>
       </v-btn>
-      <v-btn icon small @click="openExplorer" class="mr-1">
-        <v-icon small>mdi-open-in-new</v-icon>
+      <v-btn v-if="tokenExplorerUrl" icon variant="text" size="small" @click="openExplorer" class="mr-1">
+        <v-icon size="small">mdi-open-in-new</v-icon>
       </v-btn>
-      <v-btn icon small @click="$emit('close')">
+      <v-btn icon variant="text" size="small" @click="$emit('close')">
         <v-icon>mdi-close</v-icon>
       </v-btn>
     </div>
@@ -93,7 +93,7 @@
             :title="dustRegTxHash"
           >
             {{ shortTx(dustRegTxHash) }}
-            <v-icon x-small>mdi-open-in-new</v-icon>
+            <v-icon size="x-small">mdi-open-in-new</v-icon>
           </a>
         </div>
 
@@ -141,11 +141,11 @@
 
             <!-- TA Indicator toggles -->
             <div class="d-flex align-center" style="gap: 2px">
-              <v-tooltip bottom :open-delay="300" content-class="custom-tooltip" v-for="ind in indicatorOptions" :key="ind.value">
-                <template v-slot:activator="{ on, attrs }">
+              <v-tooltip location="bottom"  :open-delay="300" content-class="custom-tooltip" v-for="ind in indicatorOptions" :key="ind.value">
+                <template v-slot:activator="{ props: activatorProps }">
                   <span
-                    v-bind="attrs"
-                    v-on="on"
+                    v-bind="activatorProps"
+
                     class="ind-btn"
                     :class="{ active: activeIndicators.includes(ind.value) }"
                     @click="toggleIndicator(ind.value)"
@@ -164,7 +164,7 @@
           </div>
           <template v-else>
             <div v-if="staleDataWarning" class="stale-warning">
-              <v-icon x-small color="warning" class="mr-1">mdi-alert-outline</v-icon>
+              <v-icon size="x-small" color="warning" class="mr-1">mdi-alert-outline</v-icon>
               {{ staleDataWarning }}
             </div>
             <TechnicalAnalysisChart
@@ -177,7 +177,7 @@
         </div>
 
         <!-- Buy vs Sell Volume (Cardano DEX data only) -->
-        <div v-if="!isApex" class="pt-2">
+        <div class="pt-2">
           <BuySellVolume
             v-if="tokenPolicyId && tokenAssetName"
             :policy-id="tokenPolicyId"
@@ -186,7 +186,7 @@
         </div>
 
         <!-- Recent Trades (Cardano DEX data only) -->
-        <div v-if="!isApex" class="pt-2">
+        <div class="pt-2">
           <RecentTrades
             v-if="tokenPolicyId && tokenAssetName"
             :policy-id="tokenPolicyId"
@@ -198,12 +198,12 @@
       <!-- ═══ RIGHT COLUMN: Swap/Depth tabs + Token Info ═══ -->
       <div class="right-col">
         <!-- Right column tabs -->
-        <v-tabs v-model="rightTab" dense background-color="transparent" height="28" class="detail-sub-tabs mb-3">
+        <v-tabs v-model="rightTab" density="compact" bg-color="transparent" height="28" class="detail-sub-tabs mb-3">
           <!-- Shown for a programmable token too: rightTab defaults here, and this is
                where the reason the widget is suppressed gets explained. -->
-          <v-tab tab-value="swap">{{ $t('market.swap') }}</v-tab>
-          <v-tab tab-value="depth">{{ $t('market.depth') }}</v-tab>
-          <v-tab v-if="!isApex && token.unit !== 'lovelace'" tab-value="markets">{{ $t('market.markets') }}</v-tab>
+          <v-tab value="swap">{{ $t('market.swap') }}</v-tab>
+          <v-tab value="depth">{{ $t('market.depth') }}</v-tab>
+          <v-tab v-if="token.unit !== 'lovelace'" value="markets">{{ $t('market.markets') }}</v-tab>
         </v-tabs>
 
         <!-- Swap tab -->
@@ -212,7 +212,7 @@
           <!-- GeroSwapEmbed (Cardano DEX only). Never for a CIP-113 token: moving one
                needs the transfer-logic script and directory proofs, which ordinary DEX
                routing cannot supply, so the swap could only fail. -->
-          <div v-if="!isApex && token.unit !== 'lovelace' && !isProgrammableRow(token)" class="swap-shell">
+          <div v-if="token.unit !== 'lovelace' && !isProgrammableRow(token)" class="swap-shell">
             <GeroSwapEmbed
               :token-out="token.unit"
               context="dialog"
@@ -220,7 +220,13 @@
             />
           </div>
           <div v-else-if="isProgrammableRow(token)" class="text-center py-4 text--secondary text-caption">
-            {{ $t(programmableTooltipKey(token.unit)) }}
+            {{ $t(lockedRowMessageKey(token)) }}
+            <!-- Gero's own Send (CIP-113): the one way to move these tokens from the wallet. -->
+            <div v-if="canSendProgrammable(token)" class="mt-3">
+              <v-btn class="geroButton" size="small" data-testid="token-detail-programmable-send" @click="showProgrammableSend = true">
+                {{ $t('common.send') }}
+              </v-btn>
+            </div>
           </div>
           <div v-else class="text-center py-4 text--secondary text-caption">
             {{ $t('market.na') }}
@@ -231,8 +237,7 @@
             <div class="info-item" v-for="stat in compactStats" :key="stat.label">
               <span class="info-label">{{ stat.label }}</span>
               <span class="info-value">
-                <component :is="stat.component" v-if="stat.component" v-bind="stat.componentProps" />
-                <template v-else>{{ stat.value }}</template>
+                {{ stat.value }}
               </span>
             </div>
           </div>
@@ -240,7 +245,7 @@
           <!-- Policy ID row -->
           <div v-if="tokenPolicyId" class="policy-row mt-2">
             <div class="d-flex align-center" style="gap: 4px">
-              <v-icon x-small :color="token.policyLocked ? 'success' : 'error'">
+              <v-icon size="x-small" :color="token.policyLocked ? 'success' : 'error'">
                 {{ token.policyLocked ? 'mdi-lock' : 'mdi-lock-open-variant' }}
               </v-icon>
               <span class="info-label">{{ $t('market.policy') }}</span>
@@ -250,14 +255,14 @@
             </div>
             <div class="policy-id text-caption text--secondary mt-1" :title="tokenPolicyId" @click="copyPolicyId">
               {{ tokenPolicyId }}
-              <v-icon x-small class="ml-1" style="opacity: 0.4">mdi-content-copy</v-icon>
+              <v-icon size="x-small" class="ml-1" style="opacity: 0.4">mdi-content-copy</v-icon>
             </div>
           </div>
 
           <!-- P&L Section (if user holds this token) -->
           <div v-if="tokenPnl" class="pnl-section mt-3">
             <span class="t-label d-block mb-2">{{ $t('market.pnl') }}</span>
-            <v-simple-table dense class="transparent stats-table">
+            <v-table density="compact" class="transparent stats-table">
               <tbody>
                 <tr>
                   <td class="pnl-cell-label">{{ $t('market.avgCostBasis') }}</td>
@@ -282,13 +287,13 @@
                   </td>
                 </tr>
               </tbody>
-            </v-simple-table>
+            </v-table>
           </div>
         </div>
 
         <!-- Depth tab (Cardano DEX data only) -->
         <div v-else-if="rightTab === 'depth'" key="depth">
-          <div v-if="!isApex" style="display: flex; flex-direction: column; gap: 12px">
+          <div style="display: flex; flex-direction: column; gap: 12px">
             <DepthChart
               v-if="tokenPolicyId && tokenAssetName"
               :policy-id="tokenPolicyId"
@@ -301,9 +306,6 @@
               :asset-name="tokenAssetName"
             />
           </div>
-          <div v-else class="text-center py-6 text--secondary text-caption">
-            {{ $t('market.na') }}
-          </div>
         </div>
 
         <!-- Markets tab (cross-DEX price comparison) -->
@@ -313,12 +315,22 @@
         </transition>
       </div>
     </div>
+    <ProgrammableSendDialog
+      :is-open="showProgrammableSend"
+      :unit="token.unit"
+      :ticker="token.ticker"
+      :name="token.name"
+      :decimals="token.decimalsUnknown ? 0 : token.decimals"
+      @close="showProgrammableSend = false"
+    />
   </v-card>
 </template>
 
 <script setup lang="ts">
 import { ref, computed, watch, onMounted, type Ref } from 'vue';
-import { programmableTooltipKey, isProgrammableRow } from '@/shared/utils/programmableTokenDisplay';
+import type { Time } from 'lightweight-charts';
+import { programmableTooltipKey, isProgrammableRow, isCip113BadgeRow, lockedRowMessageKey, canSendProgrammable } from '@/shared/utils/programmableTokenDisplay';
+import ProgrammableSendDialog from './ProgrammableSendDialog.vue';
 import { useTranslation } from '@/shared/composables/useTranslation';
 import { useWatchlist } from '@/modules/market/composables/useWatchlist';
 import { useMarketData, type MarketToken, type CandlestickDataPoint } from '@/modules/market/composables/useMarketData';
@@ -340,7 +352,7 @@ import networks from '@/utils/networks';
 import DustGenerationLine from '@/modules/dashboard/components/DustGenerationLine.vue';
 import { CNIGHT_ASSETS, isDustLineDismissed, dismissDustLineFor, useCnightDustRegistration } from '@/shared/composables/useCnightDustRegistration';
 import { getDustPending } from '@/shared/composables/useDustPending';
-import { getExplorerUrl } from '@/shared/utils/explorer';
+import { useExplorer } from '@/shared/composables/useExplorer';
 import { PANEL_MIN_WIDTH, maxPanelWidth, useResizablePanel } from '@/modules/market/composables/useResizablePanel';
 
 const chainLogo = computed(() =>
@@ -371,6 +383,10 @@ defineEmits<{
 const imgFailed = ref(false);
 watch(() => props.token?.img, () => { imgFailed.value = false; });
 
+// Gero's own Send of a CIP-113 token; closes when another token is selected.
+const showProgrammableSend = ref(false);
+watch(() => props.token?.unit, () => { showProgrammableSend.value = false; });
+
 /** Whether this drawer's token is the current network's cNIGHT/NIGHT on a
  *  Cardano wallet — the only token that can generate DUST. */
 const isNightToken = computed(() => {
@@ -398,8 +414,8 @@ const dustRegTxHash = computed(() => {
 });
 const showDustRegInfo = computed(() => isNightToken.value && !!dustRegTxHash.value);
 const dustRegConfirmed = computed(() => dustRegStatus.value === 'Registered');
-const dustRegTxUrl = computed(() =>
-  getExplorerUrl(Blockchain.CARDANO, dustRegTxHash.value, 'tx', walletStore.loggedWallet?.network));
+const { explorerUrl } = useExplorer();
+const dustRegTxUrl = computed(() => explorerUrl('tx', dustRegTxHash.value, { chain: Blockchain.CARDANO }));
 function shortTx(h: string): string {
   return h.length > 18 ? `${h.slice(0, 10)}…${h.slice(-6)}` : h;
 }
@@ -415,11 +431,6 @@ const { getTokenCandles } = useMarketData();
 const { getTokenPnl } = useWalletPnl();
 const { usdToEurRate } = useCurrencyConverter();
 const { currencySymbol: nativeSymbol, currencyTicker: nativeTicker } = useNativeCurrency();
-
-const isApex = computed(() => {
-  const chain = walletStore.loggedWallet?.chain;
-  return chain === Blockchain.APEX_PRIME || chain === Blockchain.APEX_VECTOR;
-});
 
 type Currency = 'NATIVE' | 'USD' | 'EUR';
 const isAda = computed(() => props.token.unit === 'lovelace' || props.token.ticker === 'ADA');
@@ -530,7 +541,7 @@ function candleCurrency(): string {
 }
 
 // Backend returns candles already converted — just pass through
-const convertedCandles = computed(() => candles.value);
+const convertedCandles = computed(() => candles.value.map(candle => ({ ...candle, time: candle.time as Time })));
 
 const staleDataWarning = computed(() => {
   if (!candles.value.length) return '';
@@ -594,7 +605,7 @@ function copyPolicyId() {
   if (tokenPolicyId.value) {
     navigator.clipboard.writeText(tokenPolicyId.value)
       .then(() => snackbar.fireSuccess(t('market.policyIdCopied')))
-      .catch(() => snackbar.fireError(t('market.copyFailed')));
+      .catch(() => snackbar.setError(t('market.copyFailed')));
   }
 }
 
@@ -623,12 +634,14 @@ function formatPnlSigned(adaValue: number): string {
 
 import { formatPriceRaw, formatPrice, formatCompact, formatSignedChange } from '@/modules/market/utils/formatters';
 
+// Market tokens are Cardano-native. ADA itself has no fingerprint, so it gets
+// no link.
+const tokenExplorerUrl = computed(() =>
+  explorerUrl('asset', props.token.fingerprint, { chain: Blockchain.CARDANO }),
+);
+
 function openExplorer() {
-  const fingerprint = props.token.fingerprint;
-  const url = isApex.value
-    ? `https://apexscan.org/en/token/${fingerprint}`
-    : `https://cardanoscan.io/token/${fingerprint}`;
-  window.open(url, '_blank', 'noopener,noreferrer');
+  if (tokenExplorerUrl.value) window.open(tokenExplorerUrl.value, '_blank', 'noopener,noreferrer');
 }
 
 // Reset timeframe and reload candles when token changes
@@ -952,11 +965,11 @@ watch(selectedCurrency, () => {
   color: var(--g-text-1);
 }
 
-.stats-table ::v-deep td {
+.stats-table :deep(td) {
   border-bottom: 1px solid var(--g-hairline-1) !important;
 }
 
-.stats-table ::v-deep tr:last-child td {
+.stats-table :deep(tr:last-child td) {
   border-bottom: none !important;
 }
 
@@ -967,7 +980,7 @@ watch(selectedCurrency, () => {
 .tab-fade-leave-active {
   transition: opacity 0.12s ease, transform 0.12s ease;
 }
-.tab-fade-enter {
+.tab-fade-enter-from {
   opacity: 0;
   transform: translateY(6px);
 }
@@ -993,18 +1006,13 @@ watch(selectedCurrency, () => {
 }
 
 /* ═══ Tabs ═══ */
-.detail-sub-tabs ::v-deep .v-tab {
+.detail-sub-tabs :deep(.v-tab) {
   text-transform: none !important;
   font-size: 12px;
   min-width: unset;
   padding: 0 10px;
   letter-spacing: 0;
   transition: color 0.15s ease;
-}
-
-.detail-sub-tabs ::v-deep .v-tabs-slider {
-  height: 2px;
-  transition: left 0.25s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 /* ═══ Currency pills ═══ */

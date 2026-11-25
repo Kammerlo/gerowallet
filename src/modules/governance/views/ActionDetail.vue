@@ -7,7 +7,7 @@
   <div ref="proseRoot" class="action-detail">
     <div class="action-detail__nav">
       <GButton tier="tertiary" compact @click="goBack()">
-        <v-icon small class="mr-1">mdi-arrow-left</v-icon>
+        <v-icon size="small" class="mr-1">mdi-arrow-left</v-icon>
         {{ $t('governance.back') }}
       </GButton>
       <AsOf :timestamp="state.fetchedAt" />
@@ -49,12 +49,14 @@
           <span v-if="expiresOn" :title="$t('governance.approxExpiryHint')">
             {{ $t('governance.approxExpiryDate', { date: expiresOn }) }}
           </span>
+          <ExplorerLink type="govAction" :id="govActionId" x-small />
         </div>
-        <!-- The single-action vote CTA is withheld in 2.7.1: it gated on the
-             wallet HAVING a DRep key rather than on that DRep being registered
-             on chain, so unregistered wallets could build a vote the node
-             rejects ("unknown voters"). Batch voting on the list keeps its
-             registration lookup. Restore once VoteCta checks registration. -->
+        <div class="d-flex flex-wrap align-center ga-3">
+          <VoteCta :action="action" @vote="dialogMode = 'vote'" />
+          <GButton v-if="canAnswer && mayAnswerAction(action, currentEpoch)" @click="dialogMode = 'answer'">
+            {{ $t('governance.holderAnswer') }}
+          </GButton>
+        </div>
       </div>
 
       <div class="action-detail__tabs" role="tablist">
@@ -77,7 +79,7 @@
         <!-- InfoAction is advisory: no threshold, can never ratify. An explicit
              panel — never a pass/fail tally. -->
         <div v-if="isInfoAction" class="action-detail__advisory glass-panel">
-          <v-icon small color="var(--g-text-2)" class="mr-2">mdi-information-outline</v-icon>
+          <v-icon size="small" color="var(--g-text-2)" class="mr-2">mdi-information-outline</v-icon>
           <span class="t-body-2">{{ $t('governance.infoActionAdvisory') }}</span>
         </div>
         <!-- Prose left, everything the reader can ACT on stacked in a rail on
@@ -109,6 +111,7 @@
                     <span>{{ $t('governance.recipientAddress') }}</span>
                     <span class="g-mono" :title="withdrawal.rewardAddress">{{ withdrawal.shortAddress }}</span>
                     <CopyButton x-small :value="withdrawal.rewardAddress" />
+                    <ExplorerLink type="stake" :id="withdrawal.rewardAddress" x-small />
                   </span>
                 </li>
               </ul>
@@ -135,7 +138,7 @@
                  Without one the column would sit blank under a bare id, so say
                  why, and offer the document itself when there is one to open. -->
             <div v-if="overviewNotice" class="action-detail__notice glass-panel">
-              <v-icon small color="var(--g-text-3)">mdi-file-document-outline</v-icon>
+              <v-icon size="small" color="var(--g-text-3)">mdi-file-document-outline</v-icon>
               <span class="t-body-2">{{ $t(overviewNotice) }}</span>
               <a
                 v-if="noticeLinksAnchor"
@@ -145,7 +148,7 @@
                 class="action-detail__link t-body-2"
               >
                 {{ $t('governance.metadataDocument') }}
-                <v-icon x-small class="ml-1">mdi-open-in-new</v-icon>
+                <v-icon size="x-small" class="ml-1">mdi-open-in-new</v-icon>
               </a>
             </div>
 
@@ -160,7 +163,7 @@
                 rel="noopener noreferrer"
                 class="action-detail__link t-body-2"
               >
-                <v-icon x-small class="mr-1">mdi-file-document-outline</v-icon>
+                <v-icon size="x-small" class="mr-1">mdi-file-document-outline</v-icon>
                 {{ $t('governance.metadataDocument') }}
               </a>
               <!-- `value` on each item, not the browser's own 1..n counting: an
@@ -185,7 +188,7 @@
                     rel="noopener noreferrer"
                     class="action-detail__link t-body-2"
                   >
-                    <v-icon x-small class="mr-1">{{ link.icon }}</v-icon>
+                    <v-icon size="x-small" class="mr-1">{{ link.icon }}</v-icon>
                     {{ link.label }}
                   </a>
                 </li>
@@ -265,13 +268,20 @@
         <EmptyState v-if="action.govAction === null" :message="$t('common.notAvailable')" />
         <pre v-else class="action-detail__json g-mono t-caption">{{ formattedGovAction }}</pre>
       </div>
+
+      <CastVoteDialog
+        :is-open="dialogMode !== null"
+        :mode="dialogMode || 'vote'"
+        :actions="action ? [action] : []"
+        @close="dialogMode = null"
+      />
     </template>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { useRoute, useRouter } from 'vue-router/composables';
+import { useRoute, useRouter } from 'vue-router';
 import { walletStore } from '@/stores/walletStore';
 import NetworkStore, { networkStore } from '@/stores/networkStore';
 import governanceActionsStore from '@/stores/governanceActionsStore';
@@ -297,6 +307,7 @@ import StatusPill from '@/modules/governance/components/actions/StatusPill.vue';
 import AnchorBadge from '@/modules/governance/components/actions/AnchorBadge.vue';
 import AsOf from '@/modules/governance/components/actions/AsOf.vue';
 import BodyTallyCard from '@/modules/governance/components/actions/BodyTallyCard.vue';
+import VoteCta from '@/modules/governance/components/actions/VoteCta.vue';
 import PositionsPanel from '@/modules/governance/components/actions/PositionsPanel.vue';
 import { committeeNameIndex } from '@/modules/governance/components/actions/positions';
 import type { PositionIdentity } from '@/modules/governance/components/actions/positions';
@@ -307,10 +318,13 @@ import {
 } from '@/modules/governance/components/actions/references';
 import { toLinkHref } from '@/modules/governance/utils/govAnchor';
 import { treasuryWithdrawalsOf } from '@/modules/governance/utils/treasuryWithdrawals';
+import { mayAnswerAction, useHolderAnswers } from '@/modules/governance/composables/useHolderAnswers';
+import CastVoteDialog from '@/modules/governance/dialogs/CastVoteDialog.vue';
 import EmptyState from '@/shared/components/feedback/EmptyState.vue';
 import ErrorState from '@/shared/components/feedback/ErrorState.vue';
 import GButton from '@/shared/components/GButton/GButton.vue';
 import CopyButton from '@/shared/components/CopyButton.vue';
+import ExplorerLink from '@/shared/components/ExplorerLink.vue';
 
 const TABS = [
   { id: 'overview', labelKey: 'governance.overview' },
@@ -338,6 +352,9 @@ const govActionId = computed(() =>
 const action = computed(() => state.currentAction);
 const summary = computed(() => state.currentSummary);
 const isInfoAction = computed(() => action.value?.type === 'InfoAction');
+
+const dialogMode = ref<'vote' | 'answer' | null>(null);
+const { canAnswer } = useHolderAnswers();
 
 const tab = computed(() => {
   const value = String(route.query['tab'] ?? 'overview');

@@ -1,17 +1,17 @@
 <template>
   <v-navigation-drawer
     v-model="drawer"
-    :temporary="breakpoint.mobile"
+    :temporary="mobile"
     width="270"
     height="100vh"
     style="min-width: 270px; min-height: 100%"
     class="px-3 liquid-glass-nav-drawer"
-    :absolute="breakpoint.mobile"
+    :absolute="mobile"
   >
     <!-- Prepend slot -->
     <template #prepend>
       <v-list-item class="text-center">
-        <v-list-item-content class="pb-2" style="padding-top: 22px;">
+        <div class="pb-2 g-list-content" style="padding-top: 22px;">
           <v-list-item-title>
             <img
               :src="navLogo"
@@ -20,21 +20,21 @@
             />
           </v-list-item-title>
           <v-list-item-subtitle>
-            <v-btn color="warning" text plain @click="changeLogRef.setEnabled(true)">
+            <v-btn color="warning" variant="text" plain @click="changeLogRef.setEnabled(true)">
               {{ `v${version}` }}<span class="ml-1" v-if="isBeta">(Beta)</span>
-              <v-icon small class="ml-1">mdi-lightning-bolt</v-icon>
+              <v-icon size="small" class="ml-1">mdi-lightning-bolt</v-icon>
             </v-btn>
           </v-list-item-subtitle>
-        </v-list-item-content>
+        </div>
       </v-list-item>
     </template>
 
     <!-- Navigation items -->
-    <v-list nav dense>
-      <template v-for="(item, index) in items" >
-        <v-subheader class="pt-2 pb-1" v-if="item.header && item.enabled" style="font-weight: 600; height: 18px; margin-top: 6px; margin-bottom: 10px;" :key="index">
+    <v-list nav density="compact">
+      <template :key="index" v-for="(item, index) in items" >
+        <v-list-subheader role="listitem" class="pt-2 pb-1" v-if="item.header && item.enabled" style="font-weight: 600; height: 18px; margin-top: 6px; margin-bottom: 10px;" >
           {{ item.header }}
-        </v-subheader>
+        </v-list-subheader>
 
         <v-list-item
           v-else-if="item.link"
@@ -45,48 +45,50 @@
           link
           :class="['menuItem', { 'nexus-item': item.special }]"
           style="height: 34px"
-          :key="index"
-          @mouseenter.native="prefetchItem(item)"
-          @focusin.native="prefetchItem(item)"
-          @pointerdown.native="prefetchItem(item)"
-        >
-          <v-list-item-avatar tile size="18" :style="item.soon || item.loading || item.underMaintenance ? { filter: 'opacity(0.5)' } : {}">
-            <v-badge :value="!!item.notificationDot" dot color="error" overlap bordered>
-              <v-icon v-if="item.icon?.startsWith('mdi-')" size="18" color="var(--g-accent)">{{ item.icon }}</v-icon>
-              <!-- Non-special SVG marks tint to the chain accent via a mask (a
-                   color filter can't resolve an arbitrary themeable hex). -->
-              <span
-                v-else-if="!item.special"
-                class="nav-svg-icon"
-                role="img"
-                :aria-label="item.title"
-                :style="{ maskImage: `url(${item.icon})`, WebkitMaskImage: `url(${item.icon})` }"
-              />
-              <v-img
-                v-else
-                width="18"
-                height="18"
-                :src="item.icon"
-                :alt="item.title"
-                contain
-              />
-            </v-badge>
-          </v-list-item-avatar>
 
-          <v-list-item-content>
+          @mouseenter="prefetchItem(item)"
+          @focusin="prefetchItem(item)"
+          @pointerdown="prefetchItem(item)"
+        >
+          <template #prepend>
+            <v-avatar rounded="0" size="18" :style="item.soon || item.loading || item.underMaintenance ? { filter: 'opacity(0.5)' } : {}">
+              <v-badge :model-value="!!item.notificationDot" dot color="error" overlap bordered>
+                <v-icon v-if="item.icon?.startsWith('mdi-')" size="18" color="var(--g-accent)">{{ item.icon }}</v-icon>
+                <!-- Non-special SVG marks tint to the chain accent via a mask (a
+                     color filter can't resolve an arbitrary themeable hex). -->
+                <span
+                  v-else-if="!item.special"
+                  class="nav-svg-icon"
+                  role="img"
+                  :aria-label="item.title"
+                  :style="{ maskImage: cssUrl(item.icon), WebkitMaskImage: cssUrl(item.icon) }"
+                />
+                <v-img
+                  v-else
+                  width="18"
+                  height="18"
+                  :src="item.icon"
+                  :alt="item.title"
+
+                />
+              </v-badge>
+            </v-avatar>
+          </template>
+
+          <div class="g-list-content">
             <v-list-item-title style="font-weight: 500">
               {{ item.title }}
             </v-list-item-title>
-          </v-list-item-content>
-          <!-- Mini Player Button for Media Player item -->
-          <v-list-item-action v-if="item.title === 'Media Player' && musicPlaylist?.length > 0">
-            <v-tooltip right>
-              <template v-slot:activator="{ on, attrs }">
+          </div>
+          <template #append v-if="(item.title === 'Media Player' && musicPlaylist?.length > 0) || item.loading || item.underMaintenance || item.new">
+            <!-- Mini Player Button for Media Player item -->
+            <v-tooltip v-if="item.title === 'Media Player' && musicPlaylist?.length > 0" location="end" >
+              <template v-slot:activator="{ props: activatorProps }">
                 <v-btn
-                  icon
-                  x-small
-                  v-bind="attrs"
-                  v-on="on"
+                  icon variant="text"
+                  size="x-small"
+                  v-bind="activatorProps"
+
                   @click.stop.prevent="toggleMiniPlayer"
                   :color="context.shown ? 'primary' : ''"
                 >
@@ -95,60 +97,57 @@
               </template>
               <span>{{ $t('navigation.miniPlayer') }}</span>
             </v-tooltip>
-          </v-list-item-action>
-          <v-list-item-action v-else-if="item.loading">
-            <v-progress-circular size="16" width="2" indeterminate></v-progress-circular>
-          </v-list-item-action>
-          <v-list-item-action v-else-if="item.underMaintenance" class="ma-0">
+            <v-progress-circular v-else-if="item.loading" size="16" width="2" indeterminate></v-progress-circular>
             <v-chip
-              outlined
+              v-else-if="item.underMaintenance"
+              variant="outlined"
               class="px-1"
-              x-small
+              size="x-small"
               color="warning"
               style="margin-left: 1px; margin-bottom: 1px; scale: 0.9"
-            ><v-icon color="warning" x-small class="mr-1">mdi-hammer-screwdriver</v-icon> {{ $t('common.maintenance') }}</v-chip>
-          </v-list-item-action>
-          <v-list-item-action v-else-if="item.new">
+            ><v-icon color="warning" size="x-small" class="mr-1">mdi-hammer-screwdriver</v-icon> {{ $t('common.maintenance') }}</v-chip>
             <v-chip
-              v-if="item.new"
+              v-else-if="item.new"
               class="my-2 px-2"
               color="primary"
-              x-small
+              size="x-small"
             >
               {{ $t('common.new') }}
             </v-chip>
-          </v-list-item-action>
+          </template>
         </v-list-item>
 
         <v-list-item
           v-else-if="item.href"
           :disabled="item.soon"
-          :key="index"
+
           :active-class="themeDark ? 'activePageDark' : 'activePage'"
           link
           @click="openExternalLink(item.href)"
         >
-          <v-list-item-avatar>
-            <v-img :src="item.icon" :alt="item.title"></v-img>
-          </v-list-item-avatar>
+          <template #prepend>
+            <v-avatar>
+              <v-img :src="item.icon" :alt="item.title"></v-img>
+            </v-avatar>
+          </template>
 
-          <v-list-item-content>
+          <div class="g-list-content">
             <v-list-item-title style="font-weight: 500">
               {{ item.title }}
               <v-chip
                 v-if="item.soon"
                 class="ma-2"
                 color="primary"
-                x-small
-                outlined>
+                size="x-small"
+                variant="outlined">
                 {{ $t('common.comingSoon') }}
               </v-chip>
             </v-list-item-title>
-          </v-list-item-content>
+          </div>
 
-          <v-list-item-action>
-            <v-icon small>mdi-open-in-new</v-icon>
-          </v-list-item-action>
+          <template #append>
+            <v-icon size="small">mdi-open-in-new</v-icon>
+          </template>
         </v-list-item>
       </template>
     </v-list>
@@ -156,18 +155,26 @@
     <!-- Append slot -->
     <template #append>
       <v-divider></v-divider>
-      <v-list-item three-line class="px-0">
-        <v-list-item-avatar style="margin: auto" class="mr-3" size="40">
-          <v-img v-if="account" :src="avatar" />
-        </v-list-item-avatar>
+      <v-list-item lines="two" class="account-header px-0" prepend-gap="12">
+        <template #prepend>
+          <span class="account-avatar">
+            <v-avatar size="40">
+              <v-img v-if="account" :src="avatar" alt="" />
+            </v-avatar>
+            <v-avatar v-if="account && chainIcon" class="account-chain" size="16" role="img"
+              :aria-label="account.chain" :title="account.chain">
+              <v-img :src="chainIcon" alt="" />
+            </v-avatar>
+          </span>
+        </template>
 
-        <v-list-item-content class="py-0" style="align-self: initial">
+        <div class="py-0 g-list-content" style="align-self: initial">
           <v-list-item-title class="mb-0" style="font-size: 14px" v-if="account && !editingName">
             <span
               class="editable-name"
               @click="startEditingName"
               :title="t('settings.editWalletName')"
-            >{{ account.name }}<v-icon x-small class="ml-1 edit-icon">mdi-pencil</v-icon></span>
+            >{{ accountTitle }}<v-icon size="x-small" class="ml-1 edit-icon">mdi-pencil</v-icon></span>
           </v-list-item-title>
           <v-list-item-title class="mb-0" style="font-size: 14px; display: flex; align-items: center;" v-if="account && editingName">
             <input
@@ -179,48 +186,71 @@
               @keydown.esc="cancelEditingName"
               @blur="onNameInputBlur"
             />
-            <v-btn icon x-small @mousedown.prevent="saveWalletName" :disabled="!isNameValid" color="success" class="ml-1" style="width: 16px; height: 16px;">
+            <v-btn icon variant="text" size="x-small" @mousedown.prevent="saveWalletName" :disabled="!isNameValid" color="success" class="ml-1" style="width: 16px; height: 16px;">
               <v-icon style="font-size: 12px;">mdi-check</v-icon>
             </v-btn>
           </v-list-item-title>
-          <v-list-item-subtitle class="mb-0" style="font-size: 11px" v-if="account">
-            {{ account.chain }}
-          </v-list-item-subtitle>
           <v-list-item-subtitle style="font-size: 11px" v-if="account">
             {{ accountNetworkLabel }}
           </v-list-item-subtitle>
-        </v-list-item-content>
-
-        <v-list-item-action style="margin: auto" class="d-flex flex-row">
-          <v-tooltip v-if="hasUnlockMethod" top content-class="custom-tooltip">
-            <template v-slot:activator="{ on, attrs }">
-              <v-btn icon :aria-label="t('security.lock')" @click="submitLock" v-bind="attrs" v-on="on">
-                <v-icon size="18">mdi-lock</v-icon>
-              </v-btn>
+          <v-menu v-if="account && accountSwitchable" location="top">
+            <template #activator="{ props: activatorProps }">
+              <button type="button" class="account-switch" v-bind="activatorProps" :disabled="switchingAccount"
+                :aria-label="t('accounts.switchAccount')">
+                {{ t('accounts.label', { index: loggedRecord?.accountIndex ?? 0 }) }}<v-icon size="14">mdi-chevron-down</v-icon>
+              </button>
             </template>
-            <span>{{ $t('security.lock') }}</span>
-          </v-tooltip>
+            <v-list density="compact" class="glass-popover">
+              <v-list-subheader>{{ t('accounts.switchAccount') }}</v-list-subheader>
+              <v-list-item v-for="member in accountGroupMembers" :key="member.id" :active="member.id === account.id"
+                @click="switchAccount(member.id)">
+                <v-list-item-title>{{ member.name }}</v-list-item-title>
+                <v-list-item-subtitle>{{ t('accounts.label', { index: member.accountIndex ?? 0 }) }}</v-list-item-subtitle>
+              </v-list-item>
+              <template v-if="canAddMoreAccounts">
+                <v-divider />
+                <v-list-item prepend-icon="mdi-plus" @click="addAccount()">
+                  <v-list-item-title>{{ t('accounts.addAccount') }}</v-list-item-title>
+                </v-list-item>
+              </template>
+            </v-list>
+          </v-menu>
+        </div>
 
-          <v-tooltip top content-class="custom-tooltip">
-            <template v-slot:activator="{ on, attrs }">
-              <v-btn icon :aria-label="t('wallet.logout')" @click="submitLogout" v-bind="attrs" v-on="on">
-                <v-avatar tile size="18">
-                  <v-img :src="assts.logout" alt="logout"></v-img>
-                </v-avatar>
-              </v-btn>
-            </template>
-            <span>{{ $t('wallet.logout') }}</span>
-          </v-tooltip>
-        </v-list-item-action>
+        <template #append>
+          <div class="d-flex flex-row">
+            <v-tooltip location="top" v-if="hasUnlockMethod"  content-class="custom-tooltip">
+              <template v-slot:activator="{ props: activatorProps }">
+                <v-btn icon variant="text" :aria-label="t('security.lock')" @click="submitLock" v-bind="activatorProps" >
+                  <v-icon size="18">mdi-lock</v-icon>
+                </v-btn>
+              </template>
+              <span>{{ $t('security.lock') }}</span>
+            </v-tooltip>
+
+            <v-tooltip location="top"  content-class="custom-tooltip">
+              <template v-slot:activator="{ props: activatorProps }">
+                <v-btn icon variant="text" :aria-label="t('wallet.logout')" @click="submitLogout" v-bind="activatorProps" >
+                  <v-avatar rounded="0" size="18">
+                    <v-img :src="assts.logout" alt="logout"></v-img>
+                  </v-avatar>
+                </v-btn>
+              </template>
+              <span>{{ $t('wallet.logout') }}</span>
+            </v-tooltip>
+          </div>
+        </template>
       </v-list-item>
     </template>
   </v-navigation-drawer>
 </template>
 
 <script setup lang="ts">
+import { isMidnightSwapNetwork } from '@/chains/midnight/midnightSwapConfig';
 import { isPublicRoute } from '@/modules/navigation/helpAccess';
 import { useTranslation } from '@/shared/composables/useTranslation';
 import { ref, computed, watch, onMounted, nextTick, getCurrentInstance, toRefs } from 'vue'
+import { useDisplay, useTheme } from 'vuetify';
 import networks from '@/utils/networks'
 import { musicStore } from '@/stores/musicStore'
 import MusicStoreModule from '@/stores/musicStore'
@@ -240,10 +270,13 @@ import LoadingState from '@/stores/loading';
 import { Blockchain } from '@/models/types';
 import assets from '@/utils/assets';
 import { updateVuetifyTheme } from '@/plugins/vuetify';
+import { cssUrl } from '@/shared/utils/cssUrl';
 import { debugLog } from '@/utils/debug';
 import { hasNewFeaturesInPath } from '@/shared/composables/useFeatureNotifications';
 import { GOVERNANCE_ITEMS } from '@/modules/navigation/components/governanceNav';
 import { prefetchPage } from '@/modules/navigation/lazyPage';
+import { accountGroup, canAddAccounts, conflictingWalletNames, secretsWalletId, walletDisplayName } from '@/shared/utils/walletAccount';
+import { supportedWallets } from '@/shared/utils/supportedWallet';
 
 interface NavigationItem {
   title?: string;
@@ -272,13 +305,15 @@ const { t } = useTranslation();
 const changeLogRef = ref(changeLog)
 const isBeta = ref<boolean>(import.meta.env['VITE_IS_BETA'] === 'true')
 // Define props and emit
-const props = defineProps<{ value: boolean }>()
-const emit = defineEmits(['input'])
+const props = defineProps<{ modelValue: boolean }>()
+const emit = defineEmits(['update:modelValue'])
 
-// Access Vuetify instance
+// Composition injections are available in setup; $vuetify is installed later
+// by the options mixin, after this component's setup has finished.
+const { mobile } = useDisplay();
+const theme = useTheme();
+const themeDark = computed(() => theme.current.value.dark);
 const vmProxy = getCurrentInstance()!.proxy
-const breakpoint = vmProxy.$vuetify.breakpoint
-const themeDark = vmProxy.$vuetify.theme.dark
 const router = vmProxy.$router
 
 function prefetchItem(item: NavigationItemUnion) {
@@ -292,7 +327,7 @@ const version = ref('')
 const hasUnlockMethod = ref(false)
 
 const { musicPlaylist, context } = toRefs(musicStore);
-const { loggedWallet, transactions } = toRefs(walletStore);
+const { loggedWallet, transactions, solanaTransactions } = toRefs(walletStore);
 const { transactions: midnightTransactions } = toRefs(midnightStore);
 
 const account = computed(() => {
@@ -305,6 +340,10 @@ const accountNetworkLabel = computed(() => {
   const n = account.value?.network;
   return account.value?.chain === Blockchain.BITCOIN && n === 'Testnet' ? 'Testnet4' : n;
 })
+
+// The chain is a badge on the avatar, as in the wallet library; the line under
+// the name is the network.
+const chainIcon = computed(() => account.value ? networks.resolveNetwork(account.value.chain, account.value.network)?.icon || '' : '')
 
 const avatar = computed(() => {
   if (!account.value) return ''
@@ -327,16 +366,25 @@ const isMidnight = computed(() => {
   return loggedWallet.value?.chain === Blockchain.MIDNIGHT;
 });
 
-// Nav-bar Gero mark, tinted per chain. Apex Prime (teal) and Vector (orange)
-// use their own variants so the logo matches the chain's onboarding art.
+/** The logged wallet's history size, from the store its chain keeps it in. */
+const historyCount = computed(() => {
+  switch (loggedWallet.value?.chain) {
+    case Blockchain.MIDNIGHT: return midnightTransactions.value.length;
+    case Blockchain.SOLANA: return solanaTransactions.value?.length ?? 0;
+    default: return transactions.value.length;
+  }
+});
+
+// Nav-bar Gero mark, tinted per chain. Midnight and Bitcoin use their own
+// variants so the logo matches the chain's accent.
 const navLogo = computed(() => {
   switch (loggedWallet.value?.chain) {
-    case Blockchain.APEX_PRIME:
-      return assets.geroNoTextPrime;
-    case Blockchain.APEX_VECTOR:
-      return assets.geroNoTextVector;
     case Blockchain.MIDNIGHT:
       return assets.geroNoTextMidnight;
+    case Blockchain.BITCOIN:
+      return assets.geroNoTextBitcoin;
+    case Blockchain.SOLANA:
+      return assets.geroNoTextSolana;
     default:
       return assets.geroNoText;
   }
@@ -362,15 +410,12 @@ const governanceEnabled = computed(
 
 const items = computed((): NavigationItemUnion[] => {
   let isStakingEnabled = false;
-  // Only parse address for Cardano-based chains
-  if (loggedWallet.value?.baseAddress &&
-      (loggedWallet.value?.chain === Blockchain.CARDANO ||
-       loggedWallet.value?.chain === Blockchain.APEX_PRIME ||
-       loggedWallet.value?.chain === Blockchain.APEX_VECTOR)) {
+  // Only parse the address on Cardano
+  if (loggedWallet.value?.baseAddress && loggedWallet.value?.chain === Blockchain.CARDANO) {
     isStakingEnabled = Cardano.Address.fromBech32(loggedWallet.value.baseAddress).getType() !==
       Cardano.AddressType.EnterpriseScript
   }
-  // Chains without delegated staking (e.g. Apex Vector) never show the page.
+  // Chains without delegated staking never show the page.
   isStakingEnabled = isStakingEnabled &&
     networks.resolveStakingSupport(loggedWallet.value?.chain, loggedWallet.value?.network);
 
@@ -393,8 +438,10 @@ const items = computed((): NavigationItemUnion[] => {
     },
     { title: t('navigation.copilotFeed'), icon: 'mdi-bell-outline', link: '/copilot-feed', enabled: featureFlagsStore.isCopilotEnabled() },
     { header: t('navigation.financialHub'), enabled: true },
-    // Midnight tx history lives in midnightStore (walletStore.transactions is Cardano-only).
-    { title: t('navigation.transactions'), icon: 'mdi-swap-horizontal', link: '/transactions', enabled: networks.resolveTransactionsSupport(loggedWallet.value?.chain, loggedWallet.value?.network) && (loggedWallet.value?.chain === Blockchain.MIDNIGHT ? midnightTransactions.value.length > 0 : transactions.value.length > 0), notificationDot: hasNewFeaturesInPath(['transactions']) },
+    // Midnight and Solana histories live in their own stores (walletStore.transactions is Cardano/Bitcoin).
+    { title: t('navigation.transactions'), icon: 'mdi-swap-horizontal', link: '/transactions', enabled: networks.resolveTransactionHistorySupport(loggedWallet.value?.chain, loggedWallet.value?.network) && historyCount.value > 0, notificationDot: hasNewFeaturesInPath(['transactions']) },
+    // Midnight P2P swap: a Midnight wallet on a swap network only (midnightSwapConfig.ts), as the route guard.
+    { title: t('midnight.swap.title'), icon: 'mdi-swap-horizontal', link: '/midnight-swap', enabled: isMidnight.value && isMidnightSwapNetwork(loggedWallet.value?.network), new: true },
     { title: t('navigation.midnightProofServer'), icon: 'mdi-server-security', link: '/proof-server', enabled: isMidnight.value },
     { title: t('navigation.staking'), icon: assts.coinsStacked, link: '/staking', enabled: isStakingEnabled },
     // RealFi Earn — a yield product, so it sits beside Staking in Financial Hub.
@@ -479,10 +526,10 @@ const items = computed((): NavigationItemUnion[] => {
     { title: t('navigation.claimRewards'), icon: assts.infinity, link: '/claim-rewards', enabled: isClaimRewardsEnabled },
     { title: t('navigation.cashback'), icon: assts.cashback, link: '/cashback', enabled: isCashbackEnabled },
     { title: t('navigation.referral'), icon: assts.usersPlus, link: '/referral', enabled: isReferralEnabled },
-    { header: t('navigation.media'), enabled: loggedWallet.value?.chain !== Blockchain.BITCOIN && loggedWallet.value?.chain !== Blockchain.APEX_VECTOR },
+    { header: t('navigation.media'), enabled: loggedWallet.value?.chain !== Blockchain.BITCOIN },
     // Only show the player when the wallet actually holds playable media —
     // an empty player is dead weight (and the Media header auto-hides with it).
-    { title: t('navigation.mediaPlayer'), icon: assts.mediaPlayer, link: '/media-player', enabled: loggedWallet.value?.chain !== Blockchain.BITCOIN && loggedWallet.value?.chain !== Blockchain.APEX_VECTOR && (musicPlaylist.value?.length ?? 0) > 0 },
+    { title: t('navigation.mediaPlayer'), icon: assts.mediaPlayer, link: '/media-player', enabled: loggedWallet.value?.chain !== Blockchain.BITCOIN && (musicPlaylist.value?.length ?? 0) > 0 },
     { header: t('navigation.developers'), enabled: true },
     { title: t('navigation.poolOperator'), icon: 'mdi-server-network', link: '/pool-operator', enabled: networks.resolveStakingSupport(loggedWallet.value?.chain, loggedWallet.value?.network) && featureFlagsStore.isPoolOperatorEnabled(), new: true },
     // Nexus infra product spotlight: colored brand logo + animated gradient border.
@@ -500,8 +547,8 @@ const items = computed((): NavigationItemUnion[] => {
     // enabled only if at least one non-header item before the next header is
     // enabled. Keeps chains with sparse feature sets (e.g. Midnight) from
     // rendering orphaned "Financial hub" / "Media" headings.
-    if (!item.header || !item.enabled) return item;
-    for (let j = i + 1; j < all.length && !all[j].header; j++) {
+    if (!('header' in item) || !item.header || !item.enabled) return item;
+    for (let j = i + 1; j < all.length && !('header' in all[j]); j++) {
       if (all[j].enabled) return item;
     }
     return { ...item, enabled: false };
@@ -529,15 +576,15 @@ const isBlogEnabledByFeatureFlag = computed(() => {
 // Drawer getter/setter
 const drawer = computed({
   get() {
-    return breakpoint.mobile ? props.value : true
+    return mobile.value ? props.modelValue : true
   },
   set(val: boolean) {
-    emit('input', val)
+    emit('update:modelValue', val)
   }
 })
 
 // Watch mobile breakpoint to auto-close drawer
-watch(() => breakpoint.mobile,
+watch(mobile,
   (newVal, oldVal) => {
     if (oldVal === false && newVal === true) {
       drawer.value = false
@@ -555,11 +602,34 @@ const isNameValid = computed(() => {
   const v = editNameValue.value.trim()
   if (!v || v.length < 3 || v.length > 40) return false
   if (v === account.value?.name) return false
-  const otherNames = Object.values(wallets.value)
-    .filter((w) => w.name !== account.value?.name)
-    .map((w) => w.name)
-  return !otherNames.includes(v)
+  // An added account is named within its wallet; any other wallet among the top-level ones.
+  return !!loggedRecord.value && !conflictingWalletNames(loggedRecord.value, supportedWallets(wallets.value)).includes(v)
 })
+
+// Accounts of the logged wallet's device (multi-account). The record from the wallet
+// list, not loggedWallet, so a rename shows here at once.
+const loggedRecord = computed(() => (account.value ? wallets.value[account.value.id] ?? account.value : null))
+const accountTitle = computed(() => (loggedRecord.value ? walletDisplayName(loggedRecord.value, wallets.value) : ''))
+const accountGroupMembers = computed(() => (loggedRecord.value ? accountGroup(loggedRecord.value, wallets.value) : []))
+const canAddMoreAccounts = computed(() => !!loggedRecord.value && featureFlagsStore.isMultiAccountEnabled() && canAddAccounts(loggedRecord.value))
+const accountSwitchable = computed(() => accountGroupMembers.value.length > 1 || canAddMoreAccounts.value)
+const switchingAccount = ref(false)
+
+async function switchAccount(id: number) {
+  const wallet = wallets.value[id]
+  if (!wallet || switchingAccount.value || id === account.value?.id) return
+  switchingAccount.value = true
+  try {
+    await Messaging.sendToBackgroundFromOptions({ method: MessageTypes.LOGIN, data: { wallet } })
+  } finally {
+    switchingAccount.value = false
+  }
+}
+
+function addAccount() {
+  const head = accountGroupMembers.value[0]
+  if (head) router.push({ path: '/welcome', query: { addWallet: '1', addAccount: String(head.id) } }).catch(() => {})
+}
 
 function startEditingName() {
   editNameValue.value = account.value?.name || ''
@@ -606,7 +676,7 @@ async function submitLock() {
     debugLog('🔒 Wallet locked successfully');
 
     // Navigate to login screen
-    !isPublicRoute(router.currentRoute) && router.replace('/welcome').catch(err => {
+    !isPublicRoute(router.currentRoute.value) && router.replace('/welcome').catch(err => {
       debugLog('Navigation after lock handled:', err.message || err);
     });
   } catch (error) {
@@ -651,8 +721,9 @@ async function checkUnlockMethod() {
       return
     }
 
+    // An added account's lock settings are its account #0's.
     const { getDb } = await import('@/db/wallet-db')
-    const db = await getDb(loggedWallet.value.id)
+    const db = await getDb(secretsWalletId(loggedWallet.value))
     const configTable = db.table('config')
 
     const unlockMethodConfig = await configTable.where({ key: 'unlockMethod' }).first()
@@ -726,15 +797,15 @@ onUnmounted(() => {
   margin-bottom: 4px !important;
 }
 
-.menuItem ::v-deep .v-list-item__avatar {
+.menuItem :deep(.v-list-item__avatar) {
   overflow: visible !important;
 }
 
-.menuItem ::v-deep .v-avatar {
+.menuItem :deep(.v-avatar) {
   overflow: visible !important;
 }
 
-.menuItem ::v-deep .v-badge {
+.menuItem :deep(.v-badge) {
   overflow: visible !important;
 }
 
@@ -776,7 +847,7 @@ onUnmounted(() => {
 }
 
 /* The colored logo must never be recolored by the active-page icon filter. */
-.nexus-item ::v-deep .v-image {
+.nexus-item :deep(.v-image) {
   filter: none !important;
 }
 
@@ -825,8 +896,7 @@ onUnmounted(() => {
 }
 
 /* Per-chain active-item colors are handled entirely by the base rule above via
-   --g-accent (set per chain by useChainAccent). No hardcoded per-chain overrides:
-   they broke Apex Prime (teal art) by forcing the shared Apex orange. */
+   --g-accent (set per chain by useChainAccent). No hardcoded per-chain overrides. */
 
 .theme--dark.v-list-item {
   &:not(.v-list-item--active):not(.v-list-item--disabled) {
@@ -857,7 +927,7 @@ onUnmounted(() => {
   }
 }
 
-.v-subheader {
+.v-list-subheader {
   font-size: 11px;
   text-align: left;
   letter-spacing: 0.08em;
@@ -875,10 +945,8 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   border-radius: 4px;
-  padding: 0;
   margin-left: -2px;
-  padding-left: 2px;
-  padding-right: 2px;
+  padding: 0 2px;
   transition: background 0.15s;
 
   .edit-icon {
@@ -892,6 +960,37 @@ onUnmounted(() => {
     .edit-icon {
       opacity: 0.6;
     }
+  }
+}
+
+.account-avatar {
+  position: relative;
+  display: inline-flex;
+}
+
+// The wallet library's chain badge: a control-sized solid on the avatar's corner.
+.account-chain {
+  position: absolute;
+  right: -4px;
+  bottom: -4px;
+  background: var(--g-overlay);
+  border: 1px solid var(--g-hairline-3);
+}
+
+// The account line reads like the network line above it (11px, subtitle
+// tone), so it no longer outweighs it; text-1 on hover marks it as a control.
+.account-switch {
+  display: inline-flex;
+  align-self: flex-start;
+  align-items: center;
+  font-size: 11px;
+  line-height: 1.2;
+  color: var(--g-text-2);
+  border-radius: var(--g-r-chip);
+  transition: color var(--g-dur-fast) var(--g-ease);
+
+  &:hover:not(:disabled) {
+    color: var(--g-text-1);
   }
 }
 

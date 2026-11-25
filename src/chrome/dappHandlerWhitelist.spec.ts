@@ -8,23 +8,24 @@ import { join } from 'node:path';
  * that check runs inside the page's renderer process, so it is not a trust
  * boundary on its own.
  *
- * A new `app.add(METHOD.* | BITCOIN_METHOD.* | MIDNIGHT_METHOD.*)` handler fails
+ * A new `app.add(METHOD.* | BITCOIN_METHOD.* | MIDNIGHT_METHOD.* | SOLANA_METHOD.*)` handler fails
  * this test until it gates on `WalletStore.isWhitelisted(...)` (or one of the
  * shared gates below), or is added to EXEMPT with a reason.
  */
 
-const SHARED_GATES = ['isWhitelisted(', 'requireMidnightProvingOrigin(', 'handleMidnightDappProving(', 'handleCip30SignTx('];
+// handleSolanaTransactionRequest checks WalletStore.isWhitelisted(origin) first (solanaDapp.wiring.spec.ts pins it).
+const SHARED_GATES = ['isWhitelisted(', 'requireMidnightProvingOrigin(', 'handleMidnightDappProving(', 'handleSolanaTransactionRequest(', 'handleCip30SignTx('];
 
 const EXEMPT: Record<string, string> = {
-  'METHOD.popupLogin': 'only opens the wallet UI; returns no wallet data',
   'MIDNIGHT_METHOD.getConnectionStatus': 'public by design: reports connected/disconnected and network id',
   'MIDNIGHT_METHOD.hintUsage': 'no-op that resolves void',
+  'SOLANA_METHOD.available': 'public by design: whether the page may offer Gero to Solana dApps (the isSolanaEnabled flag)',
 };
 
 function handlers(): Array<{ name: string; body: string }> {
   const source = readFileSync(join(__dirname, 'background.ts'), 'utf8');
   const out: Array<{ name: string; body: string }> = [];
-  const re = /\napp\.add\(((?:METHOD|BITCOIN_METHOD|MIDNIGHT_METHOD)\.\w+),/g;
+  const re = /\napp\.add\(((?:METHOD|BITCOIN_METHOD|MIDNIGHT_METHOD|SOLANA_METHOD)\.\w+),/g;
   const starts: Array<{ name: string; index: number }> = [];
   for (let m = re.exec(source); m; m = re.exec(source)) starts.push({ name: m[1], index: m.index });
   for (const s of starts) {
@@ -54,5 +55,20 @@ describe('background dApp handlers re-check the whitelist', () => {
 
   it('every exemption still exists (no stale entries)', () => {
     for (const name of Object.keys(EXEMPT)) expect(all.some(h => h.name === name)).toBe(true);
+  });
+
+  // The two handlers our own content script calls without an origin, for Bring.
+  it('getAddressBech32 refuses while locked and asks the shared release policy', () => {
+    const body = all.find(h => h.name === 'METHOD.getAddressBech32')!.body;
+    expect(body).toContain('refuseWhileLocked(request, sendResponse)');
+    expect(body).toContain('mayReleaseAddress(');
+    expect(body).toContain('readBringOptOut()');
+    // The old "origin is truthy" check let an empty origin skip the whitelist.
+    expect(body).not.toMatch(/request\.origin &&/);
+  });
+
+  it('popupLogin checks the whitelist for any page origin', () => {
+    const body = all.find(h => h.name === 'METHOD.popupLogin')!.body;
+    expect(body).toMatch(/request\.origin !== undefined && !WalletStore\.isWhitelisted\(request\.origin\)/);
   });
 });

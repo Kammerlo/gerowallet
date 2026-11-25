@@ -1,6 +1,6 @@
 <template>
-  <v-tab-item>
-    <v-layout class="py-0" column>
+  <v-window-item>
+    <div class="d-flex flex-column py-0">
       <v-row no-gutters class="py-2">
         <v-col cols="7" class="text-left">
           <h3 style="color: white">{{ $t('settings.walletName') }}</h3>
@@ -24,26 +24,35 @@
           ></EditableTextField>
         </v-col>
       </v-row>
+      <v-row v-if="accountPath" no-gutters class="py-2">
+        <v-col cols="7" class="text-left">
+          <h3 class="t-body-lg">{{ $t('accounts.label', { index: loggedRecord?.accountIndex ?? 0 }) }}</h3>
+          <span class="helper my-0">{{ $t('navigation.hdPath') }}</span>
+        </v-col>
+        <v-col cols="5" class="text-left" style="align-content: center">
+          <span class="g-mono">{{ accountPath }}</span>
+        </v-col>
+      </v-row>
       <v-row no-gutters class="py-2">
         <v-col cols="7" class="text-left">
           <h3 style="color: white">
             {{ $t('settings.walletProfilePicture') }}
-            <v-icon color="error" x-small class="ml-1" v-if="hasNewProfilePicture">
+            <v-icon color="error" size="x-small" class="ml-1" v-if="hasNewProfilePicture">
               mdi-circle
             </v-icon>
           </h3>
           <span class="helper">{{ $t('settings.chooseProfilePicture') }}</span>
         </v-col>
         <v-col cols="5" class="d-flex justify-center" style="align-content: center">
-          <v-tooltip top content-class="custom-tooltip">
-            <template v-slot:activator="{ on, attrs }">
-              <NotificationDot :show="hasNewProfilePicture" overlap bordered pulse>
+          <v-tooltip location="top"  content-class="custom-tooltip">
+            <template v-slot:activator="{ props: activatorProps }">
+              <NotificationDot v-bind="activatorProps" :show="hasNewProfilePicture" overlap bordered pulse>
                 <v-avatar
                   size="96"
                   rounded
                   class="profile-avatar-clickable"
-                  v-bind="attrs"
-                  v-on="on"
+                  v-bind="activatorProps"
+
                   @click="openProfilePicDialog"
                 >
                   <v-img v-if="loggedWallet" :src="avatar" />
@@ -66,21 +75,56 @@
         <v-col cols="5" style="align-content: center">
           <v-select
             :items="currencies"
-            outlined
-            dense
+            variant="outlined"
+            density="compact"
             v-model="selectedCurrency"
             hide-details
             attach
-            item-text="text"
+            item-title="text"
             item-value="value"
           ></v-select>
+        </v-col>
+      </v-row>
+      <v-row v-if="explorerOptions.length > 1" no-gutters class="py-2">
+        <v-col cols="7" class="text-left">
+          <h3 style="color: white">{{ $t('settings.blockExplorer') }}</h3>
+          <span class="helper">{{ $t('settings.blockExplorerHelper') }}</span>
+        </v-col>
+        <v-col cols="5" style="align-content: center">
+          <v-select
+            :items="explorerOptions"
+            variant="outlined"
+            density="compact"
+            v-model="selectedExplorer"
+            :hint="explorerHint"
+            :persistent-hint="!!explorerHint"
+            :hide-details="!explorerHint"
+            attach
+            item-title="name"
+            item-value="id"
+          >
+            <template v-slot:item="{ item , props: itemProps }"><v-list-item v-bind="itemProps"><template #title>
+              <v-avatar size="20">
+                <v-img :src="EXPLORER_LOGOS[item.id]" alt="" />
+              </v-avatar>
+              <div class="g-list-content">
+                <v-list-item-title>{{ item.name }}</v-list-item-title>
+              </div>
+            </template></v-list-item></template>
+            <template v-slot:selection="{ item }">
+              <v-avatar size="20" class="mr-2">
+                <v-img :src="EXPLORER_LOGOS[item.id]" alt="" />
+              </v-avatar>
+              <span>{{ item.name }}</span>
+            </template>
+          </v-select>
         </v-col>
       </v-row>
       <v-row no-gutters class="py-2">
         <v-col cols="7" class="text-left">
           <h3 style="color: white">
             {{ $t('settings.displayLanguage') }}
-            <v-icon color="error" x-small class="ml-1" v-if="hasNewLanguage">
+            <v-icon color="error" size="x-small" class="ml-1" v-if="hasNewLanguage">
               mdi-circle
             </v-icon>
           </h3>
@@ -90,31 +134,27 @@
           <v-select
             v-model="loc"
             :items="availableLanguages"
-            item-text="name"
+            item-title="name"
             item-value="iso"
-            outlined
-            dense
+            variant="outlined"
+            density="compact"
             hide-details
             attach
             @focus="handleLanguageSelectorFocus"
           >
-            <template v-slot:item="{ item }">
-              <v-list-item-avatar size="20">
-                <flag :iso="item.iso" style="font-size: 20px"></flag>
-              </v-list-item-avatar>
-              <v-list-item-content>
-                <v-list-item-title class="text-center">{{ item.name }}</v-list-item-title>
-              </v-list-item-content>
-            </template>
+            <template v-slot:item="{ item , props: itemProps }"><v-list-item v-bind="itemProps"><template #title>
+              <v-avatar size="20">
+                <flag :iso="item.iso" square style="font-size: 20px"></flag>
+              </v-avatar>
+              <div class="g-list-content">
+                <v-list-item-title>{{ item.name }}</v-list-item-title>
+              </div>
+            </template></v-list-item></template>
             <template v-slot:selection="{ item }">
-              <v-list-item dense style="min-height: 32px; height: 32px">
-                <v-list-item-avatar size="20">
-                  <flag :iso="item.iso" style="font-size: 20px"></flag>
-                </v-list-item-avatar>
-                <v-list-item-content class="py-0">
-                  <v-list-item-title class="text-center">{{ item.name }}</v-list-item-title>
-                </v-list-item-content>
-              </v-list-item>
+              <v-avatar size="20" class="mr-2">
+                <flag :iso="item.iso" square style="font-size: 20px"></flag>
+              </v-avatar>
+              <span>{{ item.name }}</span>
             </template>
           </v-select>
           <!--          <v-text-field disabled outlined dense value="English" hide-details></v-text-field>-->
@@ -126,7 +166,7 @@
           <span class="helper">{{ $t('settings.regionHelper') }}</span>
         </v-col>
         <v-col cols="5" style="align-content: center">
-          <v-text-field outlined disabled dense :value="$t('settings.regionValue')" hide-details></v-text-field>
+          <v-text-field variant="outlined" disabled density="compact" :model-value="$t('settings.regionValue')" hide-details></v-text-field>
         </v-col>
       </v-row>
       <v-row no-gutters class="pt-2">
@@ -135,13 +175,13 @@
           <span class="helper">{{ $t('settings.welcomeGuideHelper') }}</span>
         </v-col>
         <v-col cols="5" style="align-content: center">
-          <v-btn block outlined color="grey" @click="showGuide">
+          <v-btn block variant="outlined" color="grey" @click="showGuide">
             <span>{{ $t('settings.showGuide') }}</span>
           </v-btn>
         </v-col>
       </v-row>
-    </v-layout>
-  </v-tab-item>
+    </div>
+  </v-window-item>
 </template>
 <script setup lang="ts">
 import { useTranslation } from '@/shared/composables/useTranslation';
@@ -157,7 +197,14 @@ import { geroStore } from '@/stores/geroStore';
 import geroStoreDefault from '@/stores/geroStore';
 import WalletStore from '@/stores/walletStore';
 import { useCurrencyConverter } from '@/shared/composables/useCurrencyConverter';
+import { useExplorer } from '@/shared/composables/useExplorer';
+import { DEFAULT_CARDANO_EXPLORER } from '@/shared/utils/explorer';
+import { EXPLORER_LOGOS } from '@/shared/utils/explorerLogos';
 import { setWalletConfiguration } from '@/db/wallet-db';
+import { accountGroup, cardanoAccountPath, conflictingWalletNames } from '@/shared/utils/walletAccount';
+import { supportedWallets } from '@/shared/utils/supportedWallet';
+import { bitcoinAccountPath } from '@/chains/bitcoin/bitcoinKeyManager';
+import { Blockchain } from '@/models/types';
 import { isFeatureNew, markFeatureAsSeen } from '@/shared/composables/useFeatureNotifications';
 
 // Define emits
@@ -176,7 +223,7 @@ const hasNewProfilePicture = computed(() => isFeatureNew('settings.profile.profi
 
 // Filter to only show ready languages
 const availableLanguages = computed(() => {
-  return Object.values(languages).filter(lang => READY_LANGUAGES.includes(lang.iso));
+  return Object.values(languages).filter(lang => READY_LANGUAGES.some(locale => locale === lang.iso));
 });
 
 // Get store instance
@@ -209,6 +256,26 @@ const selectedCurrency = computed({
 });
 
 const walletName = ref('');
+// Per-wallet: the choices depend on the wallet's chain and network. Hidden
+// when the chain has no explorer choice (Bitcoin, Midnight).
+const { explorerOptions, explorerId, setExplorer } = useExplorer();
+
+const selectedExplorer = computed({
+  get: () => explorerId.value,
+  set: (id: string) => {
+    setExplorer(id).catch((error) => {
+      console.error('Error saving explorer preference:', error);
+    });
+  },
+});
+
+const explorerHint = computed(() => {
+  const chosen = explorerOptions.value.find(option => option.id === explorerId.value);
+  if (!chosen?.partial) return '';
+  const fallback = explorerOptions.value.find(option => option.id === DEFAULT_CARDANO_EXPLORER);
+  return t('settings.blockExplorerPartial', { explorer: chosen.name, fallback: fallback?.name ?? '' });
+});
+
 // Use locale codes as select values and the persisted global preference as the
 // source of truth, just like the welcome-screen language selector.
 const loc = computed({
@@ -225,10 +292,18 @@ const loc = computed({
 const profilePicDialog = ref<InstanceType<typeof ProfilePictureDialog>>();
 
 // Computed properties
-const otherWalletNames = computed(() => {
-  return Object.values(wallets.value)
-    .filter(wallet => wallet.name !== loggedWallet.value?.name)
-    .map(wallet => wallet.name);
+// The stored record, so its account fields are current; loggedWallet is the login-time copy.
+const loggedRecord = computed(() => (loggedWallet.value ? wallets.value[loggedWallet.value.id] ?? loggedWallet.value : null));
+// An added account is named within its wallet; any other wallet among the top-level ones.
+// A wallet the lists hide (its network left the build) holds no name.
+const otherWalletNames = computed(() => (loggedRecord.value ? conflictingWalletNames(loggedRecord.value, supportedWallets(wallets.value)) : []));
+// Shown once a wallet has more than one account, so it is clear which one this is.
+const accountPath = computed(() => {
+  const record = loggedRecord.value;
+  if (!record || accountGroup(record, wallets.value).length < 2) return '';
+  return record.chain === Blockchain.BITCOIN
+    ? bitcoinAccountPath(record.network, record.addressType ?? 'segwit', record.accountIndex ?? 0)
+    : cardanoAccountPath(record.accountIndex ?? 0);
 });
 
 const avatar = computed(() => {

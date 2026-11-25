@@ -1,20 +1,27 @@
 import Dexie from 'dexie';
+import { configureCloneBoundary } from '@/db/cloneBoundary';
 import { geroDBSchema, geroDBVersion, walletDBSchema, walletDBVersion } from '@/db/schema';
 import * as bip39 from 'bip39';
 import { Blockchain, CoinTypes, Currency, HARDENED, Wallet, WalletType, WalletTypePurpose } from '@/models/types';
 import { bech32, bech32m } from 'bech32';
-import { clearDbCache } from '@/db/wallet-db';
+import { clearDbCache, getDb as getWalletDb } from '@/db/wallet-db';
 import { deleteStoreCacheScope } from '@/utils/storeCache';
 import { revokeGrantsForWallet } from '@/services/cip9001/encryptionKeyGrants';
 import { forgetEncryptionKeysForWallet } from '@/services/cip9001/encryptionKeyCache';
 import { clearOwnSignedOutputs } from '@/services/cip9002/ownSignedOutputs';
 import { withoutViewingKey } from '@/chains/midnight/midnightRecordScrub';
+import { previewMoveOf, RETIRED_STAGENET } from '@/chains/midnight/midnightPreviewMove';
 import { sealKeySecret, sealTextSecret } from '@/shared/utils/secretWriters';
 import { SecretPurpose } from '@/shared/utils/secretEnvelope';
 import { resolvePrivateKey } from '@/shared/utils/resolver';
 import { debugLog } from '@/utils/debug';
 import { Bip32Ed25519, Bip32PrivateKey, Bip32PublicKeyHex, SodiumBip32Ed25519 } from '@cardano-sdk/crypto';
 import { findDuplicateWallet, WalletIdentitySource } from '@/db/walletIdentity';
+// Static, not `await import()`: the background is one iife bundle, where an inlined
+// dynamic-import namespace can be read before it is declared (scripts/check-bundle-tdz.mjs).
+// The module is small and depends only on @noble.
+import { deriveSolanaAddressFromMnemonic, solanaSeedFromMnemonic } from '@/chains/solana/solanaKeyManager';
+import { assertAccountIndices, canAddAccounts, isHardwareWallet } from '@/shared/utils/walletAccount';
 
 let cachedDb: Dexie | null = null;
 
@@ -23,7 +30,7 @@ export async function getDb() {
     return cachedDb;
   }
 
-  const db: Dexie = new Dexie('GeroWalletDatabase');
+  const db = configureCloneBoundary(new Dexie('GeroWalletDatabase'));
 
   // Upgrade
   db.version(10).stores({
@@ -96,7 +103,7 @@ export async function getDb() {
         let addressType: string;
 
         // Determine addressType based on chain
-        if (wallet.chain === 'Cardano' || wallet.chain === 'Apex Fusion Prime' || wallet.chain === 'Apex Fusion Vector') {
+        if (wallet.chain === 'Cardano') {
           addressType = 'shelley';  // Cardano base addresses
         } else if (wallet.chain === 'Bitcoin') {
           addressType = 'segwit';   // Default Bitcoin address type (P2WPKH)
@@ -127,7 +134,10 @@ export async function getDb() {
   // resolve to testnet). The Midnight bech32m addresses do change HRP
   // (`mn_addr_preview…` → `mn_addr_stagenet…`), which is correct — they name a
   // different chain.
-  db.version(geroDBVersion).stores(geroDBSchema).upgrade(async (tx) => {
+  //
+  // Reversed by v18: Stagenet was retired in turn and Midnight Preview relaunched
+  // as a new chain, so a profile upgrading from before v16 ends on Preview.
+  db.version(16).stores(geroDBSchema).upgrade(async (tx) => {
     debugLog('Upgrading GeroWalletDatabase to v16: Midnight preview → stagenet...');
     try {
       const wallets = await tx.table('wallets').toArray();
@@ -144,12 +154,87 @@ export async function getDb() {
     }
   });
 
+  // Version 17: re-ask Midnight wallets for their recovery phrase backup (#1333).
+  // Midnight creation hands gero-db a phrase generated in the page, and before
+  // the fix every such wallet was stored as a restore, so it was marked backed
+  // up without the user ever confirming the phrase. A created wallet and a
+  // restored one leave identical records, so every Midnight wallet holding a
+  // phrase from before this version is stamped; the stamp is consumed at login
+  // by applyPendingBackupRecheck(), which lives here because the backup flag is
+  // in the per-wallet database this transaction cannot reach. Wallets created
+  // after this upgrade are never stamped: their flag is already right.
+  db.version(17).stores(geroDBSchema).upgrade(async (tx) => {
+    debugLog('Upgrading GeroWalletDatabase to v17: Midnight backup recheck...');
+    try {
+      const wallets = await tx.table('wallets').toArray();
+      let stamped = 0;
+      for (const wallet of wallets) {
+        if (wallet.chain !== Blockchain.MIDNIGHT || !(wallet.encryptedMnemonic || wallet.prfEncryptedMnemonic)) continue;
+        await tx.table('wallets').update(wallet.id, { backupRecheckPending: true });
+        stamped += 1;
+      }
+      debugLog(`GeroWalletDatabase v17 migration complete (${stamped} Midnight wallet(s) to recheck)`);
+    } catch (error) {
+      debugLog('GeroWalletDatabase v17 migration failed:', error);
+      throw error;
+    }
+  });
+
+  // Version 18: Midnight Stagenet → Preview (issue 1453).
+  // Stagenet is retired; Preview, relaunched as a new ledger 9 chain, replaced
+  // it. Every Midnight Stagenet wallet moves to Preview: `network` becomes
+  // Preview and the addresses in `publicKey` are re-encoded for it, which needs
+  // no secret (midnightPreviewMove.ts). Cardano Preview wallets and every other
+  // record are untouched. The record keeps `previewMovePending` until its next
+  // login, which drops the old chain's local state (midnightPreviewMoveCleanup.ts):
+  // that lives in other databases, which this transaction cannot reach. The same
+  // move also runs after every open (moveStagenetWalletsToPreview below), so a
+  // Stagenet record written after this upgrade is moved too.
+  db.version(geroDBVersion).stores(geroDBSchema).upgrade(async (tx) => {
+    debugLog('Upgrading GeroWalletDatabase to v18: Midnight Stagenet → Preview...');
+    try {
+      const moved = await moveStagenetRecords(tx.table('wallets'));
+      debugLog(`GeroWalletDatabase v18 migration complete (${moved} Midnight wallet(s) moved to Preview)`);
+    } catch (error) {
+      debugLog('GeroWalletDatabase v18 migration failed:', error);
+      throw error;
+    }
+  });
+
   await db.open().catch(err => {
     console.error(`Failed to open database: ${err.stack || err}`);
   });
 
+  if (db.isOpen()) await moveStagenetWalletsToPreview(db);
+
   cachedDb = db;
   return db;
+}
+
+/** Apply {@link previewMoveOf} to every Midnight Stagenet record of `wallets`. Returns how many moved. */
+async function moveStagenetRecords(wallets: Dexie.Table): Promise<number> {
+  const stagenet = (await wallets.toArray()).filter((wallet) => previewMoveOf(wallet) !== null);
+  for (const wallet of stagenet) {
+    const update = previewMoveOf(wallet);
+    if (update) await wallets.update(wallet.id, { ...update });
+  }
+  return stagenet.length;
+}
+
+/**
+ * The v18 move, run after every open: idempotent (a moved record is a Preview
+ * one), and a no-op without a Stagenet record. Never throws: a failure leaves
+ * the records for the next open, and the database stays usable.
+ */
+async function moveStagenetWalletsToPreview(db: Dexie): Promise<void> {
+  try {
+    const wallets = db.table('wallets');
+    if (!(await wallets.where('network').equals(RETIRED_STAGENET).count())) return;
+    const moved = await db.transaction('rw', wallets, () => moveStagenetRecords(wallets));
+    if (moved) debugLog(`GeroWalletDatabase: ${moved} Midnight Stagenet wallet(s) moved to Preview`);
+  } catch (error) {
+    debugLog('GeroWalletDatabase: moving Stagenet wallets to Preview deferred:', error);
+  }
 }
 
 export async function setConfiguration(key, value) {
@@ -206,9 +291,30 @@ export async function getAllWallets() {
   return walletsMap;
 }
 
+/**
+ * Consume a wallet's v17 backup-recheck stamp (see the v17 upgrade): a stamped
+ * wallet stored as backed up goes back to "backup required", so the existing
+ * reminder asks once for the phrase to be confirmed. The record is read from
+ * the database, never from a request. The flag is reset before the stamp is
+ * cleared, so an interrupted run only repeats at the next login, and a wallet
+ * already pending backup just loses its stamp. Returns whether it was reset.
+ */
+export async function applyPendingBackupRecheck(walletId: number): Promise<boolean> {
+  const db: Dexie = await getDb();
+  const wallet: Wallet | undefined = await db['wallets'].get(walletId);
+  if (!wallet?.backupRecheckPending) return false;
+  const walletDb = await getWalletDb(walletId);
+  if (!walletDb) return false;
+  const config = walletDb.table('config');
+  const reset = (await config.get('backup'))?.value === true;
+  if (reset) await config.put({ key: 'backup', value: false });
+  await db['wallets'].update(walletId, { backupRecheckPending: undefined });
+  return reset;
+}
+
 export async function createNewWalletDb(walletId: number|string, hasEncryptedMnemonic: boolean, isRestore: boolean = false) {
   const walletName = typeof walletId === 'number' ? `wallet-${walletId}` : walletId;
-  const db = new Dexie(walletName);
+  const db = configureCloneBoundary(new Dexie(walletName));
 
   // For new wallets, just use the latest version
   // Migration paths are only needed when opening existing wallets (handled in wallet-db.ts getDb())
@@ -250,14 +356,15 @@ function getDefaultAddressType(chain: string): string {
     case Blockchain.BITCOIN:
       return 'segwit';  // P2WPKH (bc1q...)
     case Blockchain.CARDANO:
-    case Blockchain.APEX_PRIME:
-    case Blockchain.APEX_VECTOR:
       return 'shelley';
     case Blockchain.MIDNIGHT:
       // Midnight derives 3 role-specific addresses (Zswap shielded, NightExternal
       // unshielded, Dust). The wallet manages all three; the addressType field
       // stores 'unshielded' as the default receive address category.
       return 'unshielded';
+    case Blockchain.SOLANA:
+      // One ed25519 key per account (m/44'/501'/n'/0'); its base58 public key is the address.
+      return 'ed25519';
     default:
       return 'unknown';
   }
@@ -320,13 +427,18 @@ export async function deriveWalletPublicKey(
     return deriveBitcoinAccountXpub(mnemonic, network, addressType);
   }
 
+  if (chain === Blockchain.SOLANA) {
+    // Solana: account #0's address (base58 ed25519 public key at m/44'/501'/0'/0').
+    return deriveSolanaAddressFromMnemonic(mnemonic, 0);
+  }
+
   if (chain === Blockchain.MIDNIGHT) {
     // Never persist the zswap viewing key (PRIV-01): it decrypts every incoming
     // shielded note, and nothing reads it back.
     return JSON.stringify(midnightAddresses ? withoutViewingKey(midnightAddresses) : { unshielded: '', shielded: '', dust: '' });
   }
 
-  // Cardano and the Apex Fusion chains share the CIP-1852 derivation.
+  // Cardano: the CIP-1852 account key.
   return derivePublicKeyFromMnemonic(mnemonic);
 }
 
@@ -389,9 +501,15 @@ export async function createNewWallet(
      * derive these itself — see the Midnight branch above for why.
      */
     midnightAddresses?: MidnightAddresses;
+    /**
+     * The caller generated `mnemonic` for this new wallet (to derive its other
+     * accounts from the same phrase), so it is not a restore: the phrase still
+     * needs backing up.
+     */
+    generatedMnemonic?: boolean;
   }
 ) {
-  let isRestore = true;
+  let isRestore = !options?.generatedMnemonic;
   if (!mnemonic) {
     isRestore = false;
     mnemonic = bip39.generateMnemonic(256);
@@ -404,11 +522,14 @@ export async function createNewWallet(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let rootKey: any;
   let publicKey: string;
+  // A Bitcoin wallet's master key fingerprint, which PSBT inputs name it by (BIP174)
+  let xfp: string | undefined;
 
   if (chain === Blockchain.BITCOIN) {
     // Bitcoin key derivation
-    const { deriveBitcoinRootKey } = await import('@/chains/bitcoin/bitcoinKeyManager');
+    const { deriveBitcoinRootKey, bitcoinMasterFingerprint } = await import('@/chains/bitcoin/bitcoinKeyManager');
     rootKey = deriveBitcoinRootKey(mnemonic);
+    xfp = bitcoinMasterFingerprint(rootKey);
   } else if (chain === Blockchain.MIDNIGHT) {
     // Midnight key derivation: BIP39 → 64-byte seed. The Midnight SDK
     // (HDWallet + UnshieldedAddress) is intentionally NOT imported here —
@@ -420,6 +541,10 @@ export async function createNewWallet(
     // wallet record under `publicKey`.
     const seed: Uint8Array = bip39.mnemonicToSeedSync(mnemonic);
     rootKey = { privateKey: seed };
+  } else if (chain === Blockchain.SOLANA) {
+    // Solana stores the 64-byte BIP-39 seed, like Midnight: every account's ed25519 key
+    // (SLIP-0010, all levels hardened) derives from it, so added accounts need no phrase.
+    rootKey = { privateKey: solanaSeedFromMnemonic(mnemonic) };
   } else {
     // Cardano key derivation (existing logic)
     rootKey = resolvePrivateKey(mnemonic);
@@ -493,8 +618,8 @@ export async function createNewWallet(
     try {
       // Step 3: Encrypt private key using PRF output (no additional prompt)
       // Extract key bytes based on chain
-      const keyBytes = (chain === Blockchain.BITCOIN || chain === Blockchain.MIDNIGHT)
-        ? rootKey.privateKey  // Bitcoin/Midnight: { privateKey: Uint8Array }
+      const keyBytes = (chain === Blockchain.BITCOIN || chain === Blockchain.MIDNIGHT || chain === Blockchain.SOLANA)
+        ? rootKey.privateKey  // Bitcoin/Midnight/Solana: { privateKey: Uint8Array }
         : rootKey.bytes();    // Cardano: Bip32PrivateKey has bytes() method
 
       const prfEncryptedPrivateKey = await encryptPrivateKeyWithPrf(
@@ -530,6 +655,7 @@ export async function createNewWallet(
         chain,
         network,
         addressType,  // Version 15+: Address type
+        ...(xfp && { xfp }),
         // PRF encryption fields (Version 14+)
         encryptionMethod: 'prf',
         prfEncryptedPrivateKey,
@@ -570,7 +696,7 @@ export async function createNewWallet(
     // Root key bytes per chain: Bitcoin/Midnight store the raw key bytes, Cardano
     // the 96-byte Bip32 key. One strong layer either way (the old crypto-ts outer
     // wrap is gone, see decryptPrivateKey), and gpw2 once the envelope flag is on.
-    const keyBytes: Uint8Array = chain === Blockchain.BITCOIN || chain === Blockchain.MIDNIGHT
+    const keyBytes: Uint8Array = chain === Blockchain.BITCOIN || chain === Blockchain.MIDNIGHT || chain === Blockchain.SOLANA
       ? rootKey.privateKey
       : rootKey.bytes();
     const encryptedPrivateKey: string = await sealKeySecret(keyBytes, password, SecretPurpose.RootKey);
@@ -588,6 +714,7 @@ export async function createNewWallet(
       chain,
       network,
       addressType,  // Version 15+: Address type
+      ...(xfp && { xfp }),
       // Explicitly set encryptionMethod for clarity (optional for backward compatibility)
       encryptionMethod: 'password'
     };
@@ -607,12 +734,54 @@ export async function createNewWallet(
   }
 }
 
+/**
+ * A Keystone reports its firmware version only in its pairing answer. Store it on every
+ * Keystone record of that device (same master fingerprint), the accounts already paired
+ * included, whether this pairing adds a record or is refused as a duplicate, so none keeps a
+ * version from before an update. Only Keystone records are written. Best effort: a failed
+ * write never stops a pairing or hides why one was refused. Takes effect from the next login,
+ * a worker restart's included (walletManager reads it from the record).
+ *
+ * The master fingerprint names the seed, not the device. Two Keystones holding one seed share
+ * its records (pairing the second is refused as a duplicate), so the version stored is the one
+ * the device last paired with that seed reported, older or newer. Nothing a Keystone sends when
+ * it signs names it, so the version can't be kept per device.
+ */
+async function refreshKeystoneFirmware(
+  wallet: { type?: string; xfp?: string; firmwareVersion?: unknown },
+  wallets: Record<string, Wallet>,
+): Promise<void> {
+  if (wallet.type !== WalletType.Keystone || !wallet.xfp || typeof wallet.firmwareVersion !== 'string') return;
+  const version = wallet.firmwareVersion;
+  const xfp = wallet.xfp.toLowerCase();
+  try {
+    const stale = Object.values(wallets as Record<string, Wallet & { xfp?: string }>)
+      .filter((w) => w?.type === WalletType.Keystone && String(w.xfp ?? '').toLowerCase() === xfp && w.firmwareVersion !== version);
+    if (stale.length === 0) return;
+    const db: Dexie = await getDb();
+    await Promise.all(stale.map((w) => db['wallets'].update(w.id, { firmwareVersion: version })));
+  } catch (error) {
+    debugLog('[gero-db] Could not refresh the Keystone firmware version:', error);
+  }
+}
+
 export async function createNewHardwareWallet(wallet) {
   // Validate xfp format before creating wallet (for Keystone wallets)
   if (wallet.xfp) {
     if (!/^[0-9a-fA-F]{8}$/.test(wallet.xfp)) {
       throw new Error('Invalid xfp format. Expected 8 hexadecimal characters.');
     }
+  }
+
+  // Read once for the firmware refresh and the duplicate check.
+  const wallets = (await getAllWallets()) as Record<string, Wallet>;
+  await refreshKeystoneFirmware(wallet, wallets);
+
+  // Pairing the same device again would otherwise store a second copy of the
+  // account it already has. A watch wallet has no public key, so never matches.
+  const duplicate = findDuplicateWallet<Wallet>(wallet, wallets);
+  if (duplicate) {
+    throw new DuplicateWalletError(duplicate);
   }
 
   const db: Dexie = await getDb();
@@ -629,6 +798,55 @@ export async function createNewHardwareWallet(wallet) {
   });
   await createNewWalletDb(walletId, !!wallet.encryptedMnemonic);
   return walletId;
+}
+
+/**
+ * Store an account added under a recovery-phrase, PassKey or Google wallet
+ * (`parentId`, its account #0). The record holds the account's own xpub and
+ * index but none of the wallet's secrets: they stay on account #0 and are read
+ * from there (withGroupSecrets), so one password, PassKey or Google sign-in keeps
+ * covering the whole wallet. A hardware wallet's accounts are paired instead.
+ */
+export async function createAccountWallet(
+  parentId: number,
+  account: { name: string; publicKey: string; accountIndex: number },
+): Promise<Wallet> {
+  const wallets: Record<number, Wallet> = await getAllWallets();
+  const parent = wallets[parentId];
+  if (!parent || parent.parentWalletId != null || isHardwareWallet(parent) || !canAddAccounts(parent)) {
+    throw new Error('Accounts cannot be added to this wallet');
+  }
+  const [accountIndex] = assertAccountIndices([account.accountIndex]);
+  if (accountIndex === 0) throw new Error('Account #0 is the wallet itself');
+  const parentXfp = (parent as Wallet & { xfp?: string }).xfp;
+
+  const record: Omit<Wallet, 'id'> & { theme?: string; passwordLastUpdate: Date } = {
+    name: account.name,
+    icon: parent.icon,
+    theme: (parent as Wallet & { theme?: string }).theme,
+    type: parent.type,
+    chain: parent.chain,
+    network: parent.network,
+    addressType: parent.addressType,
+    // Not a secret: lets each screen tell a PassKey or Google account apart
+    // without looking up its account #0.
+    encryptionMethod: parent.encryptionMethod,
+    // The same phrase, so the same master key fingerprint (Bitcoin PSBTs name it).
+    ...(parentXfp && { xfp: parentXfp }),
+    publicKey: account.publicKey,
+    accountIndex,
+    parentWalletId: parent.id,
+    passwordLastUpdate: new Date(),
+  };
+  const duplicate = findDuplicateWallet(record, Object.values(wallets));
+  if (duplicate) throw new DuplicateWalletError(duplicate);
+
+  const db: Dexie = await getDb();
+  const order = ((await getLatestWalletByOrder()) ?? 0) + 1;
+  const walletId = await db['wallets'].add({ ...record, order });
+  // No recovery phrase is stored on the account, so no backup reminder of its own.
+  await createNewWalletDb(walletId, false);
+  return { ...record, id: walletId } as Wallet;
 }
 
 /**
@@ -675,6 +893,12 @@ export async function createMpcGoogleWallet(params: {
     webAuthnCredentialId: params.webAuthnCredentialId,
     mpcPrfSaltId: params.mpcPrfSaltId,
   };
+
+  // A wallet already on this device is logged in to, never restored a second time
+  // (onboarding offers only "Log in" for it): refuse the copy, like every other wallet.
+  const wallets: Record<number, Wallet> = await getAllWallets();
+  const duplicate = findDuplicateWallet(walletData, Object.values(wallets));
+  if (duplicate) throw new DuplicateWalletError(duplicate);
 
   const walletId = await db['wallets'].add(walletData);
   await createNewWalletDb(walletId, false, false);

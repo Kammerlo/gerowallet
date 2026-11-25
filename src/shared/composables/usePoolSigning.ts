@@ -4,6 +4,7 @@ import { minFee as minFeeSDK } from '@cardano-sdk/tx-construction';
 import type { Ed25519PublicKeyHex, Ed25519SignatureHex } from '@cardano-sdk/crypto';
 import { HexBlob } from '@cardano-sdk/util';
 import { getErrorMessage } from '@/shared/utils/errorHandler';
+import { submittedTxId, UnconfirmedTxSubmission } from '@/shared/utils/submitTxReceipt';
 import { serializeCardanoJsSdkTx, BrowserTxConstruction } from '@/chrome/cardanoJsSdkCbor';
 import { Messaging } from '@/chrome/messaging';
 import { MessageTypes } from '@/models/MessageTypes';
@@ -42,8 +43,8 @@ export function assembleWitnesses(
   fee: { vkey: string; signature: string },
 ): Cardano.Signatures {
   const sigs = new Map(ownerSignatures);
-  sigs.set(cold.vkey as unknown as Cardano.Ed25519PublicKeyHex, cold.signature as unknown as Cardano.Ed25519SignatureHex);
-  sigs.set(fee.vkey as unknown as Cardano.Ed25519PublicKeyHex, fee.signature as unknown as Cardano.Ed25519SignatureHex);
+  sigs.set(cold.vkey as unknown as Ed25519PublicKeyHex, cold.signature as unknown as Ed25519SignatureHex);
+  sigs.set(fee.vkey as unknown as Ed25519PublicKeyHex, fee.signature as unknown as Ed25519SignatureHex);
   return sigs;
 }
 
@@ -143,7 +144,7 @@ function buildHotKeyTx(
 
   const minAda = BrowserTxConstruction.minAdaRequired(
     { address: destinationAddress as Cardano.PaymentAddress, value: { coins: changeCoins, assets: new Map() } },
-    epochParams.coinsPerUtxoByte,
+    BigInt(epochParams.coinsPerUtxoByte),
   );
   if (changeCoins < minAda) {
     throw new Error('Hot key balance is below the minimum ADA required for the output');
@@ -174,7 +175,7 @@ function computeHotKeyFundAmount(
   ];
   const draft = buildHotKeyTx(dummyUtxo, hotAddress, certificate, POOL_UPDATE_WITNESS_COUNT, epochParams, tip);
   const fee = draft.body.fee;
-  const minAda = BrowserTxConstruction.minAdaRequired(draft.body.outputs[0], epochParams.coinsPerUtxoByte);
+  const minAda = BrowserTxConstruction.minAdaRequired(draft.body.outputs[0], BigInt(epochParams.coinsPerUtxoByte));
   return fee + minAda + FUND_SAFETY_MARGIN;
 }
 
@@ -194,7 +195,11 @@ export function usePoolSigning(options: {
 }) {
   const { t } = useTranslation();
   const { loggedWallet, utxos, keys } = toRefs(walletStore);
-  const { epochParams, tip } = toRefs(networkStore);
+  const { epochParams } = toRefs(networkStore);
+  const tip = computed(() => {
+    const currentTip = networkStore.tip;
+    return currentTip && 'slot' in currentTip ? currentTip : null;
+  });
 
   const loading = ref(false);
   const spendingPassword = ref('');
@@ -282,7 +287,7 @@ export function usePoolSigning(options: {
       const sweepBodyHashHex = Serialization.TransactionBody.fromCore(sweepTx.body).hash() as unknown as string;
       const sweepFeeWitness = hotFeeKey.signBodyHash(sweepBodyHashHex);
       const sweepSignatures: Cardano.Signatures = new Map([
-        [sweepFeeWitness.vkey as unknown as Cardano.Ed25519PublicKeyHex, sweepFeeWitness.signature as unknown as Cardano.Ed25519SignatureHex],
+        [sweepFeeWitness.vkey as unknown as Ed25519PublicKeyHex, sweepFeeWitness.signature as unknown as Ed25519SignatureHex],
       ]);
       const sweepWitnessSet = Serialization.TransactionWitnessSet.fromCore({ signatures: sweepSignatures });
       const sweepResult = (await Messaging.sendToBackgroundFromOptions({
@@ -426,8 +431,6 @@ export function usePoolSigning(options: {
         tip: tip.value,
         walletContext: {
           keys: keys.value,
-          stakeAddress: loggedWallet.value.stakeAddress || '',
-          accountIndex: 0,
         },
       });
 
@@ -499,7 +502,6 @@ export function usePoolSigning(options: {
         data: {
           txCbor: tx2Cbor,
           password: spendingPassword.value,
-          accountIndex: 0,
           coldKeyOnly: true,
         },
       })) as { data: { coldKeyWitness?: { vkey: string; signature: string }; error?: string } };
@@ -649,14 +651,12 @@ export function usePoolSigning(options: {
       const signingData: {
         txCbor: string;
         password: string;
-        accountIndex: number;
         utxos: unknown;
         addresses: unknown;
         privateKeyBytes?: number[];
       } = {
         txCbor: txCbor.value,
         password: spendingPassword.value,
-        accountIndex: 0,
         utxos: utxos.value,
         addresses: keys.value,
       };
@@ -670,11 +670,11 @@ export function usePoolSigning(options: {
         data: signingData,
       })) as { data: { witnesses?: string; coldKeyWitness?: { vkey: string; signature: string }; error?: string } };
 
-      if (result.data.error) {
-        throw new Error(result.data.error);
+      if (result?.data?.error) throw new Error(result.data.error);
+      if (typeof result?.data?.witnesses !== 'string' || !result.data.witnesses.trim()) {
+        throw new Error(t('errors.unknownError'));
       }
-
-      txWitnesses.value = result.data.witnesses || null;
+      txWitnesses.value = result.data.witnesses;
       coldKeyWitness.value = result.data.coldKeyWitness || null;
       return true;
     } catch (e: unknown) {
@@ -693,7 +693,7 @@ export function usePoolSigning(options: {
     loading.value = true;
     try {
       // Submit via background
-      const result = (await Messaging.sendToBackgroundFromOptions({
+      const txId = await submittedTxId(Messaging.sendToBackgroundFromOptions({
         method: MessageTypes.SUBMIT_TX,
         data: {
           txCbor: txCbor.value,
@@ -701,21 +701,15 @@ export function usePoolSigning(options: {
           coldKeyWitness: coldKeyWitness.value,
           utxos: utxos.value,
         },
-      })) as { data: { txId?: string; error?: string } };
-
-      if (result.data.error) {
-        throw new Error(result.data.error);
-      }
+      }));
 
       isSubmit.value = true;
       snackbar.fireSuccess(t(options.successMessageKey));
 
-      if (options.onSuccess && result.data.txId) {
-        options.onSuccess(result.data.txId);
-      }
+      options.onSuccess?.(txId);
     } catch (e: unknown) {
       console.error('Error submitting pool operator transaction:', e);
-      snackbar.setError(getErrorMessage(e, t('errors.unknownError') as string));
+      snackbar.setError(e instanceof UnconfirmedTxSubmission ? t('errors.submitUnconfirmed') : getErrorMessage(e, t('errors.unknownError') as string));
     } finally {
       loading.value = false;
     }

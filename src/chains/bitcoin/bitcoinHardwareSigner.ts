@@ -9,8 +9,8 @@
 
 import * as bitcoin from 'bitcoinjs-lib';
 import { WalletType } from '@/models/types';
-import { featureFlagsStore } from '@/stores/featureFlagsStore';
 import { getBitcoinNetwork, finalizePsbt } from './bitcoinPsbtBuilder';
+import type { BitcoinHardwareAccount } from './bitcoinKeyManager';
 
 /**
  * Hardware wallet signing result
@@ -30,29 +30,21 @@ export interface HardwareSigningResult {
  * Sign PSBT with Ledger hardware wallet
  *
  * @param psbt PSBT to sign (hex or base64 string)
- * @param network Bitcoin network
- * @param addressType Address type
- * @param accountIndex Account index
+ * @param account The wallet's account: its xpub, network, address type and index
  * @returns Signed PSBT
  */
 export async function signPsbtWithLedger(
   psbt: string,
-  network: string,
-  addressType: string = 'segwit',
-  accountIndex: number = 0
+  account: BitcoinHardwareAccount
 ): Promise<HardwareSigningResult> {
   try {
     const ledger = await import('@/shared/utils/ledger');
 
     // Sign PSBT with Ledger
-    const signedPsbtHex = await ledger.default.signBitcoinTransaction(
-      psbt,
-      addressType,
-      accountIndex
-    );
+    const signedPsbtHex = await ledger.default.signBitcoinTransaction(psbt, account);
 
     // Parse signed PSBT
-    const bitcoinNetwork = getBitcoinNetwork(network);
+    const bitcoinNetwork = getBitcoinNetwork(account.network);
     const signedPsbt = bitcoin.Psbt.fromHex(signedPsbtHex, { network: bitcoinNetwork });
 
     // Finalize and extract transaction
@@ -78,29 +70,21 @@ export async function signPsbtWithLedger(
  * Sign PSBT with Trezor hardware wallet (called from a document/popup context)
  *
  * @param psbt PSBT to sign (hex or base64 string)
- * @param network Bitcoin network
- * @param addressType Address type
+ * @param account The wallet's account: its xpub, network, address type and index
  * @returns Signed PSBT
  */
 export async function signPsbtWithTrezor(
   psbt: string,
-  network: string,
-  addressType: string = 'segwit'
+  account: BitcoinHardwareAccount
 ): Promise<HardwareSigningResult> {
   try {
-    // This function is called from a document context (popup), not the background,
-    // so it can use trezorWeb (connect-web WebUSB) when the flag is enabled.
-    let signedPsbtHex: string;
-    if (featureFlagsStore.state.flags.isTrezorWebUsbEnabled) {
-      const trezorWeb = (await import('@/shared/utils/trezorWeb')).default;
-      signedPsbtHex = await trezorWeb.signTransaction(psbt, addressType);
-    } else {
-      const trezor = (await import('@/shared/utils/trezor')).default;
-      signedPsbtHex = await trezor.signBitcoinTransaction(psbt, addressType);
-    }
+    // Called from a document context (popup). Connect 10 routes the call to
+    // Trezor Suite from here as it would from the service worker.
+    const trezor = (await import('@/shared/utils/trezor')).default;
+    const signedPsbtHex = await trezor.signBitcoinTransaction(psbt, account);
 
     // Parse signed PSBT
-    const bitcoinNetwork = getBitcoinNetwork(network);
+    const bitcoinNetwork = getBitcoinNetwork(account.network);
     const signedPsbt = bitcoin.Psbt.fromHex(signedPsbtHex, { network: bitcoinNetwork });
 
     // Finalize and extract transaction
@@ -224,16 +208,20 @@ export async function signPsbtWithHardwareWallet(
   network: string,
   addressType: string = 'segwit',
   options?: {
-    accountIndex?: number;  // For Ledger
+    accountIndex?: number;  // For Ledger and Trezor
+    xpub?: string;          // For Ledger and Trezor: the account xpub their paths come from
     urString?: string;      // For Keystone (step 2)
   }
 ): Promise<HardwareSigningResult> {
+  const account = options?.xpub ? { xpub: options.xpub, network, addressType, accountIndex: options.accountIndex || 0 } : undefined;
   switch (walletType) {
     case WalletType.Ledger:
-      return signPsbtWithLedger(psbt, network, addressType, options?.accountIndex || 0);
+      if (!account) return { success: false, error: 'Ledger signing needs the account xpub' };
+      return signPsbtWithLedger(psbt, account);
 
     case WalletType.Trezor:
-      return signPsbtWithTrezor(psbt, network, addressType);
+      if (!account) return { success: false, error: 'Trezor signing needs the account xpub' };
+      return signPsbtWithTrezor(psbt, account);
 
     case WalletType.Keystone:
       // Keystone is a two-step process

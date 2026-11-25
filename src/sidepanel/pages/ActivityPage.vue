@@ -7,7 +7,8 @@
         <v-icon size="56" color="var(--g-text-3)">mdi-history</v-icon>
         <div class="text-body-1 white--text mt-3">{{ $t('miniGero.noTransactions') }}</div>
       </div>
-      <div v-else class="tx-list">
+      <!-- Focus lands on the list after a pending row is dismissed (MidnightPendingRowStatus.vue). -->
+      <div v-else class="tx-list" :class="{ 'g-stale': midnightRefreshing }" tabindex="-1" data-pending-list data-pending-list-heading>
         <div
           v-for="tx in midnightTxs"
           :key="tx.hash"
@@ -19,13 +20,15 @@
             </v-icon>
           </div>
           <div class="tx-info">
-            <div class="tx-title white--text text-body-2">{{ midnightTxLabel(tx) }}</div>
+            <div class="tx-title tx-title--midnight text-body-2">{{ midnightTxLabel(tx) }}</div>
             <div class="tx-time text-caption grey--text">{{ formatTimestamp(tx.timestamp) }}</div>
+            <!-- A pending send past its time limit: "Not confirmed", Check again, Dismiss. -->
+            <MidnightPendingRowStatus v-if="tx.status === 'pending' || hasPendingOutcome(tx)" :tx="tx" />
           </div>
           <div class="tx-amount-col text-right">
             <div
               class="text-body-2 font-weight-medium"
-              :class="tx.type === 'receive' ? 'accent-text' : tx.type === 'send' ? 'error-text' : 'grey--text'"
+              :class="midnightRefreshing ? 'stale-amount' : tx.type === 'receive' ? 'accent-text' : tx.type === 'send' ? 'error-text' : 'grey--text'"
             >
               {{ formatMidnightAmount(tx) }}
             </div>
@@ -34,9 +37,53 @@
       </div>
     </template>
 
+    <!-- Solana: history from Gero Sync (walletStore.solanaTransactions), each row
+         opening on Solscan; older history than Gero Sync sends is there too. -->
+    <template v-else-if="isSolana">
+      <div v-if="solanaTxs.length === 0" class="empty-state">
+        <v-icon size="56" color="var(--g-text-3)">mdi-history</v-icon>
+        <div class="text-body-1 white--text mt-3">{{ $t('solana.noActivity') }}</div>
+      </div>
+      <div v-else class="tx-list" data-test="sol-activity">
+        <a
+          v-for="tx in solanaTxs"
+          :key="tx.signature"
+          :href="solscanUrl('tx', tx.signature, solanaNetwork) || undefined"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="tx-item tx-item--link"
+          :title="tx.signature"
+        >
+          <div class="tx-icon-wrapper" :class="tx.success ? 'icon-neutral' : 'icon-send'">
+            <v-icon size="18" color="white">{{ tx.success ? 'mdi-swap-vertical' : 'mdi-alert-circle-outline' }}</v-icon>
+          </div>
+          <div class="tx-info">
+            <div class="tx-title text-body-2 g-mono">{{ shortSignature(tx.signature) }}</div>
+            <div class="tx-time text-caption grey--text">
+              {{ tx.blockTime ? formatSolanaTime(tx.blockTime) : $t('solana.pending') }}
+            </div>
+          </div>
+          <div class="tx-amount-col text-right">
+            <div v-if="!tx.success" class="text-caption error-text">{{ $t('transactions.failed') }}</div>
+            <v-icon size="x-small" color="var(--g-text-3)">mdi-open-in-new</v-icon>
+          </div>
+        </a>
+        <a
+          v-if="solanaHistoryTruncated && solanaAccountUrl"
+          :href="solanaAccountUrl"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="sol-more t-caption"
+        >
+          {{ $t('solana.olderActivity') }}
+          <v-icon size="x-small">mdi-open-in-new</v-icon>
+        </a>
+      </div>
+    </template>
+
     <!-- Loading skeleton -->
     <div v-else-if="loading" class="pa-4">
-      <v-skeleton-loader v-for="i in 6" :key="i" type="list-item-two-line" dark class="mb-2" />
+      <v-skeleton-loader v-for="i in 6" :key="i" type="list-item-two-line" theme="dark" class="mb-2" />
     </div>
 
     <!-- Empty state -->
@@ -82,14 +129,18 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed } from 'vue';
+import { ref, shallowRef, computed } from 'vue';
 import { walletStore } from '@/stores/walletStore';
 import { midnightStore } from '@/stores/midnightStore';
+import { useMidnightRefresh } from '@/shared/composables/useMidnightRefresh';
+import MidnightPendingRowStatus from '@/modules/dashboard/components/MidnightPendingRowStatus.vue';
+import { hasPendingOutcome } from '@/shared/composables/useMidnightPendingActions';
 import { Blockchain, Network } from '@/models/types';
 import { MIDNIGHT_DECIMALS } from '@/chains/midnight/midnightTypes';
 import { formatTokenAmount } from '@/chains/midnight/midnightAmount';
 import { midnightTokenMeta } from '@/chains/midnight/midnightTokenRegistry';
 import type { MidnightTransaction } from '@/chains/midnight/midnightTypes';
+import { solscanUrl } from '@/chains/solana/solanaExplorer';
 import type { StoredTransaction, TxAsset } from '@/models/transaction.types';
 import { isCardanoTx } from '@/models/transaction.types';
 import filters from '@/shared/utils/filters';
@@ -100,12 +151,35 @@ import i18n, { getLocaleCode } from '@/plugins/i18n';
 const { t } = useTranslation();
 
 const showTxDetail = ref(false);
-const selectedTx = ref<StoredTransaction | null>(null);
+const selectedTx = shallowRef<StoredTransaction | null>(null);
 
 const loading = computed(() => !walletStore.transactions);
 
+// ── Solana branch ─────────────────────────────────────────────────────────────
+/** Rows shown; the rest is on Solscan (as the dashboard's SolanaDashboard). */
+const SOLANA_ACTIVITY_LIMIT = 50;
+const isSolana = computed(() => walletStore.loggedWallet?.chain === Blockchain.SOLANA);
+const solanaNetwork = computed(() => walletStore.loggedWallet?.network ?? '');
+const solanaAccountUrl = computed(() => solscanUrl('account', walletStore.loggedWallet?.publicKey ?? '', solanaNetwork.value));
+const solanaTxs = computed(() => (walletStore.solanaTransactions ?? []).slice(0, SOLANA_ACTIVITY_LIMIT));
+const solanaHistoryTruncated = computed(() =>
+  !!walletStore.solana?.historyTruncated || (walletStore.solanaTransactions?.length ?? 0) > SOLANA_ACTIVITY_LIMIT);
+
+/** Not grouped by day like Cardano's list, so each row carries its date. */
+function formatSolanaTime(seconds: number): string {
+  return new Date(seconds * 1000).toLocaleString(getLocaleCode(i18n.locale), {
+    month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
+  });
+}
+
+function shortSignature(signature: string): string {
+  return signature.length > 20 ? `${signature.slice(0, 8)}…${signature.slice(-8)}` : signature;
+}
+
 // ── Midnight branch ───────────────────────────────────────────────────────────
 const isMidnight = computed(() => walletStore.loggedWallet?.chain === Blockchain.MIDNIGHT);
+// While Midnight data is rebuilt the list is the last one the wallet knew, greyed.
+const { refreshing: midnightRefreshing } = useMidnightRefresh();
 const isMidnightMainnet = computed(() => isMidnight.value && walletStore.loggedWallet?.network === Network.MAINNET);
 
 const midnightTxs = computed<MidnightTransaction[]>(() =>
@@ -182,7 +256,7 @@ const groupedTransactions = computed<TxGroup[]>(() => {
   }));
 });
 
-// Only a Cardano row carries a body; an Apex row never has certificates.
+// Only a row stored with its body can carry certificates.
 function hasCertificates(tx: StoredTransaction): boolean {
   return isCardanoTx(tx) && (tx.body.certificates?.length ?? 0) > 0;
 }
@@ -247,6 +321,16 @@ function openTxDetail(tx: StoredTransaction) {
 </script>
 
 <style scoped lang="scss">
+/* Midnight rows: tokens, so the last-known history greys with .g-stale while it is rebuilt. */
+.tx-title--midnight {
+  color: var(--g-text-1);
+}
+
+/* An amount from the last-known history: metadata, not news. */
+.stale-amount {
+  color: var(--g-text-3);
+}
+
 .activity-page {
   min-height: 100%;
 }
@@ -269,6 +353,19 @@ function openTxDetail(tx: StoredTransaction) {
   padding: 12px 16px;
   cursor: pointer;
   transition: background 0.15s;
+}
+
+.tx-item--link {
+  color: inherit;
+  text-decoration: none;
+}
+
+.sol-more {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--g-s-1);
+  padding: var(--g-s-3) var(--g-s-4);
+  color: var(--g-accent);
 }
 
 .tx-item:hover {

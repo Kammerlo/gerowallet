@@ -2,26 +2,18 @@
 
 One token layer, four surfaces, chain accent as the only per-chain colour, enforced by two pure-Node scripts that run in both the pre-commit hook and a required CI check.
 
-## The ratchet has no headroom
+## Check the current ratchet
 
 ```bash
 node scripts/design/audit.mjs      # 15 metrics vs scripts/design/budgets.json
-node scripts/design/contrast.mjs   # 56 WCAG checks
+node scripts/design/contrast.mjs   # 50 WCAG checks
 npm run design:check               # both, ~2s - what CI runs
 ```
 
-Current state (verified): all 15 pass, and **12 of them sit at exactly their budget**:
-
-```
-hexOccurrences 779/779   hexDistinct 287/287   fontSizeDistinct 75/75
-radiusDistinct 60/60     zIndexDistinct 22/22  uppercase 108/108
-lowAlphaText 19/19       transitionAll 8/8     clickableDivs 106/106
-outlineNone 26/26        corruptedMdiNames 0/0 formatFnForks 15/15
-```
-
-Only `backdropFilters` (83/89), `infiniteAnimations` (68/69) and `importantCount` (2025/2061) have slack.
-
-So: **one** new hex literal, border-radius, font-size, z-index, `text-transform: uppercase`, low-alpha white text, `transition: all`, clickable `<div>`, `outline: none` or forked formatter blocks your commit *and* the `Production bundle (SFC parse)` required check.
+Read `scripts/design/budgets.json` and run the audit for current counts.
+Historical counts are not headroom. A metric above its budget blocks the
+normal commit hook and the required production-bundle check. Keep touched
+files at or below their starting metrics; do not raise budgets to hide drift.
 
 Two different file sets, which is the source of most confusion:
 
@@ -76,8 +68,6 @@ The chain accent is the only per-chain colour. `applyChainAccent()` in `src/shar
 
 Never hardcode a chain hex. Gradients belong only on sanctioned slots: the primary CTA, the active nav indicator, the chain dot, the header hairline.
 
-Note `contrast.mjs` checks the legacy `apex` key, not `apexPrime`/`apexVector`, so those two are unguarded - check them by hand if you touch them.
-
 ## Primitives
 
 - **`GButton`** - four tiers: `primary` (the one gradient CTA), `secondary` (outlined neutral), `tertiary` (text-only accent), `destructive`. Plus a `compact` height and a `--g-btn-fg` seam so consumers change the foreground without out-specifying its rules.
@@ -93,7 +83,7 @@ Note `contrast.mjs` checks the legacy `apex` key, not `apexPrime`/`apexVector`, 
 - **`@click="handler"` passes the Event as the first argument**, clobbering default parameters. Use `@click="handler()"` when the function has defaults, or you will set a boolean to a `MouseEvent`.
 - **Disabled states need `!important`** and must out-specify Vuetify, because an override flag beats an unflagged declaration at any specificity. Enabled states do not.
 - **Scoped selectors cannot reach Vuetify's detached dialog root.** A `content-class` rule must live in an unscoped block, with a unique name.
-- **Side panel**: a `BottomSheet` nested inside another one is trapped by `will-change: transform` + `overflow: hidden` on the parent, and Vue 2.7 has no `<Teleport>`. Use a Vuetify-detached `v-bottom-sheet` instead - `KeystoneSignSheet.vue` is the worked example.
+- **Side panel**: a `BottomSheet` nested inside another one is trapped by `will-change: transform` + `overflow: hidden` on the parent, so use a detached overlay or Vue 3 `<Teleport>` to escape that stacking context. The existing pattern uses `v-bottom-sheet` - `KeystoneSignSheet.vue` is the worked example.
 - **`ContentLayout` is a natural-flow scroll page.** A full-height route root needs a definite `height: calc(100vh - 80px)`; `height: 100%` resolves to auto and `min-height` does not let a child's `height: 100%` resolve. The side panel's `MiniLayout` is a proper flex column, so this is a ContentLayout-only trap.
 
 ## Motion

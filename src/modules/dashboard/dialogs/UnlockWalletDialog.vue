@@ -1,6 +1,6 @@
 <template>
   <BaseDialog persistent
-    :is-open="value"
+    :is-open="modelValue"
     :title="t('security.walletLocked')"
     :subtitle="unlockDescription"
     :width="400"
@@ -23,35 +23,35 @@
           <template v-if="!googleEmail && !mpcSessionActive">
             <v-btn
               class="mpc-google-btn"
-              depressed
-              outlined
+              variant="outlined"
+
               :loading="signingInGoogle"
               @click="signInWithGoogle()"
             >
               <v-avatar size="18" class="mr-2">
-                <v-img :src="assets.google" contain />
+                <v-img :src="assets.google"  />
               </v-avatar>
               {{ $t('welcome.googleSignInButton') }}
             </v-btn>
           </template>
           <template v-else-if="mpcUsesPasskey">
             <div v-if="googleEmail" class="mb-3 text-body-2 white--text">{{ $t('welcome.googleSignedInAs', { email: googleEmail }) }}</div>
-            <v-tooltip
+            <v-tooltip :open-on-hover="false" :open-on-focus="false" :open-on-click="false" location="top"
               v-model="tooltip.enabled"
-              top
+
               color="red"
             >
-              <template v-slot:activator="{ }">
-                <v-btn
+              <template v-slot:activator="{ props: activatorProps }">
+                <v-btn v-bind="activatorProps"
                   class="mpc-google-btn"
                   block
-                  depressed
-                  outlined
+                  variant="outlined"
+
                   :loading="unlocking"
                   :disabled="!canUnlock"
                   @click="handleMpcUnlock()"
                 >
-                  <v-icon left small>mdi-fingerprint</v-icon>
+                  <v-icon start size="small">mdi-fingerprint</v-icon>
                   {{ $t('security.usePassKey') }}
                 </v-btn>
               </template>
@@ -60,29 +60,29 @@
           </template>
           <template v-else>
             <div v-if="googleEmail" class="mb-3 text-body-2 white--text">{{ $t('welcome.googleSignedInAs', { email: googleEmail }) }}</div>
-            <v-tooltip
+            <v-tooltip :open-on-hover="false" :open-on-focus="false" :open-on-click="false" location="top"
               v-model="tooltip.enabled"
-              top
+
               color="red"
             >
-              <template v-slot:activator="{ }">
-                <v-text-field
+              <template v-slot:activator="{ props: activatorProps }">
+                <v-text-field v-bind="activatorProps"
                   v-model="password"
                   :label="$t('security.spendingPassword')"
                   :type="show ? 'text' : 'password'"
                   :error="passwordError"
-                  outlined
-                  dense
+                  variant="outlined"
+                  density="compact"
                   hide-details
-                  :append-icon="show ? 'mdi-eye-off' : 'mdi-eye'"
-                  @click:append="show = !show"
+                  :append-inner-icon="show ? 'mdi-eye-off' : 'mdi-eye'"
+                  @click:append-inner="show = !show"
                   @keydown.enter.stop="handleMpcUnlock()"
                 >
-                  <template v-slot:append-outer>
+                  <template v-slot:append>
                     <v-btn
                       block
-                      outlined
-                      small
+                      variant="outlined"
+                      size="small"
                       color="primary"
                       class="ml-2 px-1"
                       style="height: 40px;"
@@ -113,8 +113,8 @@
             <!-- PassKey indicator/button (if PassKey is enabled) -->
             <div v-if="passKeyEnabled && webAuthnCredentialId" class="mt-4 text-center">
               <v-btn
-                small
-                text
+                size="small"
+                variant="text"
                 color="primary"
                 @click="handlePassKeyAuth"
                 :loading="passKeyLoading"
@@ -122,7 +122,7 @@
                 <v-avatar size="18" class="mr-2">
                   <v-img
                     :src="assets.passKeySvg"
-                    contain
+
                     class="passkey-icon"
                     :style="{
                   width: '18px',
@@ -141,13 +141,13 @@
           <!-- Pattern Input -->
           <div v-else-if="unlockMethod === 'pattern'" class="text-center unlock-method-container unlock-method-content">
             <div class="pattern-tooltip-anchor">
-              <v-tooltip
+              <v-tooltip :open-on-hover="false" :open-on-focus="false" :open-on-click="false" location="top"
                 v-model="patternTooltip"
-                top
+
                 color="red"
               >
-                <template v-slot:activator="{ }">
-                  <div class="pattern-tooltip-target"></div>
+                <template v-slot:activator="{ props: activatorProps }">
+                  <div v-bind="activatorProps" class="pattern-tooltip-target"></div>
                 </template>
                 <span>{{ patternError }}</span>
               </v-tooltip>
@@ -160,8 +160,8 @@
             <!-- PassKey indicator/button (if PassKey is enabled) -->
             <div v-if="passKeyEnabled && webAuthnCredentialId" class="mt-4 text-center">
               <v-btn
-                small
-                text
+                size="small"
+                variant="text"
                 color="primary"
                 @click="handlePassKeyAuth"
                 :loading="passKeyLoading"
@@ -169,7 +169,7 @@
                 <v-avatar size="18" class="mr-2">
                   <v-img
                     :src="assets.passKeySvg"
-                    contain
+
                     class="passkey-icon"
                     :style="{
                   width: '18px',
@@ -186,30 +186,30 @@
           </div>
 
           <div v-else class="unlock-method-content">
-            <v-tooltip
+            <v-tooltip :open-on-hover="false" :open-on-focus="false" :open-on-click="false" location="top"
               v-model="tooltip.enabled"
-              top
+
               color="red"
             >
-              <template v-slot:activator="{ }">
-                <v-text-field
+              <template v-slot:activator="{ props: activatorProps }">
+                <v-text-field v-bind="activatorProps"
                   ref="passwordInputRef"
                   v-model="password"
                   :label="configLoaded ? (isPrfWallet ? $t('security.lockPassword') : $t('security.spendingPassword')) : $t('wallet.password')"
                   :type="show ? 'text' : 'password'"
                   :error="passwordError"
-                  outlined
-                  dense
+                  variant="outlined"
+                  density="compact"
                   hide-details
-                  :append-icon="show ? 'mdi-eye-off' : 'mdi-eye'"
-                  @click:append="show = !show"
+                  :append-inner-icon="show ? 'mdi-eye-off' : 'mdi-eye'"
+                  @click:append-inner="show = !show"
                   @keydown.enter.stop="handleUnlock()"
                 >
-                  <template v-slot:append-outer>
+                  <template v-slot:append>
                     <v-btn
                       block
-                      outlined
-                      small
+                      variant="outlined"
+                      size="small"
                       color="primary"
                       class="ml-2 px-1"
                       style="height: 40px;"
@@ -231,8 +231,8 @@
             <!-- PassKey indicator/button (if PassKey is enabled) -->
             <div v-if="passKeyEnabled && webAuthnCredentialId" class="mt-4 text-center">
               <v-btn
-                small
-                text
+                size="small"
+                variant="text"
                 color="primary"
                 @click="handlePassKeyAuth"
                 :loading="passKeyLoading"
@@ -240,7 +240,7 @@
                 <v-avatar size="18" class="mr-2">
                   <v-img
                     :src="assets.passKeySvg"
-                    contain
+
                     class="passkey-icon"
                     :style="{
                   width: '18px',
@@ -263,10 +263,10 @@
     <v-card-actions v-if="walletStore.loggedWallet" class="px-6 pb-6 pt-0">
       <v-btn
         block
-        text
+        variant="text"
         color="error"
         plain
-        small
+        size="small"
         @click="handleLogout"
       >
         {{ $t('security.logoutInstead') }}
@@ -278,13 +278,15 @@
 <script setup lang="ts">
 import { ref, computed, watch, nextTick, getCurrentInstance } from 'vue';
 import { Messaging } from '@/chrome/messaging';
+import { sendUnlockAfterWake } from '@/chrome/unlockTransport';
 import { MessageTypes } from '@/models/MessageTypes';
 import { walletStore } from '@/stores/walletStore';
 import { debugLog } from '@/utils/debug';
 import BaseDialog from '@/shared/dialogs/BaseDialog.vue';
 import PatternLock from '../components/PatternLock.vue';
 import NumericOtpInput from '@/shared/components/NumericOtpInput.vue';
-import { authenticateWebAuthn } from '@/shared/utils/security';
+import { evaluatePrfForWallet } from '@/shared/utils/webauthn-prf';
+import { evaluateWalletPrf } from '@/shared/utils/passkeyPrf';
 import { resolveIcon } from '@/shared/utils/resolver';
 import { verifyPattern } from '@/shared/utils/security';
 import assets from '@/utils/assets';
@@ -294,6 +296,7 @@ import { getErrorMessage } from '@/shared/utils/errorHandler';
 import { evaluateMpcPasskey } from '@/shared/utils/mpc/mpcPasskey';
 import snackbar from '@/plugins/snackbar';
 import type { Wallet } from '@/models/types';
+import { secretsWallet } from '@/shared/utils/walletAccount';
 
 /** Shape of the `{ id, data, target, sender }` envelope background handlers reply with. */
 interface BackgroundMessageResponse {
@@ -301,6 +304,8 @@ interface BackgroundMessageResponse {
     success?: boolean;
     error?: string;
     tokens?: { idToken: string; accessToken: string };
+    /** Set when the background refuses an attempt during its back-off. */
+    retryAfterMs?: number;
   };
   error?: string;
 }
@@ -308,7 +313,7 @@ interface BackgroundMessageResponse {
 const { t } = useTranslation();
 // Define props and emits
 const props = defineProps<{
-  value: boolean;
+  modelValue: boolean;
   // Optional: for pre-login unlock (when no wallet is logged in yet)
   preLoginWalletId?: number | null;
   preLoginWalletName?: string | null;
@@ -320,7 +325,7 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
-  (e: 'input', value: boolean): void;
+  (e: 'update:modelValue', value: boolean): void;
   (e: 'unlocked'): void;
   (e: 'logged-out'): void;
 }>();
@@ -339,6 +344,13 @@ const passKeyAutoTriggerUnlock = ref(false);
 const preLoginEncryptionMethod = ref<string | null>(null);
 const cachedLockPasswordHash = ref<string | null>(null);
 const cachedPatternHash = ref<string | null>(null);
+// The record that holds the security settings and PassKey (account #0 of a group);
+// its id salts the PassKey PRF.
+const securityRecord = ref<Wallet | null>(null);
+const securityWalletId = ref<number | null>(null);
+// PRF output of the PassKey just used, held until it is sent (2FA may come first).
+// Not reactive, wiped after every unlock attempt. Never logged.
+let pendingPassKeyPrf: Uint8Array | null = null;
 
 const pinCode = ref('');
 const pinLength = ref(4);
@@ -494,16 +506,24 @@ async function loadSecurityConfig() {
       return;
     }
 
+    // An added account is unlocked with its account #0's settings, PassKey and
+    // Google identity, which only that record stores.
+    const walletsMap = await getAllWallets();
+    const walletRecord = (walletsMap[walletId] as Wallet) || null;
+    const settingsRecord = walletRecord ? secretsWallet(walletRecord, walletsMap as Record<number, Wallet>) : null;
+
     // Resolve wallet record for pre-login PRF detection and credential retrieval
     let preLoginWalletRecord: Wallet | null = null;
     if (props.preLoginWalletId) {
-      const walletsMap = await getAllWallets();
-      preLoginWalletRecord = (walletsMap[walletId] as Wallet) || null;
+      preLoginWalletRecord = settingsRecord;
       preLoginEncryptionMethod.value = preLoginWalletRecord?.encryptionMethod || null;
     }
 
+    securityRecord.value = settingsRecord;
+    securityWalletId.value = settingsRecord?.id ?? walletId;
+
     const { getDb } = await import('@/db/wallet-db');
-    const db = await getDb(walletId);
+    const db = await getDb(settingsRecord?.id ?? walletId);
     const configTable = db.table('config');
 
     const unlockMethodConfig = await configTable.where({ key: 'unlockMethod' }).first();
@@ -519,7 +539,7 @@ async function loadSecurityConfig() {
     pinLength.value = pinLengthConfig?.value || 6;
     passKeyAutoTriggerUnlock.value = autoTriggerUnlockConfig?.value || false;
 
-    // Pre-cache lock password hash for PRF wallets (avoids duplicate DB read in handleUnlock)
+    // Whether a PRF wallet's lock password is set up (the background checks the password itself)
     if (unlockMethodConfig?.value === 'password') {
       const lockPasswordHashConfig = await configTable.where({ key: 'lockPasswordHash' }).first();
       cachedLockPasswordHash.value = lockPasswordHashConfig?.value || null;
@@ -625,6 +645,20 @@ async function handlePatternComplete(patternData: number[]) {
   }
 }
 
+/**
+ * The PassKey's PRF output, salted with the security record's id (the background
+ * checks it by opening something sealed with that PassKey for that record).
+ */
+async function evaluateUnlockPassKey(credentialId: string): Promise<Uint8Array> {
+  const walletId = securityWalletId.value;
+  if (walletId === null) throw new Error('No wallet to unlock');
+  const record = securityRecord.value;
+  const output = record?.encryptionMethod === 'prf'
+    ? await evaluateWalletPrf({ id: walletId, webAuthnCredentialId: credentialId, webAuthnTransports: record.webAuthnTransports })
+    : await evaluatePrfForWallet(credentialId, String(walletId));
+  return new Uint8Array(output);
+}
+
 async function handlePassKeyAuth() {
   passKeyLoading.value = true;
 
@@ -633,28 +667,24 @@ async function handlePassKeyAuth() {
       throw new Error('No WebAuthn credential found');
     }
 
-    // Use WebAuthn for PassKey authentication
-    debugLog('🔐 Authenticating with WebAuthn credential');
-    const authenticated = await authenticateWebAuthn(webAuthnCredentialId.value);
+    debugLog('🔐 Evaluating the PassKey for unlock');
+    pendingPassKeyPrf?.fill(0);
+    pendingPassKeyPrf = await evaluateUnlockPassKey(webAuthnCredentialId.value);
 
-    if (authenticated) {
-      debugLog('✅ PassKey authentication successful - unlocking wallet');
+    // Reset password field validation so it doesn't show red during PassKey unlock
+    if (passwordInputRef.value) {
+      (passwordInputRef.value as { resetValidation: () => void }).resetValidation();
+    }
 
-      // Reset password field validation so it doesn't show red during PassKey unlock
-      if (passwordInputRef.value) {
-        (passwordInputRef.value as { resetValidation: () => void }).resetValidation();
-      }
-
-      if (twoFactorEnabled.value) {
-        show2FA.value = true;
-      } else {
-        await handleUnlock(true); // Pass passKeyAuthenticated flag
-      }
+    if (twoFactorEnabled.value) {
+      show2FA.value = true;
     } else {
-      showError(t('security.passKeyFailed'));
+      await handleUnlock(true); // Send the PassKey's PRF output
     }
   } catch (error: unknown) {
-    console.error('PassKey authentication error:', error);
+    console.error('PassKey authentication error:', getErrorMessage(error, 'passkey failed'));
+    pendingPassKeyPrf?.fill(0);
+    pendingPassKeyPrf = null;
     showError(getErrorMessage(error, t('security.passKeyFailed')));
   } finally {
     passKeyLoading.value = false;
@@ -756,7 +786,7 @@ async function handleMpcUnlock() {
     }) as BackgroundMessageResponse;
 
     if (response?.data?.success) {
-      emit('input', false);
+      emit('update:modelValue', false);
       emit('unlocked');
     } else {
       showError(response?.data?.error || t('security.unlockFailed'));
@@ -782,35 +812,29 @@ async function handleUnlock(passKeyAuthenticated = false) {
   // Yield to browser so the loading spinner renders before any heavy computation
   await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
 
+  let passKeyPrf: number[] | undefined;
   try {
     let unlockCredential: string | number[] | null;
 
     if (passKeyAuthenticated) {
-      // PassKey authentication already happened in handlePassKeyAuth()
-      // Signal to backend that PassKey auth was successful
-      unlockCredential = 'passkey-authenticated';
+      // The PassKey was evaluated in handlePassKeyAuth(); the background checks its PRF output.
+      if (!pendingPassKeyPrf) {
+        showError(t('security.passKeyFailed'));
+        return;
+      }
+      passKeyPrf = Array.from(pendingPassKeyPrf);
+      unlockCredential = '';
     } else if (unlockMethod.value === 'pin') {
       unlockCredential = pinCode.value;
     } else if (unlockMethod.value === 'pattern') {
       unlockCredential = pattern.value;
     } else if (unlockMethod.value === 'password' && isPrfWallet.value) {
-      // PRF wallet lock password: verify locally in browser context
-      // (avoids crypto polyfill differences between browser and service worker)
-      // Uses hash cached during loadSecurityConfig() to avoid duplicate DB read
+      // PRF wallet lock password: the background checks it against the stored hash.
       if (!cachedLockPasswordHash.value) {
         showError(t(configLoadError.value ? 'security.unlockFailed' : 'security.lockPasswordNotConfigured'));
         return;
       }
-      const { verifyPin } = await import('@/shared/utils/security');
-      const isValid = await verifyPin(password.value, cachedLockPasswordHash.value);
-      if (!isValid) {
-        showError(t('security.wrongLockPassword'));
-        password.value = '';
-        passwordError.value = true;
-        return;
-      }
-      // Verification passed — signal background (same pattern as passkey-authenticated)
-      unlockCredential = 'lockpassword-verified';
+      unlockCredential = password.value;
     } else {
       // Fallback to spending password (normal wallets)
       unlockCredential = password.value;
@@ -820,20 +844,33 @@ async function handleUnlock(passKeyAuthenticated = false) {
     const isPreLoginUnlock = !!props.preLoginWalletId;
     const messageType = isPreLoginUnlock ? MessageTypes.VERIFY_PRE_LOGIN_UNLOCK : MessageTypes.UNLOCK;
 
-    const response = await Messaging.sendToBackgroundFromOptions({
+    const walletId = props.preLoginWalletId || walletStore.loggedWallet?.id;
+    const response = await sendUnlockAfterWake({
       method: messageType,
       data: {
-        walletId: props.preLoginWalletId, // Only used for pre-login unlock
-        unlockCredential, // PassKey auth signaled via special value 'passkey-authenticated'
+        walletId,
+        unlockCredential,
         unlockMethod: unlockMethod.value,
         totpCode: twoFactorEnabled.value ? totpCode.value : undefined,
-        password: password.value || undefined
+        password: password.value || undefined,
+        ...(passKeyPrf ? { passKeyPrf } : {}),
       }
-    }) as BackgroundMessageResponse;
+    }, () => props.modelValue && (props.preLoginWalletId || walletStore.loggedWallet?.id) === walletId) as BackgroundMessageResponse;
     debugLog('Unlock response:', response);
     if (response.data?.success) {
-      emit('input', false);
+      emit('update:modelValue', false);
       emit('unlocked');
+    } else if (response.data?.retryAfterMs) {
+      showError(t('unlockGuard.tooManyAttempts', { seconds: Math.ceil(response.data.retryAfterMs / 1000) }));
+      pinCode.value = '';
+      pattern.value = [];
+      password.value = '';
+    } else if (response.error === 'passkey-unlock-setup-required') {
+      showError(t('security.passKeyUnlockSetupRequired'));
+    } else if (response.error) {
+      showError(t('security.unlockFailed'));
+    } else if (passKeyAuthenticated) {
+      showError(t('security.passKeyFailed'));
     } else {
       // Show errors for each unlock method
       if (unlockMethod.value === 'pin') {
@@ -845,9 +882,8 @@ async function handleUnlock(passKeyAuthenticated = false) {
         pattern.value = [];  // Clear pattern
         setTimeout(() => { patternTooltip.value = false; }, 2000);
       } else {
-        // Password unlock — for PRF wallets, lock password was already verified locally
-        // so a background failure means something else went wrong (DB error, wallet load, etc.)
-        showError(isPrfWallet.value ? t('security.unlockFailed') : t('errors.wrongPassword'));
+        // Password unlock: a PRF wallet's lock password or the spending password
+        showError(isPrfWallet.value ? t('security.wrongLockPassword') : t('errors.wrongPassword'));
         password.value = '';  // Clear password input
         passwordError.value = true;
       }
@@ -861,6 +897,9 @@ async function handleUnlock(passKeyAuthenticated = false) {
       showError(getErrorMessage(error, vmProxy.$t('security.unlockFailed') as string));
     }
   } finally {
+    passKeyPrf?.fill(0);
+    pendingPassKeyPrf?.fill(0);
+    pendingPassKeyPrf = null;
     unlocking.value = false;
   }
 }
@@ -872,7 +911,7 @@ async function handleLogout() {
       data: {}
     });
 
-    emit('input', false);
+    emit('update:modelValue', false);
     emit('logged-out');
   } catch (error) {
     console.error('Logout error:', error);
@@ -880,7 +919,7 @@ async function handleLogout() {
 }
 
 function handleClose() {
-  emit('input', false);
+  emit('update:modelValue', false);
 }
 
 function resetForm() {
@@ -898,6 +937,10 @@ function resetForm() {
   configLoadError.value = false;
   cachedLockPasswordHash.value = null;
   cachedPatternHash.value = null;
+  securityRecord.value = null;
+  securityWalletId.value = null;
+  pendingPassKeyPrf?.fill(0);
+  pendingPassKeyPrf = null;
   preLoginEncryptionMethod.value = null;
   googleIdToken.value = '';
   googleEmail.value = '';
@@ -920,7 +963,7 @@ function resetForm() {
 watch(password, (newVal) => { if (newVal.length > 0) passwordError.value = false; });
 
 // Watch for dialog open/close
-watch(() => props.value, async (newVal) => {
+watch(() => props.modelValue, async (newVal) => {
   if (newVal) {
     // Load config and wallet info
     await Promise.all([

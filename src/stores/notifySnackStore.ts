@@ -3,7 +3,7 @@
 // other snackbars (@voerro, one global bus for every host) keep their place at the
 // bottom; this store is separate so a push never moves them and they never move it.
 
-import Vue from 'vue';
+import { reactive } from 'vue';
 
 export interface NotifySnack {
   id: number;
@@ -19,6 +19,11 @@ export interface NotifySnack {
   walletId?: number | null;
   /** The assets of a receipt, for the icon. */
   assets?: Array<{ unit?: string; label: string }>;
+  /**
+   * A broadcast announcement: the id its "Read" opens. The presenter took `title` and `body` from
+   * the verified copy in the private store, never from the message that asked for the snack.
+   */
+  announcementId?: string;
 }
 
 export const SNACK_MS = 8_000;
@@ -28,7 +33,7 @@ interface NotifySnackState {
   items: NotifySnack[];
 }
 
-const state = Vue.observable<NotifySnackState>({ items: [] });
+const state = reactive<NotifySnackState>({ items: [] });
 let seq = 0;
 const timers = new Map<number, ReturnType<typeof setTimeout>>();
 

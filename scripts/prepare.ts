@@ -3,6 +3,7 @@ import { execSync } from 'node:child_process'
 import fs from 'fs-extra'
 import chokidar from 'chokidar'
 import { isDev, log, port, r } from './utils'
+import { createDevEntryHtml } from './dev-entry-html'
 
 /**
  * Copy assets that are needed during development
@@ -33,6 +34,29 @@ async function copyDevAssets() {
     }
   }
 
+  // Pinned Midnight DUST-fee proving keys. The prover worker that reads them
+  // exists only in built pages (`npm run build`), not under the dev server.
+  const midnightZkKeys = r('src/assets/midnight-zk')
+  if (await fs.pathExists(midnightZkKeys)) {
+    try {
+      await fs.copy(midnightZkKeys, r('extension/midnight-zk'), { overwrite: true })
+      log('PRE', 'copied Midnight proving keys')
+    } catch (error) {
+      console.warn('Failed to copy Midnight proving keys:', error)
+    }
+  }
+
+  // The multi-threaded prover build, when it has been made (scripts/midnight-zkir-mt.mjs).
+  const midnightZkirMt = r('src/assets/midnight-zkir-mt')
+  if (await fs.pathExists(midnightZkirMt)) {
+    try {
+      await fs.copy(midnightZkirMt, r('extension/midnight-zkir-mt'), { overwrite: true })
+      log('PRE', 'copied the multi-threaded Midnight prover')
+    } catch (error) {
+      console.warn('Failed to copy the multi-threaded Midnight prover:', error)
+    }
+  }
+
   // Copy the vendored gero-swap widget (js + css) so the dev stub's absolute
   // /vendor/gero-swap/* hrefs resolve against the extension. The prod build's
   // viteStaticCopy (vite.config.mts) copies only gero-swap.js — the css is
@@ -54,19 +78,13 @@ async function copyDevAssets() {
  */
 async function stubIndexHtml() {
   // Stub options → extension/index.html
-  let optionsData = await fs.readFile(r(`src/options/index.html`), 'utf-8')
-  optionsData = optionsData
-    .replace('"./main.ts"', `"http://localhost:${port}/options/main.ts"`)
-    .replace('<div id="app"></div>', '<div id="app">Vite server did not start</div>')
+  const optionsData = createDevEntryHtml(await fs.readFile(r(`src/options/index.html`), 'utf-8'), 'options', port)
   await fs.writeFile(r(`extension/index.html`), optionsData, 'utf-8')
   log('PRE', `stub options`)
 
   // Stub sidepanel → extension/sidepanel/index.html
   await fs.ensureDir(r('extension/sidepanel'))
-  let sidepanelData = await fs.readFile(r(`src/sidepanel/index.html`), 'utf-8')
-  sidepanelData = sidepanelData
-    .replace('"./main.ts"', `"http://localhost:${port}/sidepanel/main.ts"`)
-    .replace('<div id="app"></div>', '<div id="app">Vite server did not start</div>')
+  const sidepanelData = createDevEntryHtml(await fs.readFile(r(`src/sidepanel/index.html`), 'utf-8'), 'sidepanel', port)
   await fs.writeFile(r(`extension/sidepanel/index.html`), sidepanelData, 'utf-8')
   log('PRE', `stub sidepanel`)
 }

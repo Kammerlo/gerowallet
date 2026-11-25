@@ -21,14 +21,30 @@
         :label="t('card.orderYourGeroCard')"
       />
 
+      <!-- Asking Zione which cardholder details it still needs -->
+      <div v-if="checkingDetails" class="order-flow__checking" role="status">
+        <v-progress-circular indeterminate size="28" width="3" />
+        <span class="t-body-sm">{{ t('card.details.checking') }}</span>
+      </div>
+
+      <!-- 0. Missing cardholder details: Zione refuses any order until they are filled -->
+      <template v-else-if="step === 0">
+        <CardholderDetailsStep ref="detailsStep" :fields="missingFields" :still-missing="detailsStillMissing" />
+        <div class="order-flow__actions">
+          <GButton tier="secondary" :disabled="savingDetails" @click="close">{{ t('common.cancel') }}</GButton>
+          <GButton tier="primary" :loading="savingDetails" @click="saveDetails">{{ t('card.details.saveAndContinue') }}</GButton>
+        </div>
+      </template>
+
       <!-- 1. Card type -->
-      <template v-if="step === 1">
+      <template v-else-if="step === 1">
         <CardTypeSelectionStep
           :selected-type="selectedType || undefined"
           :has-virtual-card="hasVirtualCard"
           :has-physical-card="hasPhysicalCard"
-          @select="selectedType = $event"
+          @select="selectType"
         />
+        <CardDetailsRejectedNotice v-if="refusal" :kind="refusal.kind" :reason="refusal.reason" />
         <div class="order-flow__actions">
           <GButton tier="secondary" @click="close">{{ t('common.cancel') }}</GButton>
           <GButton tier="primary" :disabled="!selectedType" :loading="orderingVirtual" @click="continueFromType">
@@ -42,7 +58,7 @@
         <ShippingAddressSelectionStep
           ref="addressStep"
           :address="address"
-          :saved-address="savedAddress || undefined"
+          :known="knownAddress || undefined"
           @update:address="address = $event"
         />
         <div class="order-flow__actions">
@@ -82,7 +98,8 @@
           />
           <p class="t-caption order-flow__later">{{ t('card.payLaterNote') }}</p>
         </template>
-        <div v-else class="order-flow__actions">
+        <CardDetailsRejectedNotice v-if="!placed && refusal" :kind="refusal.kind" :reason="refusal.reason" />
+        <div v-if="!placed" class="order-flow__actions">
           <GButton tier="secondary" :disabled="placing" @click="step = 3">{{ t('common.back') }}</GButton>
           <GButton tier="primary" :loading="placing" @click="placeOrder">{{ t('card.placeOrder') }}</GButton>
         </div>
@@ -109,19 +126,25 @@ import GButton from '@/shared/components/GButton/GButton.vue';
 import IsoScene from '@/shared/components/iso/IsoScene.vue';
 import type { IsoSceneName } from '@/shared/components/iso/isoScenes';
 import cardStore from '@/stores/modules/card';
+import featureFlagsStore from '@/stores/featureFlagsStore';
 import { providerReason } from '@/stores/modules/cardApiErrors';
 import { walletStore } from '@/stores/walletStore';
 import snackbar from '@/plugins/snackbar';
 import { nexusTxApi, walletUtxosToNexusInputs, txOutToNexusOutput, requiredAssetsFromOutputs, type BuildTxRequest } from '@/api/nexus-tx-api';
 import { isCardDepositAddress, networkIdOfAddress } from '@/modules/wallet/utils/cardDepositAddress';
 import { checkDeliveryPayment } from '@/modules/wallet/utils/cardDeliveryPayment';
+import { orderPastPayment } from '@/modules/wallet/utils/cardOrderTracker';
 import {
-  emptyAddress, lovelaceFromAda, savedDeliveryAddress, toOrderPayload,
-  type ShippingAddress, type ShippingMethod,
+  emptyAddress, isMissingDetailsRejection, isStoredDetailsRejection, lovelaceFromAda, savedDeliveryAddress,
+  toOrderPayload, toProviderAddress,
+  type KnownAddress, type OrderRefusalKind, type ShippingAddress, type ShippingMethod,
 } from '@/modules/wallet/utils/cardOrder';
+import type { CardholderField, DetailsSaveResult } from '@/modules/wallet/utils/cardholderDetails';
 import CardSteps from '../ui/CardSteps.vue';
 import CardPhases from '../ui/CardPhases.vue';
 import CardSignSection from '../ui/CardSignSection.vue';
+import CardholderDetailsStep from './card-order-steps/CardholderDetailsStep.vue';
+import CardDetailsRejectedNotice from './card-order-steps/CardDetailsRejectedNotice.vue';
 import CardTypeSelectionStep from './card-order-steps/CardTypeSelectionStep.vue';
 import ShippingAddressSelectionStep from './card-order-steps/ShippingAddressSelectionStep.vue';
 import ShippingMethodStep from './card-order-steps/ShippingMethodStep.vue';
@@ -148,7 +171,22 @@ interface PlacedOrder {
   readAt: number;
 }
 
-const step = ref<1 | 2 | 3 | 4 | 5>(1);
+/** 0 is the missing-details step, which Zione requires before any order. */
+const step = ref<0 | 1 | 2 | 3 | 4 | 5>(1);
+const checkingDetails = ref(false);
+const missingFields = ref<CardholderField[]>([]);
+const detailsStillMissing = ref(false);
+const savingDetails = ref(false);
+/** Where a details save returns to: the card types, or the order that was refused. */
+const resumeStep = ref<1 | 4>(1);
+/** The home address saved in this flow, offered for delivery. */
+const residential = ref<ShippingAddress | null>(null);
+/**
+ * Why Zione refused the order when only Zione support can help: characters in details it
+ * already holds, or missing details whose form could not be loaded. Null otherwise.
+ */
+const refusal = ref<{ kind: OrderRefusalKind; reason: string } | null>(null);
+let detailsCheck = 0;
 const selectedType = ref<'virtual' | 'physical' | null>(null);
 const address = ref<ShippingAddress>(emptyAddress());
 const shippingMethod = ref<ShippingMethod>('regular');
@@ -158,11 +196,18 @@ const loadingRate = ref(false);
 const placing = ref(false);
 const signBusy = ref(false);
 const signPhase = ref(0);
-const addressStep = ref<{ validate: () => boolean } | null>(null);
+const addressStep = ref<{ validate: () => Promise<boolean> } | null>(null);
+const detailsStep = ref<{ save: () => Promise<DetailsSaveResult | null> } | null>(null);
 const signSection = ref<{ reset: () => void } | null>(null);
 
 const cards = computed(() => cardStore.state.cards || []);
-const savedAddress = computed(() => savedDeliveryAddress(cards.value));
+
+/** The address to offer for delivery: the home address saved in this flow, else the last delivery. */
+const knownAddress = computed<KnownAddress | null>(() => {
+  if (residential.value) return { source: 'residential', address: toProviderAddress(residential.value) };
+  const delivered = savedDeliveryAddress(cards.value);
+  return delivered ? { source: 'delivery', address: toProviderAddress(delivered) } : null;
+});
 
 const hasVirtualCard = computed(() =>
   cards.value.some(card =>
@@ -179,12 +224,13 @@ const hasPhysicalCard = computed(() =>
     if (data?.own_type !== 'physical' || data.status?.toLowerCase() === 'rejected') return false;
     if (data.card_uuid) return true;
     if (!data.order_uuid) return false;
+    if (orderPastPayment(data.status)) return true;
     const payment = data.delivery?.payment_status?.toLowerCase();
     return !!payment && !['pending', 'failed', 'expired'].includes(payment);
   }),
 );
 
-const locked = computed(() => placing.value || signBusy.value || orderingVirtual.value);
+const locked = computed(() => placing.value || signBusy.value || orderingVirtual.value || savingDetails.value);
 
 const stepLabels = computed(() => [
   t('card.cardType'), t('card.shippingAddress'), t('card.shippingMethod'), t('card.paymentDetails'), t('card.confirm'),
@@ -192,7 +238,9 @@ const stepLabels = computed(() => [
 const payPhases = computed(() => [t('card.placingOrder'), t('card.buildingTransaction'), t('card.signingAndSubmitting')]);
 
 const title = computed(() => {
+  if (checkingDetails.value) return t('card.orderYourGeroCard');
   switch (step.value) {
+    case 0: return t('card.details.title');
     case 2: return t('card.whereToShipCard');
     case 3: return t('card.selectShippingMethod');
     case 4: return t('card.shippingFeePayment');
@@ -202,7 +250,9 @@ const title = computed(() => {
 });
 
 const subtitle = computed(() => {
+  if (checkingDetails.value) return '';
   switch (step.value) {
+    case 0: return t('card.details.subtitle');
     case 3: return t('card.selectDeliverySpeed');
     case 4: return t('card.reviewPaymentDetails');
     case 5: return t('card.orderPlacedSuccessfully');
@@ -212,7 +262,9 @@ const subtitle = computed(() => {
 });
 
 const art = computed<IsoSceneName>(() => {
+  if (checkingDetails.value) return 'verify';
   switch (step.value) {
+    case 0: return 'verify';
     case 2: return 'shipping';
     case 3: return 'physical';
     case 4: return 'payment';
@@ -228,9 +280,91 @@ const estimatedAda = computed(() => {
 
 const walletNetworkId = () => networkIdOfAddress(walletStore.loggedWallet.baseAddress);
 
+/**
+ * Asks Zione which cardholder details it still needs and, when any are missing, starts on the
+ * details step. A failed check lets the flow go on: Zione still refuses an incomplete order
+ * with its own reason, which {@link explainOrderFailure} turns into the same step.
+ */
+async function checkDetails(): Promise<void> {
+  if (!featureFlagsStore.isCardholderDetailsEnabled()) return;
+  const run = ++detailsCheck;
+  checkingDetails.value = true;
+  try {
+    const missing = await cardStore.getMissingCardholderDetails();
+    if (run !== detailsCheck) return;
+    missingFields.value = missing;
+    if (missing.length) step.value = 0;
+  } catch {
+    // Unknown is not "missing": the order itself reports what Zione needs.
+  } finally {
+    if (run === detailsCheck) checkingDetails.value = false;
+  }
+}
+
+async function saveDetails(): Promise<void> {
+  savingDetails.value = true;
+  try {
+    const result = await detailsStep.value?.save();
+    if (!result) return;
+    if (result.residential) residential.value = result.residential;
+    if (result.remaining.length) {
+      missingFields.value = result.remaining;
+      detailsStillMissing.value = true;
+      return;
+    }
+    missingFields.value = [];
+    detailsStillMissing.value = false;
+    snackbar.fireSuccess(t('card.details.saved'));
+    step.value = resumeStep.value;
+  } finally {
+    savingDetails.value = false;
+  }
+}
+
+function selectType(type: 'virtual' | 'physical'): void {
+  selectedType.value = type;
+  refusal.value = null;
+}
+
+/**
+ * Explains a refused order. Missing details the wallet can ask for send the user to the details
+ * step. Stored details only Zione support can change, and missing details the wallet cannot ask
+ * for, get a notice with a way to reach Zione support. Anything else is a snackbar.
+ */
+async function explainOrderFailure(reason: string, refusedAt: 1 | 4): Promise<void> {
+  if (isStoredDetailsRejection(reason)) {
+    refusal.value = { kind: 'characters', reason };
+    return;
+  }
+  if (isMissingDetailsRejection(reason)) {
+    const run = detailsCheck;
+    const missing = featureFlagsStore.isCardholderDetailsEnabled()
+      ? await cardStore.getMissingCardholderDetails().catch(() => [] as CardholderField[])
+      : [];
+    // The modal was reset (closed, or closed and reopened) while this was in flight.
+    if (run !== detailsCheck || !props.open) return;
+    if (missing.length) {
+      missingFields.value = missing;
+      detailsStillMissing.value = false;
+      resumeStep.value = refusedAt;
+      step.value = 0;
+      snackbar.setError(t('card.details.neededToOrder'));
+      return;
+    }
+    // Nothing the wallet can ask for: the list failed to load ("User is not a Gerowallet
+    // user", a timeout, an outage), came back empty, named only fields the wallet does not
+    // know, or the step is switched off. Say that plainly rather than echo "The address
+    // field is required." next to a delivery address the user has already filled in.
+    refusal.value = { kind: 'missing', reason };
+    return;
+  }
+  snackbar.setError(`${t('card.failedToOrderCard')} ${reason || t('card.pleaseTryAgain')}`);
+}
+
 async function continueFromType(): Promise<void> {
+  refusal.value = null;
   if (selectedType.value === 'physical') {
-    address.value = savedAddress.value ? { ...savedAddress.value } : emptyAddress();
+    address.value = knownAddress.value ? { ...knownAddress.value.address } : emptyAddress();
     step.value = 2;
     return;
   }
@@ -242,14 +376,15 @@ async function continueFromType(): Promise<void> {
     orderingVirtual.value = false;
     close();
   } catch (error: unknown) {
-    snackbar.setError(`${t('card.failedToOrderCard')} ${providerReason(error) || t('card.pleaseTryAgain')}`);
+    await explainOrderFailure(providerReason(error) || '', 1);
   } finally {
     orderingVirtual.value = false;
   }
 }
 
-function continueFromAddress(): void {
-  if (addressStep.value?.validate()) step.value = 3;
+async function continueFromAddress(): Promise<void> {
+  const approvedAddress = JSON.stringify(address.value);
+  if (await addressStep.value?.validate() && step.value === 2 && JSON.stringify(address.value) === approvedAddress) step.value = 3;
 }
 
 async function continueFromShipping(): Promise<void> {
@@ -266,6 +401,7 @@ async function continueFromShipping(): Promise<void> {
 
 async function placeOrder(): Promise<void> {
   placing.value = true;
+  refusal.value = null;
   try {
     const response = await cardStore.orderPhysicalCard(toOrderPayload(address.value, shippingMethod.value));
     const depositAddress = response?.depositAddress;
@@ -288,8 +424,7 @@ async function placeOrder(): Promise<void> {
       readAt: Date.now(),
     };
   } catch (error: unknown) {
-    const reason = providerReason(error) || (error instanceof Error ? error.message : '');
-    snackbar.setError(`${t('card.failedToOrderCard')} ${reason || t('card.pleaseTryAgain')}`);
+    await explainOrderFailure(providerReason(error) || (error instanceof Error ? error.message : ''), 4);
   } finally {
     placing.value = false;
   }
@@ -343,13 +478,22 @@ async function prepareFeeTx(): Promise<Cardano.Tx> {
   return Serialization.Transaction.fromCbor(HexBlob(txCbor)).toCore();
 }
 
-function onSubmitted(): void {
+function onSubmitted(txId: string): void {
+  // Remembered so the dashboard never offers to pay this fee again while Zione confirms it.
+  cardStore.rememberFeePayment(placed.value?.orderUuid, txId).catch(() => undefined);
   step.value = 5;
   cardStore.fetchCardData().catch(() => undefined);
 }
 
 function reset(): void {
+  detailsCheck++;
+  checkingDetails.value = false;
   step.value = 1;
+  missingFields.value = [];
+  detailsStillMissing.value = false;
+  resumeStep.value = 1;
+  residential.value = null;
+  refusal.value = null;
   selectedType.value = null;
   address.value = emptyAddress();
   shippingMethod.value = 'regular';
@@ -367,8 +511,11 @@ function close(): void {
 watch(
   () => props.open,
   open => {
-    if (open) reset();
+    if (!open) return;
+    reset();
+    checkDetails();
   },
+  { immediate: true },
 );
 </script>
 
@@ -389,5 +536,14 @@ watch(
 .order-flow__later {
   margin: 0;
   text-align: center;
+}
+
+.order-flow__checking {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--g-s-3);
+  padding: var(--g-s-6) 0;
+  color: var(--g-text-2);
 }
 </style>

@@ -1,15 +1,21 @@
-import Vue from 'vue';
+import { reactive } from 'vue';
 import { Cardano } from '@cardano-sdk/core';
 import { getContextType } from '@/utils/storageSync';
 import { StorePersister } from '@/utils/storePersistence';
 import storeMessaging from '@/services/storeMessaging.service';
 import backgroundStoreMessaging from '@/chrome/storeMessagingBg';
-import { addConnectedDapp, removeDapp, setWalletConfiguration } from '@/db/wallet-db';
+import { SENDER, SOLANA_ACCOUNT_SIGNAL, TARGET } from '@/chrome/config';
+import { addConnectedDapp, getConnectedDapps, removeDapp, setWalletConfiguration } from '@/db/wallet-db';
+import { redactWalletConfig, redactWalletRecord } from '@/utils/storageRedaction';
 import { revokeGrantsForOrigin } from '@/services/cip9001/encryptionKeyGrants';
 import LoadingState from '@/stores/loading';
 import priceService from '@/stores/priceStore';
 import { Contact, Keys } from '@/models/types';
+import { EXPLORER_CONFIG_KEY } from '@/shared/utils/explorer';
 import type { IUnifiedUtxo, IBalance } from '@/chains/common/interfaces';
+import type { SolanaTransaction } from '@/chains/solana/solanaWireSync';
+import type { SolanaNft } from '@/chains/solana/solanaNfts';
+import { listedLovelace, reviveOwnListings, type OwnListing } from '@/chrome/nftMarket/ownListings';
 
 interface WhitelistedEntry {
   domain: string;
@@ -102,7 +108,7 @@ export interface WalletStore {
   isLocked: boolean;
   isSyncing: boolean;
   account: Account | null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- mixed Cardano/Apex/BTC tx records with chain-specific shapes; consumers narrow per chain
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- mixed Cardano/BTC tx records with chain-specific shapes; consumers narrow per chain
   transactions: any[];
   utxos: Cardano.Utxo[] | IUnifiedUtxo[];  // Support both Cardano and Bitcoin UTXOs
   collateral: Cardano.Utxo | null;
@@ -120,9 +126,23 @@ export interface WalletStore {
   // them has to remember to opt out, and a forgotten one counts locked tokens as
   // spendable. Fails toward a missing display row rather than an overstated balance.
   programmableTokens: {};
-  /** Lovelace locked in CIP-113 UTxOs: owned but not Gero-spendable — kept out of `utxos`
-   *  and adaBalance, yet priced and counted in portfolio totals (see useHoldingsValuation). */
+  /** Lovelace locked in CIP-113 UTxOs owned by this wallet's STAKE key: owned but not
+   *  Gero-spendable — kept out of `utxos` and adaBalance, yet priced and counted in portfolio
+   *  totals (see useHoldingsValuation). It sits under this wallet's reward address, so the
+   *  provider's `controlled_amount` includes it and spendableControlledAmount() takes it off. */
   programmableLockedLovelace: string;
+  /** Lovelace locked in CIP-113 UTxOs whose owner slot holds one of this wallet's PAYMENT
+   *  keys (the convention Minswap V3 uses). Those addresses belong to a different reward
+   *  address, so `controlled_amount` never included it: displayed and counted like
+   *  programmableLockedLovelace, never subtracted. */
+  programmableLockedLovelaceOutsideStake: string;
+  /** The wallet's own Gero NFT market listings. Their UTxOs sit at the listing script under this
+   *  wallet's stake key, so the provider returns them as the user's: applyUtxos keeps them out of
+   *  `utxos`, which is what coin selection and the CIP-30 handlers read, and this is what is left
+   *  to show. Only listings whose datum names this wallet as owner AND seller are in it. Bulk
+   *  field (IndexedDB). In a context other than the worker the datum's bigints are decimal
+   *  strings: read through reviveOwnListings(). */
+  listedListings: OwnListing[];
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- config is a dynamic settings bag (~20 varied fields read/written across the app); see GeroStore.config
   config: any;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- reward history entries come straight from the provider payload
@@ -132,23 +152,75 @@ export interface WalletStore {
   connectedDapps?: any[];
   // Bitcoin-specific state
   bitcoinBalance?: IBalance;  // Bitcoin balance (available, total, locked)
+  // Solana-specific state (Gero Sync SOLANA, docs/solana-wire.md). Kept apart from the
+  // Cardano-shaped `transactions` / `account` so no Cardano consumer ever reads it.
+  solana?: SolanaWalletState;
+  solanaTransactions?: SolanaTransaction[];
+  /**
+   * Metadata of the Solana NFTs the account holds, by mint (`false`: a held mint that is not an
+   * NFT). Kept by sync.service from Nexus; third-party text, shown only as text (solanaNfts.ts).
+   */
+  solanaNfts?: Record<string, SolanaNft | false>;
 }
 
 /**
- * `controlled_amount` is reported per stake address, and CIP-113 UTxOs sit at the shared
- * programmable-logic-base script address carrying that same stake credential, so their
- * lovelace is part of the reported total. Consumers read the field as spendable ADA
- * (max-send, swap sizing, delegation), so the locked share comes off here, at the single
- * point the account enters the store, rather than at each of them.
+ * What Gero Sync last said about the Solana account. `null` = not known yet (never 0: an
+ * unknown balance must not read as empty). Amounts are raw-unit decimal strings.
+ */
+export interface SolanaWalletState {
+  lamports: string | null;
+  tokens: Array<{ mint: string; amount: string; decimals: number; tokenAccount?: string; programId?: string }> | null;
+  /** Confirmed tip slot when the snapshot was read (display). */
+  tipSlot: number | null;
+  /** Older history above the cursor exists that was not sent (page it from Nexus). */
+  historyTruncated: boolean;
+  /** When Gero Sync last delivered a Solana update (epoch ms; display). Absent until then. */
+  lastSyncAt?: number | null;
+}
+
+export const emptySolanaState = (): SolanaWalletState => ({ lamports: null, tokens: null, tipSlot: null, historyTruncated: false, lastSyncAt: null });
+
+/**
+ * `controlled_amount` is reported per stake address, and CIP-113 UTxOs owned by this
+ * wallet's stake key sit at the shared programmable-logic-base script address carrying that
+ * same stake credential, so their lovelace is part of the reported total. Consumers read the
+ * field as spendable ADA (max-send, swap sizing, delegation), so the locked share comes off
+ * here, at the single point the account enters the store, rather than at each of them.
+ *
+ * Only that share: lovelace locked under a payment-key owner
+ * (programmableLockedLovelaceOutsideStake) was never in this total, and taking it off would
+ * understate the balance.
+ *
+ * The wallet's own Gero listings are the same case: the listing script carries the seller's
+ * stake key, so their deposits are in the total too, and `totalListedLockedLovelace()` (derived
+ * from `listedListings`, never stored beside them) comes off with the CIP-113 share.
  */
 export function spendableControlledAmount(total: string | number | null | undefined): string {
   if (total == null) return '0';
   try {
-    const remaining = BigInt(total) - BigInt(walletStore.programmableLockedLovelace || '0');
+    const remaining = BigInt(total)
+      - BigInt(walletStore.programmableLockedLovelace || '0')
+      - totalListedLockedLovelace();
     return (remaining > 0n ? remaining : 0n).toString();
   } catch {
     return String(total);
   }
+}
+
+/**
+ * All lovelace locked in this wallet's CIP-113 UTxOs, whichever key owns them: what the
+ * locked-ADA holdings row shows. Unparseable stored values count as zero.
+ */
+export function totalProgrammableLockedLovelace(): bigint {
+  let total = 0n;
+  for (const value of [walletStore.programmableLockedLovelace, walletStore.programmableLockedLovelaceOutsideStake]) {
+    try {
+      total += BigInt(value || '0');
+    } catch {
+      // A malformed stored value reads as nothing locked rather than throwing.
+    }
+  }
+  return total;
 }
 
 /**
@@ -159,11 +231,33 @@ export function spendableControlledAmount(total: string | number | null | undefi
  * page down rather than mis-reporting one number.
  */
 export function hasProgrammableLockedLovelace(): boolean {
-  try {
-    return BigInt(walletStore.programmableLockedLovelace || '0') > 0n;
-  } catch {
-    return false;
-  }
+  return totalProgrammableLockedLovelace() > 0n;
+}
+
+/**
+ * Lovelace held by this wallet's own Gero listings (their deposits): the wallet's, not
+ * Gero-spendable, and inside the provider's stake-level `controlled_amount`, which
+ * spendableControlledAmount() takes it off. Derived from `listedListings` (`listedLovelace`), so it
+ * cannot drift from them: the store keeps no second copy of it, in memory or in the small record
+ * of chrome.storage. Every reader (the worker, and the pages once the bulk field is hydrated or
+ * broadcast) sees the same listings and so the same total. A deposit that does not read counts as zero.
+ */
+export function totalListedLockedLovelace(): bigint {
+  return listedLovelace(walletStore.listedListings ?? []);
+}
+
+/** True when this wallet holds lovelace in its own Gero listings (see hasProgrammableLockedLovelace). */
+export function hasListedLockedLovelace(): boolean {
+  return totalListedLockedLovelace() > 0n;
+}
+
+/**
+ * True when any of this wallet's lovelace is owned but locked away from spending: in CIP-113
+ * UTxOs or in its own Gero listings. What the empty-state gates ask, since `controlled_amount`
+ * is spendable-only and a wallet whose ADA is all locked reads exactly '0' there.
+ */
+export function hasLockedLovelace(): boolean {
+  return hasProgrammableLockedLovelace() || hasListedLockedLovelace();
 }
 
 /** Re-derive `controlled_amount` from the provider total, tolerating repeated application. */
@@ -175,7 +269,7 @@ function withSpendableControlledAmount(account: Account | null): Account | null 
 }
 
 // Create observable state
-export const walletStore = Vue.observable<WalletStore>({
+export const walletStore = reactive<WalletStore>({
   loggedWallet: null,
   isLocked: false,
   isSyncing: false,  // true during first restore sync — prevents navigation to dashboard
@@ -188,6 +282,8 @@ export const walletStore = Vue.observable<WalletStore>({
   collections: {},
   programmableTokens: {},
   programmableLockedLovelace: '0',
+  programmableLockedLovelaceOutsideStake: '0',
+  listedListings: [],
   config: {
     tokenAllocationSort: {
       by: 'allocation',
@@ -207,7 +303,11 @@ export const walletStore = Vue.observable<WalletStore>({
   contacts: {},
   connectedDapps: [],
   // Bitcoin state
-  bitcoinBalance: { available: BigInt(0), total: BigInt(0), locked: BigInt(0) }
+  bitcoinBalance: { available: BigInt(0), total: BigInt(0), locked: BigInt(0) },
+  // Solana state
+  solana: emptySolanaState(),
+  solanaTransactions: [],
+  solanaNfts: {},
 });
 
 const STORE_NAME = 'walletStore';
@@ -219,8 +319,20 @@ const context = getContextType();
  * new contexts read at boot.
  */
 const BULK_FIELDS: (keyof WalletStore)[] = [
-  'transactions', 'utxos', 'tokens', 'collections', 'programmableTokens', 'rewards', 'keys',
+  'transactions', 'utxos', 'tokens', 'collections', 'programmableTokens', 'listedListings', 'rewards', 'keys',
+  'solanaTransactions', 'solanaNfts',
 ];
+
+/**
+ * What the compact chrome.storage.local record may hold. Content scripts can read and
+ * rewrite it (privateStore.ts), so the logged wallet's encrypted keys and the config's
+ * secret rows stay out of it: the pages get them over the store-sync port.
+ */
+function redactForStorage(field: string, value: unknown): unknown {
+  if (field === 'loggedWallet') return redactWalletRecord(value);
+  if (field === 'config') return redactWalletConfig(value);
+  return value;
+}
 
 const persister = new StorePersister(walletStore as unknown as Record<string, unknown>, {
   storeName: STORE_NAME,
@@ -229,6 +341,10 @@ const persister = new StorePersister(walletStore as unknown as Record<string, un
   // Who is logged in, and whether the wallet is locked, must survive a worker that
   // dies right after the change.
   immediateFields: ['loggedWallet', 'isLocked'],
+  redact: redactForStorage,
+  // The worker logs in, and answers dApps, from these. A content script can rewrite
+  // the chrome.storage copy, so every context reads the extension's own copy instead.
+  trustedFields: ['loggedWallet', 'isLocked'],
   // Bulk data is tagged with its wallet so it can never hydrate into another wallet's session.
   scope: (state) => {
     const id = (state['loggedWallet'] as { id?: unknown } | null)?.id;
@@ -272,12 +388,51 @@ if (context === 'background') {
   // before then, and until hydration has read the stored record the persister holds
   // their writes back rather than replace it with the store's defaults. The worker owns
   // the data, so it also moves a record in the old format out of chrome.storage.
-  hydration = persister.hydrate({ migrate: true }).then(() => undefined);
+  //
+  // The connected-dApp list decides which origins the dApp handlers answer. The worker
+  // never takes it from chrome.storage, which a content script can write: it reads the
+  // wallet's database, as ConnectedDappsLoader does after login.
+  hydration = persister.hydrate({ migrate: true, skip: new Set(['connectedDapps']) })
+    .then(() => {
+      reviveHydratedListings();
+      return restoreConnectedDapps();
+    });
   backgroundStoreMessaging.registerSnapshot(
     STORE_NAME,
     () => JSON.parse(JSON.stringify(walletStore, serializeValue)),
     hydration,
   );
+}
+
+/**
+ * The wallet's own market listings as hydration left them: their bigint fields (`datum.price`,
+ * each royalty's `lovelace`) were stored as decimal strings (serializeValue). The worker's own
+ * readers (the market verifiers, the signing guard) compare and price with bigints, and until
+ * login publishes the listings again nothing else would restore them, so they are revived here,
+ * before the worker answers anything. UI contexts keep the strings and read them through
+ * `reviveOwnListings`. Idempotent: an entry that already holds bigints is unchanged.
+ */
+function reviveHydratedListings(): void {
+  if (walletStore.listedListings.length === 0) return;
+  walletStore.listedListings = reviveOwnListings(walletStore.listedListings);
+}
+
+/** The logged wallet's connected dApps from its database, unless a setter got there first. */
+async function restoreConnectedDapps(): Promise<void> {
+  const walletId = (walletStore.loggedWallet as { id?: unknown } | null)?.id;
+  if (typeof walletId !== 'number') return;
+  const before = walletStore.connectedDapps;
+  try {
+    const rows = await getConnectedDapps(walletId);
+    if (walletStore.connectedDapps === before && walletStore.loggedWallet?.id === walletId) {
+      walletStore.connectedDapps = rows;
+      // Also replaces the chrome.storage copy the pages paint from.
+      broadcastFromBackground({ connectedDapps: rows });
+    }
+  } catch (error) {
+    // Stays empty (nothing connected) until the loader runs at login: fails closed.
+    console.warn('Could not read connected dApps at startup:', error);
+  }
 }
 
 // Promise-based storage hydration for backward compatibility. One read per context:
@@ -332,6 +487,7 @@ export default {
   setLoggedWallet(loggedWallet: WalletStore['loggedWallet']) {
     const prevAddress = walletStore.loggedWallet?.baseAddress;
     const newAddress = loggedWallet?.baseAddress;
+    const accountChanged = walletStore.loggedWallet?.id !== loggedWallet?.id || prevAddress !== newAddress;
     walletStore.loggedWallet = loggedWallet;
     broadcastFromBackground({ loggedWallet });
 
@@ -350,6 +506,22 @@ export default {
             tab.id,
             { action: 'geroLoggedWalletChanged', loggedIn: !!newAddress },
             // Swallow "Receiving end does not exist" — many tabs have no content script
+            () => void chrome.runtime.lastError,
+          );
+        }
+      });
+    }
+
+    // Tell Gero's Solana wallet in every tab that the account may have changed (Wallet Standard
+    // `change`). The message carries nothing: a connected page re-reads its account with a silent
+    // connect, which only answers a site connected to the new account (injectSolana.ts).
+    if (typeof chrome !== 'undefined' && chrome.tabs?.query && accountChanged) {
+      chrome.tabs.query({}, (tabs) => {
+        for (const tab of tabs) {
+          if (typeof tab.id !== 'number') continue;
+          chrome.tabs.sendMessage(
+            tab.id,
+            { target: TARGET, sender: SENDER.extension, event: SOLANA_ACCOUNT_SIGNAL },
             () => void chrome.runtime.lastError,
           );
         }
@@ -378,6 +550,25 @@ export default {
   setTransactions(transactions: WalletStore['transactions']) {
     walletStore.transactions = transactions;
     broadcastFromBackground({ transactions });
+  },
+
+  /** Solana history, deduped and newest first (see mergeSolanaTransactions). */
+  setSolanaTransactions(solanaTransactions: SolanaTransaction[]) {
+    walletStore.solanaTransactions = solanaTransactions;
+    broadcastFromBackground({ solanaTransactions });
+  },
+
+  /** The held Solana NFTs' metadata (sync.service `syncSolanaNfts`). */
+  setSolanaNfts(solanaNfts: Record<string, SolanaNft | false>) {
+    walletStore.solanaNfts = solanaNfts;
+    broadcastFromBackground({ solanaNfts });
+  },
+
+  /** Merges what Gero Sync reported into the Solana snapshot; fields not given keep their value. */
+  setSolanaState(update: Partial<SolanaWalletState>) {
+    const solana = { ...(walletStore.solana ?? emptySolanaState()), ...update };
+    walletStore.solana = solana;
+    broadcastFromBackground({ solana });
   },
 
   async setUtxos(utxos: Cardano.Utxo[] | IUnifiedUtxo[]) {
@@ -434,12 +625,37 @@ export default {
 
   // Kept out of `tokens` on purpose: the send pickers read `tokens`, so these can only
   // appear where a surface has explicitly opted in to showing locked holdings.
-  setProgrammableTokens(programmableTokens: {}, programmableLockedLovelace = '0') {
+  setProgrammableTokens(
+    programmableTokens: {},
+    programmableLockedLovelace = '0',
+    programmableLockedLovelaceOutsideStake = '0',
+  ) {
     walletStore.programmableTokens = programmableTokens;
     walletStore.programmableLockedLovelace = programmableLockedLovelace;
-    broadcastFromBackground({ programmableTokens, programmableLockedLovelace });
+    walletStore.programmableLockedLovelaceOutsideStake = programmableLockedLovelaceOutsideStake;
+    broadcastFromBackground({ programmableTokens, programmableLockedLovelace, programmableLockedLovelaceOutsideStake });
     // A SYNC push carries the account and the UTxOs together, so the account can land
-    // before this partition is known. Re-derive it against the locked total just set.
+    // before this partition is known. Re-derive it against the stake-owned share just set.
+    this.setAccount(walletStore.account);
+  },
+
+  /**
+   * The wallet's own Gero listings; the lovelace they hold is derived from them
+   * (`totalListedLockedLovelace`). Kept out of `utxos` and `tokens` for the same reason as the
+   * programmable tokens: only a surface that opts in sees them. A listing's output is immutable,
+   * so the same refs mean the same listings and nothing is written or broadcast for a repeat.
+   */
+  setListedListings(listedListings: OwnListing[]) {
+    // The same refs mean the same listings, unless the held copy still has its bigints as
+    // strings (a copy read back from storage): then it is replaced, so no reader sees them.
+    const unchanged = walletStore.listedListings.length === listedListings.length
+      && listedListings.every((listing, i) => walletStore.listedListings[i]?.ref === listing.ref
+        && typeof walletStore.listedListings[i].datum?.price === 'bigint');
+    if (unchanged) return;
+    walletStore.listedListings = listedListings;
+    broadcastFromBackground({ listedListings });
+    // The account can land before the listings are known (one SYNC push carries both).
+    // Re-derive it against the share just set.
     this.setAccount(walletStore.account);
   },
 
@@ -505,6 +721,16 @@ export default {
       walletStore.config.hideUnverifiedTokens = value;
       broadcastFromBackground({ config: walletStore.config });
       setWalletConfiguration(walletStore.loggedWallet.id, 'hideUnverifiedTokens', value);
+    }
+  },
+
+  async setExplorer(value: string) {
+    if (walletStore.config && walletStore.loggedWallet) {
+      // Replace rather than add the key in place: a new property on the
+      // observable config would not be reactive until ConfigLoader re-delivers.
+      walletStore.config = { ...walletStore.config, [EXPLORER_CONFIG_KEY]: value };
+      broadcastFromBackground({ config: walletStore.config });
+      await setWalletConfiguration(walletStore.loggedWallet.id, EXPLORER_CONFIG_KEY, value);
     }
   },
 
@@ -587,10 +813,15 @@ export default {
       collections: {},
       programmableTokens: {},
       programmableLockedLovelace: '0',
+      programmableLockedLovelaceOutsideStake: '0',
+      listedListings: [],
       config: {},
       rewards: [],
       connectedDapps: [],
-      bitcoinBalance: { available: BigInt(0), total: BigInt(0), locked: BigInt(0) }
+      bitcoinBalance: { available: BigInt(0), total: BigInt(0), locked: BigInt(0) },
+      solana: emptySolanaState(),
+      solanaTransactions: [],
+      solanaNfts: {},
     };
 
     // Apply to local state
@@ -622,10 +853,15 @@ export default {
       collections: {},
       programmableTokens: {},
       programmableLockedLovelace: '0',
+      programmableLockedLovelaceOutsideStake: '0',
+      listedListings: [],
       rewards: [],
       contacts: {},
       connectedDapps: [],
-      bitcoinBalance: { available: BigInt(0), total: BigInt(0), locked: BigInt(0) }
+      bitcoinBalance: { available: BigInt(0), total: BigInt(0), locked: BigInt(0) },
+      solana: emptySolanaState(),
+      solanaTransactions: [],
+      solanaNfts: {},
     };
 
     // Apply to a local state
@@ -634,8 +870,10 @@ export default {
     // Clear loading state
     LoadingState.setLoadingTxs(false);
 
-    // Note: We don't broadcast here because the background script
-    // will update with new wallet data shortly
+    // Open UI surfaces must clear immediately too: the next wallet's identity
+    // can arrive before its asynchronous balances/history. Never show the old
+    // wallet's data while waiting for those later updates.
+    broadcastFromBackground(clearedState);
   },
 
   // Expose the observable state

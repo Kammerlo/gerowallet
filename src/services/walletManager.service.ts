@@ -12,12 +12,14 @@ import MusicStore from '@/stores/musicStore';
 import NetworkStore from '@/stores/networkStore';
 import { debugLog } from '@/utils/debug';
 import { Cardano } from '@cardano-sdk/core';
+import { announcementHooks } from '@/services/announcements/announcementHooks';
 import { bootstrapCrossDeviceSigning } from '@/services/crossDevice/crossDeviceBootstrap';
 // Static, not dynamic: both land in the same background iife, so a dynamic
 // import buys no code splitting — it only pushes the module's declaration later
 // in the emitted bundle, the temporal-dead-zone shape
 // scripts/check-bundle-tdz.mjs guards against. Its ledger imports stay lazy
 // inside it; nothing it reaches imports this service.
+import { DEFAULT_LOCAL_PROOF_SERVER_URL_LEDGER9 } from '@/chains/midnight/midnightConfig';
 import { createLocalProverServingOptions, localProverProfile } from '@/services/crossDevice/localProverProfile';
 import type { CrossDeviceSigning } from '@/services/crossDevice/crossDeviceSigning.service';
 import {
@@ -60,6 +62,11 @@ import {
 import type { DeviceInfo } from '@/services/crossDevice/protocol';
 import { mpcSessionCache } from '@/chrome/mpcSessionCache';
 import { mpcLoginShareCache } from '@/chrome/mpcLoginShareCache';
+import { UnlockTargetChangedError } from '@/chrome/unlockStartup';
+import { UnlockThrottledError, unlockThrottle, verifySecondFactor } from '@/chrome/unlockGuards';
+import { readFeatureFlagMirror } from '@/shared/utils/featureFlagMirror';
+import { PassKeyUnlockSetupRequiredError, verifyPassKeyUnlockProof } from '@/shared/utils/passKeyUnlockProof';
+import { GROUP_SECRET_FIELDS, resolveAccountIndex, secretsWallet, secretsWalletId, withGroupSecrets } from '@/shared/utils/walletAccount';
 // Static, deliberately. The background is bundled as ONE iife
 // (vite.config.background.mts: format 'iife', manualChunks undefined), so a
 // dynamic `import()` here cannot produce a separate chunk — Rollup inlines the
@@ -76,6 +83,20 @@ import { mpcLoginShareCache } from '@/chrome/mpcLoginShareCache';
 // namespace const regresses behind its first reader.
 import midnightSyncService from '@/services/midnight-sync.service';
 import { midnightPrivateSessionEpoch, prepareMidnightPrivateSession, activateMidnightPrivateSession, clearMidnightPrivateSession } from '@/chains/midnight/midnightPrivateSyncSession';
+// Static for the same reason: the background is one iife (scripts/check-bundle-tdz.mjs).
+import { applyPendingPreviewMove } from '@/chains/midnight/midnightPreviewMoveCleanup';
+
+/**
+ * Record fields whose only source is the stored wallet record, with its secrets
+ * (GROUP_SECRET_FIELDS): the wallet's keys and account. When the record lacks one,
+ * the login object must not supply it either (resolveGroupSecrets). A Keystone's
+ * firmwareVersion is one: a pairing refreshes it on the record (refreshKeystoneFirmware),
+ * and the Keystone signer gates pool registrations on it.
+ */
+const RECORD_IDENTITY_FIELDS: readonly string[] = [
+  'publicKey', 'accountIndex', 'parentWalletId', 'type', 'chain', 'network', 'addressType', 'watchAddress', 'xfp',
+  'firmwareVersion',
+];
 
 /**
  * WalletManager service to handle wallet login/logout and lifecycle management
@@ -153,17 +174,18 @@ export class WalletManager {
    * @param wallet - Wallet data to login with
    * @returns WalletBg instance or null if failed
    */
-  async restore(wallet): Promise<WalletBg | null> {
+  async restore(requested): Promise<WalletBg | null> {
     debugLog('WalletManager: Starting restore process');
     LoadingState.setText('Restoring wallet instance...');
     LoadingState.setLoading(true);
 
     try {
+      const wallet = await this.resolveGroupSecrets(requested);
       // Clean up an existing wallet if different. On a SWITCH, only clear the
       // outgoing wallet's MPC caches (logout(false)) — the incoming wallet's key
       // may already be reconstructed (auth-then-switch) and must survive.
       if (this.walletBg && this.currentWalletId !== wallet.id) {
-        await this.logout(false);
+        await this.logout(false, secretsWalletId(wallet));
       }
 
       // Create a new wallet instance if needed
@@ -185,6 +207,9 @@ export class WalletManager {
           chain: walletBg.chain,
           network: walletBg.network,
           publicKey: walletBg.publicKey,
+          accountIndex: walletBg.accountIndex,
+          parentWalletId: walletBg.parentWalletId,
+          secretsWalletId: walletBg.secretsWalletId,
           provider: walletBg.provider,
           encryptedPrivateKey: walletBg.encryptedPrivateKey,
           passwordLastUpdate: walletBg.passwordLastUpdate,
@@ -195,6 +220,7 @@ export class WalletManager {
           token: walletBg.token,
           btSupported: walletBg.btSupported,
           xfp: walletBg.xfp,
+          firmwareVersion: walletBg.firmwareVersion,
           // PRF encryption fields
           encryptionMethod: walletBg.encryptionMethod,
           prfEncryptedPrivateKey: walletBg.prfEncryptedPrivateKey,
@@ -207,9 +233,11 @@ export class WalletManager {
         // session (see login()), so restore/switch never exposes an MPC wallet
         // without a fresh unlock (Google + passkey/spending password).
         if (wallet.encryptionMethod === 'mpc') {
-          WalletStore.setLocked(!mpcSessionCache.get(wallet.id));
+          WalletStore.setLocked(!mpcSessionCache.get(secretsWalletId(wallet)));
         }
 
+        await this.recheckBackup(wallet.id);
+        await this.completePreviewMove(wallet.id);
         LoadingState.setText('Restoring wallet...');
         // Set currentWalletId BEFORE initializeWallet: it loads THIS wallet's
         // remote-signing settings via loadRemoteSigningSettings(currentWalletId). If the
@@ -242,14 +270,79 @@ export class WalletManager {
   }
 
   /**
+   * The record to log in with. Its keys, account and secrets come from the stored
+   * record, never from the object passed in: at a worker start that is the copy
+   * hydrated from chrome.storage.local, which any content script can rewrite. An
+   * account added under another record stores no secrets and takes its account
+   * #0's (withGroupSecrets). A wallet with no stored record is logged in as given.
+   */
+  private async resolveGroupSecrets(wallet) {
+    const { getAllWallets } = await import('@/db/gero-db');
+    const wallets = await getAllWallets();
+    const stored = wallets[wallet?.id];
+    if (!stored) return wallet;
+    const record = { ...wallet, ...stored };
+    for (const field of [...GROUP_SECRET_FIELDS, ...RECORD_IDENTITY_FIELDS]) {
+      if (!(field in stored)) delete record[field];
+    }
+    // Also sets secretsWalletId from the stored records, whatever the object said.
+    return withGroupSecrets(record, wallets);
+  }
+
+  /**
+   * A Midnight wallet stamped by the GeroWalletDatabase v17 upgrade goes back to
+   * "backup required" (#1333). Awaited after the WalletBg is built and before it
+   * initializes, so the config loader reads the reset flag and no task outlives
+   * the login. Never throws: a failure keeps the stamp for the next login.
+   */
+  private async recheckBackup(walletId: number): Promise<void> {
+    try {
+      const { applyPendingBackupRecheck } = await import('@/db/gero-db');
+      if (await applyPendingBackupRecheck(walletId)) {
+        debugLog('WalletManager: recovery phrase backup is pending again');
+      }
+    } catch (error) {
+      debugLog('WalletManager: backup recheck deferred:', error);
+    }
+  }
+
+  /**
+   * A Midnight wallet the GeroWalletDatabase v18 upgrade moved from Stagenet to
+   * Preview drops the old chain's local state before it starts, so it syncs
+   * Preview from empty (midnightPreviewMoveCleanup.ts). Awaited before the
+   * wallet initializes, like the backup recheck. Never throws: a failure keeps
+   * the stamp for the next login.
+   */
+  private async completePreviewMove(walletId: number): Promise<void> {
+    try {
+      const { getDb } = await import('@/db/gero-db');
+      if (await applyPendingPreviewMove(await getDb(), walletId)) {
+        debugLog('WalletManager: Midnight wallet moved from Stagenet to Preview');
+      }
+    } catch (error) {
+      debugLog('WalletManager: Stagenet to Preview cleanup deferred:', error);
+    }
+  }
+
+  /**
    * Login with a wallet
    * @param wallet - Wallet data to log in with
    * @returns WalletBg instance or null if failed
    */
-  async login(wallet): Promise<WalletBg | null> {
+  /**
+   * @param options.requireUnlock - Log the wallet in LOCKED (the background's
+   *   LOGIN decides this: a locked or logged-out session is never unlocked by a
+   *   LOGIN alone). The lock is set before the wallet becomes the logged one.
+   */
+  async login(wallet, options: { requireUnlock?: boolean } = {}): Promise<WalletBg | null> {
+    const requireUnlock = options.requireUnlock === true;
     const pending = this.pendingLogins.get(wallet.id);
-    if (pending) return pending;
-    const operation = this.loginWallet(wallet);
+    if (pending) {
+      const joined = await pending;
+      if (joined && requireUnlock) WalletStore.setLocked(true);
+      return joined;
+    }
+    const operation = this.loginWallet(wallet, requireUnlock);
     this.pendingLogins.set(wallet.id, operation);
     try {
       return await operation;
@@ -258,10 +351,13 @@ export class WalletManager {
     }
   }
 
-  private async loginWallet(wallet): Promise<WalletBg | null> {
+  private async loginWallet(requested, requireUnlock = false): Promise<WalletBg | null> {
     // Do not raise transient flags for a wallet that is already initialized.
     // An in-flight initialization is joined by login() before reaching here.
-    if (this.walletBg && this.currentWalletId === wallet.id) return this.walletBg;
+    if (this.walletBg && this.currentWalletId === requested.id) {
+      if (requireUnlock) WalletStore.setLocked(true);
+      return this.walletBg;
+    }
 
     debugLog('WalletManager: Starting login process');
     // Set syncing flag BEFORE setLoggedWallet — prevents router from navigating to dashboard
@@ -271,11 +367,12 @@ export class WalletManager {
     LoadingState.setLoading(true);
 
     try {
+      const wallet = await this.resolveGroupSecrets(requested);
       // Clean up an existing wallet if different. On a SWITCH, only clear the
       // outgoing wallet's MPC caches (logout(false)) — the incoming wallet's key
       // may already be reconstructed (auth-then-switch) and must survive.
       if (this.walletBg && this.currentWalletId !== wallet.id) {
-        await this.logout(false);
+        await this.logout(false, secretsWalletId(wallet));
       }
 
       // Create a new wallet instance if needed
@@ -291,6 +388,10 @@ export class WalletManager {
         TapToolsStore.clear();
         const walletBg = new WalletBg(wallet);
 
+        // Locked BEFORE it becomes the logged wallet, so it is never shown or
+        // served unlocked in between (the switch's logout above cleared the lock).
+        if (requireUnlock && wallet.encryptionMethod !== 'mpc') WalletStore.setLocked(true);
+
         WalletStore.setLoggedWallet({
           id: walletBg.id,
           name: walletBg.name,
@@ -301,6 +402,9 @@ export class WalletManager {
           chain: walletBg.chain,
           network: walletBg.network,
           publicKey: walletBg.publicKey,
+          accountIndex: walletBg.accountIndex,
+          parentWalletId: walletBg.parentWalletId,
+          secretsWalletId: walletBg.secretsWalletId,
           provider: walletBg.provider,
           encryptedPrivateKey: walletBg.encryptedPrivateKey,
           passwordLastUpdate: walletBg.passwordLastUpdate,
@@ -311,6 +415,7 @@ export class WalletManager {
           token: walletBg.token,
           btSupported: walletBg.btSupported,
           xfp: walletBg.xfp,
+          firmwareVersion: walletBg.firmwareVersion,
           // PRF encryption fields
           encryptionMethod: walletBg.encryptionMethod,
           prfEncryptedPrivateKey: walletBg.prfEncryptedPrivateKey,
@@ -326,9 +431,11 @@ export class WalletManager {
         // wallet with no re-authentication. If the key IS present (the options
         // pre-login unlock reconstructed it before sending LOGIN), stay unlocked.
         if (wallet.encryptionMethod === 'mpc') {
-          WalletStore.setLocked(!mpcSessionCache.get(wallet.id));
+          WalletStore.setLocked(!mpcSessionCache.get(secretsWalletId(wallet)));
         }
 
+        await this.recheckBackup(wallet.id);
+        await this.completePreviewMove(wallet.id);
         LoadingState.setText('Initializing wallet...');
 
         // Check if this is a first-time restore (no cached data).
@@ -412,6 +519,12 @@ export class WalletManager {
   private async initializeWallet(walletBg: WalletBg): Promise<void> {
     LoadingState.setText('Setting up wallet address...');
     const promises = [];
+
+    // The previous worker's Midnight record, kept aside for a Midnight wallet's
+    // first reset after a restart (midnightStore.ts), has no use for another chain.
+    if (walletBg.chain !== Blockchain.MIDNIGHT) {
+      void import('@/stores/midnightStore').then(({ midnightActions }) => midnightActions.releaseBootRecord()).catch(() => undefined);
+    }
 
     LoadingState.setText('Loading blockchain data...');
 
@@ -560,7 +673,9 @@ export class WalletManager {
     // --- WebSocket sync (replaces Ably) ---
     // Midnight uses its own bridge (midnightSyncService) — wired separately
     // once the SDK can produce the unshielded address required to subscribe.
-    if (walletBg.chain !== Blockchain.BITCOIN && walletBg.chain !== Blockchain.MIDNIGHT) {
+    // Solana has its own Gero Sync branch below (SOLANA SUBSCRIBE, slot cursor), so it
+    // never takes this Cardano path.
+    if (walletBg.chain !== Blockchain.BITCOIN && walletBg.chain !== Blockchain.MIDNIGHT && walletBg.chain !== Blockchain.SOLANA) {
       const lastSyncInfo = await walletBg.getLastSyncInfo();
       const lastSyncedBlock = lastSyncInfo?.height || 0;
 
@@ -591,8 +706,11 @@ export class WalletManager {
       }
 
       // See subscriptionCredentials(): empty where CIP-113 is configured, so gero-sync
-      // resolves by stake address and returns the programmable-token UTxOs too.
+      // resolves by stake address and returns the stake-key-owned programmable-token UTxOs
+      // too. The payment-key-owned ones sit under other reward addresses and are named
+      // explicitly (empty where CIP-113 is off).
       const credentials = walletBg.subscriptionCredentials();
+      const programmableAddresses = walletBg.programmableSubscriptionAddresses();
 
       // Cross-device signing bridge (ships DARK behind isCrossDeviceSigningEnabled).
       // Returns null and does nothing when the flag is off, so the handlers below
@@ -643,6 +761,9 @@ export class WalletManager {
           }
           this.crossDevice?.onCrossDeviceMessage(raw);
         },
+        // Broadcast announcements: the feed's version number. The engine decides whether to read
+        // the feed; nothing from the frame is trusted or shown.
+        onAnnouncements: (seq: unknown) => announcementHooks.feedChanged(seq),
         // A new socket (connect and every reconnect): every earlier challenge is
         // gone. Sends nothing itself. The relay's DEVICE_CHALLENGE triggers the one
         // signed registration; only if none arrives within 5 s does the legacy
@@ -688,7 +809,7 @@ export class WalletManager {
           }
           debugLog('Force resync complete');
         },
-      }, credentials);
+      }, credentials, undefined, undefined, programmableAddresses);
     } else if (btcWsEnabled) {
       // ── Bitcoin via gero-sync (Phase 5: default path) ────────────────────────
       // BTC rides the SAME WS state machine Cardano uses, subscribing with the
@@ -726,6 +847,8 @@ export class WalletManager {
               await walletBg.syncService.applyBitcoinSync(data);
             });
           },
+          // Broadcast announcements reach every session, whatever its chain.
+          onAnnouncements: (seq: unknown) => announcementHooks.feedChanged(seq),
           onRollback: async (data: WsSyncMessage) => {
             // Phase 4: height-based BTC rollback. Serialized under tipMutex so it can't
             // race a concurrent SYNC apply. `rollback_to_height` is snake_case (BTC-specific).
@@ -754,6 +877,52 @@ export class WalletManager {
         },
         undefined, // no Cardano credentials for BTC
         btcAddressSet.addresses
+      );
+    } else if (walletBg.chain === Blockchain.SOLANA) {
+      // ── Solana via gero-sync (docs/solana-wire.md) ──────────────────────────
+      // Same WS state machine: SUBSCRIBE by the account's base58 address with the
+      // persisted slot cursor. websocket.service re-tags CATCH_UP_COMPLETE /
+      // SYNC_CHECK_OK as SYNC; applySolanaSync keeps the cursor at the newest
+      // delivered slot. Confirmed slots don't roll back, so there is no ROLLBACK.
+      let solanaCursor = 0;
+      try {
+        const lastSyncInfo = await walletBg.getLastSyncInfo();
+        if (lastSyncInfo && !Array.isArray(lastSyncInfo)) {
+          solanaCursor = (lastSyncInfo as { height?: number }).height || 0;
+        }
+      } catch {
+        solanaCursor = 0;
+      }
+      debugLog(`◎ [SOL gero-sync] connecting: address=${walletBg.baseAddress} cursor=${solanaCursor}`);
+      webSocketService.connect(
+        chain,
+        network,
+        walletBg.baseAddress,
+        solanaCursor,
+        {
+          onSync: async (data: WsSyncMessage) => {
+            await this.tipMutex.runExclusive(async () => {
+              await walletBg.syncService.applySolanaSync(data);
+            });
+          },
+          onAnnouncements: (seq: unknown) => announcementHooks.feedChanged(seq),
+          onForceResync: async () => {
+            // A devnet reset (the tip really went backwards): drop the history, rewind the
+            // cursor to 0 and subscribe again from scratch.
+            debugLog('◎ [SOL gero-sync] FORCE_RESYNC — clearing and resubscribing');
+            webSocketService.pauseSyncCheck();
+            try {
+              await this.tipMutex.runExclusive(async () => {
+                await walletBg.syncService.handleSolanaForceResync();
+              });
+              const syncPromise = webSocketService.waitForSync();
+              webSocketService.resubscribe(0);
+              await syncPromise;
+            } finally {
+              webSocketService.resumeSyncCheck();
+            }
+          },
+        },
       );
     } else {
       // Reached by Midnight (its own sync path) and by BTC with the gero-sync
@@ -799,6 +968,24 @@ export class WalletManager {
   }
 
   /**
+   * Every wallet's MPC session (an explicit logout), or the outgoing wallet's (a
+   * switch). Sessions are keyed by the record holding the secrets, which the
+   * accounts of one wallet share, so a switch between them keeps it.
+   */
+  private async clearMpcCaches(clearAll: boolean, keepMpcSessionOf?: number): Promise<void> {
+    if (clearAll) {
+      mpcSessionCache.clearAll();
+      await mpcLoginShareCache.clearAll();
+      return;
+    }
+    if (this.currentWalletId === null) return;
+    const outgoing = this.walletBg ? secretsWalletId(this.walletBg) : this.currentWalletId;
+    if (outgoing === keepMpcSessionOf) return;
+    mpcSessionCache.clear(outgoing);
+    await mpcLoginShareCache.clear(outgoing);
+  }
+
+  /**
    * Logout current wallet and cleanup all resources
    */
   // `clearAllMpcCaches` is true for an explicit logout (wipe every wallet's MPC
@@ -807,18 +994,12 @@ export class WalletManager {
   // into mpcSessionCache BEFORE this runs, so a blanket clearAll would wipe the
   // target's just-authenticated session and re-lock it. On a switch we only clear
   // the OUTGOING wallet's caches.
-  async logout(clearAllMpcCaches = true): Promise<void> {
+  async logout(clearAllMpcCaches = true, keepMpcSessionOf?: number): Promise<void> {
     await clearMidnightPrivateSession(clearAllMpcCaches ? undefined : this.currentWalletId ?? undefined);
     try {
       // Clear cached MPC root-key bytes and login shares for the logged-out wallet
       // (or all wallets on an explicit logout) — never survive a logout.
-      if (clearAllMpcCaches) {
-        mpcSessionCache.clearAll();
-        await mpcLoginShareCache.clearAll();
-      } else if (this.currentWalletId !== null) {
-        mpcSessionCache.clear(this.currentWalletId);
-        await mpcLoginShareCache.clear(this.currentWalletId);
-      }
+      await this.clearMpcCaches(clearAllMpcCaches, keepMpcSessionOf);
 
       // Clear database cache for the current wallet to prevent data leakage
       if (this.currentWalletId !== null) {
@@ -949,13 +1130,7 @@ export class WalletManager {
     } catch (error) {
       console.error('Error during wallet logout:', error);
       // Force cleanup even if logout fails
-      if (clearAllMpcCaches) {
-        mpcSessionCache.clearAll();
-        await mpcLoginShareCache.clearAll();
-      } else if (this.currentWalletId !== null) {
-        mpcSessionCache.clear(this.currentWalletId);
-        await mpcLoginShareCache.clear(this.currentWalletId);
-      }
+      await this.clearMpcCaches(clearAllMpcCaches, keepMpcSessionOf);
       if (this.currentWalletId !== null) {
         clearDbCache(this.currentWalletId);
       }
@@ -979,14 +1154,18 @@ export class WalletManager {
       // Clear cached MPC root-key bytes — signing an MPC wallet after a lock
       // requires re-unlock, same as PRF wallets require a fresh WebAuthn prompt.
       mpcSessionCache.clearAll();
-      // NOTE: deliberately DO NOT clear mpcLoginShareCache here. Keeping the
-      // login share across a lock lets the still-logged-in wallet be re-unlocked
-      // with only the device secret (passkey/spending password) — no repeat
-      // Google sign-in — while re-auth (the passkey/password) is still required.
-      // It is dropped on logout / wallet switch and on browser close (it lives in
-      // chrome.storage.session, which survives service-worker restarts).
       // Set locked state
       WalletStore.setLocked(true);
+      // Drop the cached Google login shares too: an MPC wallet is 2-of-3, and a
+      // cached login share plus the device secret would let a locked wallet be
+      // reopened without Google. After a lock the unlock asks for Google again.
+      // (A service-worker restart is not a lock: the cache survives that.)
+      // Best-effort, after the lock is set, so a storage error never leaves it open.
+      try {
+        await mpcLoginShareCache.clearAll();
+      } catch (e) {
+        console.warn('Failed to clear MPC login shares on lock:', e);
+      }
       // Note: Don't clear auto-lock-check alarm - it continues running to check when wallet is unlocked again
       debugLog('WalletManager: Wallet locked successfully');
     } catch (error) {
@@ -997,13 +1176,14 @@ export class WalletManager {
 
   /**
    * Shared verification logic for unlock credentials
-   * Verifies PIN, Pattern, Password, and optional 2FA (PassKey verification handled by WebAuthn in UI)
+   * Verifies PIN, Pattern, Password, a PassKey's PRF output, and optional 2FA
    * @param walletId - Wallet ID to verify against
-   * @param unlockCredential - PIN, pattern, password, or PassKey credential signal
+   * @param unlockCredential - PIN, pattern or password (ignored for a PassKey unlock)
    * @param totpCode - Optional TOTP code if 2FA is enabled
    * @param password - Spending password to decrypt security data
-   * @param providedUnlockMethod - Optional unlock method override (for PassKey)
+   * @param providedUnlockMethod - Optional unlock method override
    * @param useWalletBg - If true, use walletBg for password verification (post-login); if false, use database (pre-login)
+   * @param passKeyPrf - A PassKey unlock: the PassKey's PRF output, evaluated by the page
    * @returns True if verification successful
    */
   private async verifyUnlockCredentials(
@@ -1012,21 +1192,58 @@ export class WalletManager {
     totpCode?: string,
     password?: string,
     providedUnlockMethod?: string,
-    useWalletBg: boolean = false
+    useWalletBg: boolean = false,
+    passKeyPrf?: number[],
   ): Promise<boolean> {
-    // Import security utilities
-    const { verifyPin, verifyPattern, verifyTotpCode, decryptSecurityData } = await import('@/shared/utils/security');
-    const { getDb } = await import('@/db/wallet-db');
+    // Get security config from wallet database. An added account is unlocked
+    // with its account #0's settings and secrets, which only that record holds.
+    const { getAllWallets } = await import('@/db/gero-db');
+    const walletsMap: Record<number, Wallet> = await getAllWallets();
+    const settingsWalletId = walletsMap[walletId] ? secretsWallet(walletsMap[walletId], walletsMap).id : walletId;
 
-    // Get security config from wallet database
-    const db = await getDb(walletId);
+    // Back-off after repeated wrong credentials, enforced here rather than in the
+    // UI. A storage error reading the counter neither locks the user out nor lifts
+    // a back-off the worker has already counted.
+    await unlockThrottle.assertAllowed(settingsWalletId);
+
+    const valid = await this.checkUnlockCredentials(
+      walletId, settingsWalletId, walletsMap, unlockCredential, totpCode, password, providedUnlockMethod, useWalletBg, passKeyPrf,
+    );
+    try {
+      if (valid) await unlockThrottle.recordSuccess(settingsWalletId);
+      else await unlockThrottle.recordFailure(settingsWalletId);
+    } catch {
+      // Counting is best-effort; the answer stands.
+    }
+    return valid;
+  }
+
+  /** The credential check itself. Throws on a missing configuration (not counted as a wrong attempt). */
+  private async checkUnlockCredentials(
+    walletId: number,
+    settingsWalletId: number,
+    walletsMap: Record<number, Wallet>,
+    unlockCredential: string | number[],
+    totpCode: string | undefined,
+    password: string | undefined,
+    providedUnlockMethod: string | undefined,
+    useWalletBg: boolean,
+    passKeyPrf?: number[],
+  ): Promise<boolean> {
+    const { verifyPin, verifyPattern, decryptSecurityData } = await import('@/shared/utils/security');
+    const { getDb } = await import('@/db/wallet-db');
+    const db = await getDb(settingsWalletId);
     const configTable = db.table('config');
 
     const unlockMethodConfig = await configTable.where({ key: 'unlockMethod' }).first();
-    const twoFactorConfig = await configTable.where({ key: 'twoFactorEnabled' }).first();
+    const configuredMethod: string | null = unlockMethodConfig?.value || null;
 
-    // Use provided unlock method (for PassKey override) or read from database
-    const unlockMethod = providedUnlockMethod || unlockMethodConfig?.value;
+    // The configured method decides. A request may name it, or fill in when none is
+    // configured, but never swap a configured PIN for another check.
+    if (providedUnlockMethod && configuredMethod && providedUnlockMethod !== configuredMethod) {
+      return false;
+    }
+    const unlockMethod = configuredMethod || providedUnlockMethod;
 
     if (!unlockMethod) {
       // No unlock method set, verification succeeds
@@ -1036,40 +1253,34 @@ export class WalletManager {
     // Verify unlock credential based on method
     let unlockValid = false;
 
-    // Check for browser-verified credentials first (PassKey, PRF lock password).
-    // These signal strings indicate verification already happened in the browser UI context.
-    // Background cannot independently re-verify because:
-    // - PassKey: WebAuthn requires user activation (popup), not available in service worker
-    // - Lock password: @noble/hashes PBKDF2 produces different results in service worker vs browser
-    //   context due to crypto polyfill mismatches (Buffer handling in separate Vite bundles)
-    // Trust boundary: these signals arrive on the options channel (sendToBackgroundFromOptions).
-    // The router (messaging.ts + senderTrust.ts isOptionsSenderAllowed) dispatches that channel only
-    // when the real MessageSender is one of our own chrome-extension:// pages; a content script (which
-    // shares our sender.id) or an injected page script can't reach this flow. UNLOCK must never be added
-    // to CONTENT_SCRIPT_OPTIONS_METHODS.
-    // Defense-in-depth: lockpassword-verified requires encryptionMethod === 'prf' to prevent
-    // a normal wallet from bypassing spending password verification if this signal is sent by mistake.
-    // If encryptionMethod lookup fails (DB error → undefined), browserVerified is false and the code
-    // falls through to the normal password branch, which safely fails when trying to decrypt with
-    // the literal string 'lockpassword-verified' as a spending password.
-    // Cache walletsMap for reuse in the pre-login password path below (avoids duplicate DB read).
-    let cachedWalletsMap: Record<number, Wallet> | null = null;
-    let encryptionMethod = walletStore.loggedWallet?.encryptionMethod;
-    if (!encryptionMethod) {
-      const { getAllWallets } = await import('@/db/gero-db');
-      cachedWalletsMap = await getAllWallets();
-      encryptionMethod = cachedWalletsMap[walletId]?.encryptionMethod;
-    }
-    const browserVerified =
-      (unlockCredential === 'passkey-authenticated') ||
-      (unlockCredential === 'lockpassword-verified' && unlockMethod === 'password' && encryptionMethod === 'prf');
-    if (browserVerified) {
-      unlockValid = true;
+    // Every credential is checked here, never trusted from the page. A PassKey unlock
+    // arrives as the PassKey's PRF output (WebAuthn cannot run in the worker, so the
+    // page evaluates it, salted with this secrets record's id); it counts only if it
+    // opens something sealed with that PassKey for this record (passKeyUnlockProof.ts).
+    const settingsRecord = walletsMap[settingsWalletId];
+    const encryptionMethod = settingsRecord?.encryptionMethod;
+    const passKeyUsed = passKeyPrf !== undefined;
+    if (passKeyUsed) {
+      if (!Array.isArray(passKeyPrf) || passKeyPrf.length !== 32
+        || !passKeyPrf.every((b) => Number.isInteger(b) && b >= 0 && b <= 255)) {
+        return false;
+      }
+      const row = async (key: string) => (await configTable.where({ key }).first())?.value;
+      unlockValid = await verifyPassKeyUnlockProof(
+        settingsRecord ?? {},
+        {
+          passKeyForUnlock: await row('passKeyForUnlock'),
+          webAuthnCredentialId: await row('webAuthnCredentialId'),
+          passKeyUnlockVerifier: await row('passKeyUnlockVerifier'),
+          passKeyEncryptedSpendingPassword: await row('passKeyEncryptedSpendingPassword'),
+        },
+        settingsWalletId,
+        Uint8Array.from(passKeyPrf),
+      );
     } else if (unlockMethod === 'password') {
       if (encryptionMethod === 'prf') {
-        // PRF wallet: verify against lockPasswordHash in DB (defense-in-depth).
-        // Normally PRF wallets arrive as 'lockpassword-verified' (browser-verified above),
-        // but this branch catches edge cases where the browser failed to detect PRF status.
+        // PRF wallet: its lock password, checked against lockPasswordHash (Web Crypto
+        // PBKDF2, the same in the worker and the pages: security.ts verifyPin).
         const lockPasswordHashConfig = await configTable.where({ key: 'lockPasswordHash' }).first();
         if (!lockPasswordHashConfig?.value) {
           throw new Error('Lock password not configured for PRF wallet');
@@ -1092,14 +1303,11 @@ export class WalletManager {
           throw new Error('Encrypted private key not found or password not provided');
         }
 
-        unlockValid = await this.walletBg.verifySpendingPassword(unlockCredential as string);
+        // Counted once, by verifyUnlockCredentials.
+        unlockValid = await this.walletBg.verifySpendingPassword(unlockCredential as string, { counted: false });
       } else {
-        // NORMAL WALLET - Pre-login: load wallet from database (reuse cached map if available)
-        if (!cachedWalletsMap) {
-          const { getAllWallets } = await import('@/db/gero-db');
-          cachedWalletsMap = await getAllWallets();
-        }
-        const wallet = cachedWalletsMap[walletId];
+        // NORMAL WALLET - Pre-login: the stored record holding the secrets
+        const wallet = walletsMap[settingsWalletId];
 
         if (!wallet || wallet.type !== WalletType.Normal) {
           throw new Error('Password unlock is only supported for Normal wallets');
@@ -1117,6 +1325,12 @@ export class WalletManager {
           unlockValid = true;
         } catch (error) {
           unlockValid = false;
+        }
+        if (unlockValid) {
+          // A verified password: move old stored secret formats forward. Never blocks or fails unlock.
+          void import('@/chrome/secretMigration')
+            .then(m => m.upgradeSecretsAfterPasswordDecrypt(settingsWalletId, unlockCredential as string))
+            .catch(() => {});
         }
       }
     } else if (unlockMethod === 'pin') {
@@ -1150,31 +1364,17 @@ export class WalletManager {
     }
 
     // Verify 2FA if enabled
-    if (twoFactorConfig && twoFactorConfig.value === true) {
-      if (!totpCode || !password) {
-        throw new Error('2FA enabled but TOTP code or password not provided');
-      }
-
-      const totpSecretConfig = await configTable.where({ key: 'encryptedTotpSecret' }).first();
-      if (!totpSecretConfig) {
-        throw new Error('TOTP secret not found');
-      }
-
-      const totpSecret = decryptSecurityData(totpSecretConfig.value, password) as string;
-      const totpValid = verifyTotpCode(totpCode, totpSecret);
-
-      if (!totpValid) {
-        return false;
-      }
+    if (!(await verifySecondFactor(configTable, totpCode, password))) {
+      return false;
     }
 
     // Credentialed moment: re-derive the Midnight zswap keys and start the
     // on-device private sync. Only Normal password wallets qualify: their
-    // `unlockCredential` IS the mnemonic-encrypting spending password. PRF
-    // wallets arrive browser-verified (no usable secret here) and PIN/pattern
+    // `unlockCredential` IS the mnemonic-encrypting spending password. A PassKey or
+    // a PRF wallet's lock password gives no usable secret here, and PIN/pattern
     // don't decrypt the mnemonic, so those start it at the next Midnight send.
     // Fire-and-forget: must never block or fail unlock.
-    if (!browserVerified && unlockMethod === 'password' && encryptionMethod !== 'prf') {
+    if (!passKeyUsed && unlockMethod === 'password' && encryptionMethod !== 'prf') {
       void this.startMidnightPrivateSessionAtUnlock(walletId, unlockCredential as string);
     }
 
@@ -1196,16 +1396,21 @@ export class WalletManager {
       let encryptedMnemonic: string | undefined;
       let network: string | undefined;
       let chain: string | undefined;
+      let accountIndex = 0;
       if (this.walletBg?.id === walletId) {
         encryptedMnemonic = this.walletBg.encryptedMnemonic;
         network = this.walletBg.network;
         chain = this.walletBg.chain;
+        accountIndex = this.walletBg.accountIndex;
       } else {
         const { getAllWallets } = await import('@/db/gero-db');
-        const record = (await getAllWallets())[walletId];
-        encryptedMnemonic = record?.encryptedMnemonic;
+        const wallets = await getAllWallets();
+        const record = wallets[walletId];
+        // An added account's phrase is stored on its account #0.
+        encryptedMnemonic = record ? secretsWallet(record, wallets).encryptedMnemonic : undefined;
         network = record?.network;
         chain = record?.chain;
+        if (record) accountIndex = resolveAccountIndex(record);
       }
       if (chain !== Blockchain.MIDNIGHT || !encryptedMnemonic || !network) return;
 
@@ -1215,7 +1420,7 @@ export class WalletManager {
       // deriveCardanoMaterial hits (see walletBg.buildAndSignMidnightShieldedTransfer).
       // Only the zswap seed is consumed.
       const { deriveMidnightKeys } = await import('@/chains/midnight/midnightKeyManager');
-      const derived = await deriveMidnightKeys(mnemonic, network, 0, { skipCardano: true });
+      const derived = await deriveMidnightKeys(mnemonic, network, accountIndex, { skipCardano: true });
       try {
       prepareMidnightPrivateSession(walletId, network, derived.zswapSecretKey, privateEpoch);
       if (this.walletBg?.id === walletId && this.walletBg.network === network && !walletStore.isLocked) {
@@ -1234,34 +1439,43 @@ export class WalletManager {
   }
 
   /**
-   * Unlock the wallet with PIN/Pattern/Password + optional 2FA (PassKey handled in UI via WebAuthn)
-   * @param unlockCredential - PIN, pattern, password, or PassKey credential signal
+   * Unlock the wallet with PIN/Pattern/Password or a PassKey's PRF output + optional 2FA
+   * @param unlockCredential - PIN, pattern or password (ignored for a PassKey unlock)
    * @param totpCode - Optional TOTP code if 2FA is enabled
    * @param password - Spending password to decrypt security data
+   * @param passKeyPrf - A PassKey unlock: the PassKey's PRF output, evaluated by the page
    * @returns True if unlock successful
    */
-  async unlock(unlockCredential: string | number[], totpCode?: string, password?: string, providedUnlockMethod?: string): Promise<boolean> {
+  async unlock(unlockCredential: string | number[], totpCode?: string, password?: string, providedUnlockMethod?: string, passKeyPrf?: number[]): Promise<boolean> {
     debugLog('WalletManager: Starting unlock process');
 
     try {
-      if (!this.walletBg || !walletStore.loggedWallet) {
+      const walletBg = this.walletBg;
+      const walletId = walletStore.loggedWallet?.id;
+      if (!walletBg || walletId === undefined) {
         throw new Error('No wallet to unlock');
       }
 
       // Verify credentials using shared method (with walletBg for password verification)
       const isValid = await this.verifyUnlockCredentials(
-        walletStore.loggedWallet.id,
+        walletId,
         unlockCredential,
         totpCode,
         password,
         providedUnlockMethod,
-        true // Use walletBg for password verification
+        true, // Use walletBg for password verification
+        passKeyPrf,
       );
 
       if (!isValid) {
         console.warn('Invalid unlock credential');
         return false;
       }
+
+      // Password/PassKey verification is asynchronous. A wallet switch or
+      // logout while it is pending must not unlock the replacement wallet.
+      // Report it as a changed target, not as a wrong credential.
+      if (this.walletBg !== walletBg || walletStore.loggedWallet?.id !== walletId) throw new UnlockTargetChangedError();
 
       // Unlock successful - restore keys and clear locked state
       WalletStore.setLocked(false);
@@ -1276,6 +1490,8 @@ export class WalletManager {
       debugLog('WalletManager: Wallet unlocked successfully');
       return true;
     } catch (error) {
+      if (error instanceof UnlockTargetChangedError || error instanceof UnlockThrottledError
+        || error instanceof PassKeyUnlockSetupRequiredError) throw error;
       console.error('Error unlocking wallet:', error);
       return false;
     }
@@ -1285,7 +1501,7 @@ export class WalletManager {
    * Verify pre-login unlock credentials for a wallet (without logging in)
    * This is used for the pre-login security check
    */
-  async verifyPreLoginUnlock(walletId: number, unlockCredential: string | number[], totpCode?: string, password?: string, providedUnlockMethod?: string): Promise<boolean> {
+  async verifyPreLoginUnlock(walletId: number, unlockCredential: string | number[], totpCode?: string, password?: string, providedUnlockMethod?: string, passKeyPrf?: number[]): Promise<boolean> {
     debugLog('WalletManager: Starting pre-login unlock verification');
 
     try {
@@ -1296,7 +1512,8 @@ export class WalletManager {
         totpCode,
         password,
         providedUnlockMethod,
-        false // Don't use walletBg, load from database instead
+        false, // Don't use walletBg, load from database instead
+        passKeyPrf,
       );
 
       if (isValid) {
@@ -1307,6 +1524,7 @@ export class WalletManager {
 
       return isValid;
     } catch (error) {
+      if (error instanceof UnlockThrottledError || error instanceof PassKeyUnlockSetupRequiredError) throw error;
       console.error('Error verifying pre-login unlock:', error);
       return false;
     }
@@ -1320,7 +1538,7 @@ export class WalletManager {
       if (!walletStore.loggedWallet) return;
 
       const { getDb } = await import('@/db/wallet-db');
-      const db = await getDb(walletStore.loggedWallet.id);
+      const db = await getDb(secretsWalletId(walletStore.loggedWallet));
       const configTable = db.table('config');
 
       const autoLockConfig = await configTable.where({ key: 'autoLockMinutes' }).first();
@@ -1636,11 +1854,8 @@ export class WalletManager {
   private async proveForPeer(payload: Uint8Array, localUrl: string): Promise<Uint8Array> {
     const { proveUnshieldedTransfer } = await import('@/chains/midnight/midnightUnshieldedProver');
     const { hexToBytes } = await import('@/chains/midnight/midnightTxBuilder');
-    // Buffer, not proveSession's bytesToHex: importing that module here drags
-    // @noble/curves into walletManager's graph, which perturbs module
-    // resolution for @trezor/device-authenticity's CJS entry and breaks
-    // trezorWeb.spec. This is also the idiom the surrounding Midnight code
-    // already uses (midnightUnshieldedProver, midnightShieldedBuilder).
+    // Buffer, not proveSession's bytesToHex: this is the idiom the surrounding
+    // Midnight code already uses (midnightUnshieldedProver, midnightShieldedBuilder).
     const { isLoopbackProverUrl } = await import('@/chains/midnight/midnightProvingTarget');
     if (!isLoopbackProverUrl(localUrl)) throw new Error('Cross-device proving needs a proof server on this computer');
     const signedTxHex = Buffer.from(payload).toString('hex');
@@ -1719,11 +1934,11 @@ export class WalletManager {
     const { midnightStore } = await import('@/stores/midnightStore');
     // Capture one server profile and URL for the bridge lifetime. A settings
     // change disposes this bridge before advertising the replacement.
-    // Cross-device serving advertises the device's ledger-8 server; the
-    // ledger-9 URL is send-path only for now (serving both would need the
-    // bridge to advertise two provers).
-    const profile = localProverProfile('legacy');
-    const localUrl = midnightStore.proofServer.localUrl;
+    // Cross-device serving advertises the device's ledger 9 server: mainnet,
+    // preprod and Preview all run ledger 9 (#1452 M13). One prover per bridge;
+    // serving ledger 8 as well would need the bridge to advertise two.
+    const profile = localProverProfile('ledger9');
+    const localUrl = midnightStore.proofServer.localUrlLedger9 || DEFAULT_LOCAL_PROOF_SERVER_URL_LEDGER9;
     return bootstrapCrossDeviceSigning({
       label: 'Gero Extension',
       hasSigningKey: true,
@@ -1800,7 +2015,6 @@ export class WalletManager {
         stakeAddress,
         payloadHex,
         auth.password ?? '',
-        0,
         WalletStore.state.keys,
         auth.privateKeyBytes,
       );
@@ -1839,14 +2053,10 @@ export class WalletManager {
    */
   private async isCrossDeviceSigningEnabled(): Promise<boolean> {
     try {
-      if (typeof chrome === 'undefined' || !chrome.storage?.local) {
+      if (typeof chrome === 'undefined' || !chrome.runtime?.id) {
         return false;
       }
-      const flags = await new Promise<Record<string, unknown>>((resolve) => {
-        chrome.storage.local.get('featureFlags', (result) => {
-          resolve((result?.['featureFlags'] as Record<string, unknown>) ?? {});
-        });
-      });
+      const flags = await readFeatureFlagMirror();
       return flags['isCrossDeviceSigningEnabled'] === true;
     } catch {
       return false;
@@ -1862,14 +2072,10 @@ export class WalletManager {
    */
   private async isBitcoinGeroSyncEnabled(): Promise<boolean> {
     try {
-      if (typeof chrome === 'undefined' || !chrome.storage?.local) {
+      if (typeof chrome === 'undefined' || !chrome.runtime?.id) {
         return true;
       }
-      const flags = await new Promise<Record<string, unknown>>((resolve) => {
-        chrome.storage.local.get('featureFlags', (result) => {
-          resolve((result?.['featureFlags'] as Record<string, unknown>) ?? {});
-        });
-      });
+      const flags = await readFeatureFlagMirror();
       return flags['isBitcoinGeroSyncEnabled'] !== false; // default ON; only explicit false = poller
     } catch {
       return true;

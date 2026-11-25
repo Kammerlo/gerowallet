@@ -26,6 +26,7 @@
 
 import { computed, ref, toRefs } from 'vue';
 import { walletStore } from '@/stores/walletStore';
+import { historySource } from '@/shared/utils/provenInputs';
 import { geroStore } from '@/stores/geroStore';
 import { Blockchain, Network, Wallet } from '@/models/types';
 import {
@@ -39,7 +40,13 @@ import { MessageTypes } from '@/models/MessageTypes';
 import { clearDustPending, getDustPending, markDustPending, reconcileDustPending, DustPendingRecord } from '@/shared/composables/useDustPending';
 import { extractNexusErrorMessage, isCollateralError } from '@/shared/utils/txErrors';
 import { debugLog } from '@/utils/debug';
+import i18n from '@/plugins/i18n';
+import { midnightNetworkDisplayName } from '@/api/midnightApiError';
+import { isMidnightReadOnlyNetwork } from '@/chains/midnight/midnightConfig';
 import { CNIGHT_ASSETS } from '@/shared/utils/cnightAssets';
+import { DUST_MAPPING_VALIDATOR } from '@/shared/utils/dustMappingValidator';
+import { inputRefOf } from '@/shared/utils/txIntentGuard';
+import { resolveAccountIndex, secretsWalletId, walletDisplayName } from '@/shared/utils/walletAccount';
 
 /** A place DUST from this wallet's NIGHT can be directed. */
 export interface DustDestination {
@@ -55,32 +62,9 @@ export interface DustDestination {
 // the existing importers.
 export { CNIGHT_ASSETS };
 
-/**
- * DUST mapping validator (`cnight_generates_dust`) per Cardano network — the
- * script a cNIGHT→DUST registration locks its mapping NFT under. Used to detect
- * and deep-link a registration transaction. Script hashes portal-verified
- * 2026-07-14; addresses derived from them (type-7 enterprise script address).
- * Preview, preprod and stagenet share one deployment — Nexus pins the same
- * hash for stagenet and preprod for the same reason.
- */
-export const DUST_MAPPING_VALIDATOR: Record<string, { scriptHash: string; address: string }> = {
-  [Network.MAINNET]: {
-    scriptHash: '73e4aea31b5b51d9b0ca386196fc6a4c422f74c5aea011e4b8bdf4e5',
-    address: 'addr1w9e7ft4rrdd4rkdseguxr9hudfxyytm5ckh2qy0yhz7lfeg9lvhq7',
-  },
-  [Network.PREPROD]: {
-    scriptHash: '7e69087d98fac5869eac14e13dfb6f98228c41e638aa2a59d1f85e9c',
-    address: 'addr_test1wplxjzranravtp574s2wz00md7vz9rzpucu252je68u9a8qzjheng',
-  },
-  [Network.PREVIEW]: {
-    scriptHash: '7e69087d98fac5869eac14e13dfb6f98228c41e638aa2a59d1f85e9c',
-    address: 'addr_test1wplxjzranravtp574s2wz00md7vz9rzpucu252je68u9a8qzjheng',
-  },
-  [Network.STAGENET]: {
-    scriptHash: '7e69087d98fac5869eac14e13dfb6f98228c41e638aa2a59d1f85e9c',
-    address: 'addr_test1wplxjzranravtp574s2wz00md7vz9rzpucu252je68u9a8qzjheng',
-  },
-};
+// The mapping validator per network lives in a dependency-free module (the API
+// layer checks built transactions against it); re-exported for the existing importers.
+export { DUST_MAPPING_VALIDATOR };
 
 /**
  * Map a raw Nexus build error to a stable code the dialogs can localize. The
@@ -101,13 +85,12 @@ export function mapDustBuildError(raw: string): string {
  * Official portal URLs — fallback CTA when the wallet can't sign locally
  * (hardware wallets). Keyed by the logged wallet's network. No preprod
  * instance exists (probed 2026-07-14: midnight-dust-preprod.nethermind.io
- * unreachable), and no stagenet instance exists either (probed 2026-09-07:
- * dust.stagenet.shielded.tools does not resolve) — on both, this wallet flow
- * is the only UI, so the portal CTA is hidden there.
+ * unreachable), so there this wallet flow is the only UI and the portal CTA is
+ * hidden.
  *
- * The preview portal stays listed: it is network-wired to Midnight preview,
- * which upstream still runs, and this key is now only reachable from a
- * CARDANO preview wallet (Midnight preview is no longer an offered network).
+ * The preview portal is network-wired to Midnight Preview (answering on
+ * 2026-11-24, after Preview's relaunch), and is reached from a Midnight Preview
+ * wallet and from a Cardano preview wallet alike.
  */
 export const DUST_PORTAL_URLS: Record<string, string> = {
   [Network.MAINNET]: 'https://midnight-dust-mainnet.nethermind.io/',
@@ -220,6 +203,16 @@ function isOutpointTombstoned(key: string): boolean {
 
 export function useCnightDustRegistration() {
   const { loggedWallet, tokens, keys, utxos } = toRefs(walletStore);
+  /** `txHash#index` of every UTxO the wallet holds (lets the build check tell a lent collateral from the user's own). */
+  const ownUtxoRefs = (): string[] =>
+    ((utxos.value ?? []) as unknown as Array<[{ txId: unknown; index: unknown }, unknown]>).map(([input]) => inputRefOf(input));
+
+  // What the build check knows about the wallet: its UTxOs, and its history, from
+  // which the registration UTxO (and so the mapping NFT) is proven before Koios is asked.
+  const buildContext = () => ({
+    ownUtxoRefs: ownUtxoRefs(),
+    proofSources: [historySource(walletStore.transactions as unknown[])],
+  });
 
   const status = ref<MidnightDustRegistrationStatusDto | null>(null);
   const statusLoading = ref(false);
@@ -233,6 +226,16 @@ export function useCnightDustRegistration() {
     if (loggedWallet.value?.chain !== Blockchain.CARDANO) return false;
     return !!CNIGHT_ASSETS[network.value];
   });
+
+  /**
+   * The registration is built and submitted through the Midnight network's Nexus
+   * routes, so a network read-only in GeroWallet (midnightConfig.ts) holds it:
+   * every action below answers with this sentence before asking for anything.
+   */
+  const writesHeld = computed(() => isMidnightReadOnlyNetwork(network.value));
+  const writesHeldText = computed(() => (writesHeld.value
+    ? String(i18n.t('midnight.readOnly.registrationHeld', { network: midnightNetworkDisplayName(network.value) }))
+    : ''));
 
   /** Hardware wallets hold no mnemonic — they register via the official portal instead. */
   const canSignLocally = computed(() => {
@@ -362,7 +365,8 @@ export function useCnightDustRegistration() {
       } catch {
         dust = '';
       }
-      if (dust) out.push({ key: `wallet:${w.id}`, label: w.name, dustAddress: dust });
+      // An added account is named with its wallet: "Night · Account #1".
+      if (dust) out.push({ key: `wallet:${w.id}`, label: walletDisplayName(w, geroStore.wallets), dustAddress: dust });
     }
     return out;
   });
@@ -469,7 +473,7 @@ export function useCnightDustRegistration() {
         wallet.prfEncryptedMnemonic,
         credentials.prfOutput,
         wallet.webAuthnCredentialId,
-        wallet.id.toString(),
+        secretsWalletId(wallet).toString(),
       );
     }
 
@@ -490,6 +494,7 @@ export function useCnightDustRegistration() {
    * from the just-decrypted mnemonic (no second WebAuthn ceremony).
    */
   async function register(credentials: RegisterCredentials): Promise<CnightRegistrationResult> {
+    if (writesHeld.value) return { status: 'error', message: writesHeldText.value };
     const wallet = loggedWallet.value;
     if (!wallet?.baseAddress || !wallet?.stakeAddress) {
       return { status: 'error', message: 'Wallet is missing its Cardano addresses' };
@@ -508,7 +513,9 @@ export function useCnightDustRegistration() {
       const usingSelfDestination = !chosen || chosen.key === 'self' || !chosen.dustAddress;
       const destinationBech32 = chosen && chosen.key !== 'self' && chosen.dustAddress
         ? chosen.dustAddress
-        : (await deriveMidnightAddresses(mnemonic, wallet.network)).dust;
+        // The same account of the phrase on Midnight: Midnight account #N's Cardano
+        // twin is Cardano account #N, so the two flows name the same pair (#1330).
+        : (await deriveMidnightAddresses(mnemonic, wallet.network, resolveAccountIndex(wallet))).dust;
       const dustAddressHex = dustAddressToHex(destinationBech32);
       // Cache this wallet's own derived DUST address hex — the only reliable
       // way to identify "primary" in a Duplicated state without a fresh
@@ -520,7 +527,7 @@ export function useCnightDustRegistration() {
         cardanoAddress: wallet.baseAddress,
         paymentKeyHashHex: paymentKeyHashHex ?? '',
         dustAddressHex,
-      });
+      }, buildContext());
       if (build.status !== 'complete' || !build.txCbor) {
         throw new Error(build.note || 'Nexus did not return a complete registration transaction');
       }
@@ -582,10 +589,18 @@ export function useCnightDustRegistration() {
     const wallet = loggedWallet.value;
     if (!wallet) throw new Error('No wallet logged in');
 
-    const signingData: Record<string, unknown> = {
+    const signingData: {
+      txCbor: string;
+      partialSign: boolean;
+      utxos: unknown;
+      addresses: unknown;
+      mergeWitnesses: boolean;
+      privateKeyBytes?: number[];
+      password?: string;
+      [key: string]: unknown;
+    } = {
       txCbor,
       partialSign: false,
-      accountIndex: 0,
       utxos: utxos.value,
       addresses: keys.value,
       mergeWitnesses: false,
@@ -596,7 +611,7 @@ export function useCnightDustRegistration() {
         const pkBytes = await decryptPrivateKeyWithPrf(
           wallet.prfEncryptedPrivateKey,
           wallet.webAuthnCredentialId,
-          wallet.id.toString(),
+          secretsWalletId(wallet).toString(),
           credentials.prfOutput,
         );
         signingData.privateKeyBytes = Array.from(pkBytes);
@@ -691,6 +706,7 @@ export function useCnightDustRegistration() {
    * password path (SIGN_TX decrypts the stored key itself).
    */
   async function deregister(credentials: RegisterCredentials): Promise<CnightRegistrationResult> {
+    if (writesHeld.value) return { status: 'error', message: writesHeldText.value };
     const wallet = loggedWallet.value;
     if (!wallet?.baseAddress || !wallet?.stakeAddress) {
       return { status: 'error', message: 'Wallet is missing its Cardano addresses' };
@@ -704,7 +720,7 @@ export function useCnightDustRegistration() {
         paymentKeyHashHex: keys.value?.payment?.[0]?.cred,
         registrationUtxoTxHash: outpoint.txHash,
         registrationUtxoOutputIndex: outpoint.outputIndex,
-      });
+      }, buildContext());
       if (build.status !== 'complete' || !build.txCbor) {
         throw new Error(build.note || 'Nexus did not return a complete deregistration transaction');
       }
@@ -751,6 +767,7 @@ export function useCnightDustRegistration() {
     txHash: string,
     outputIndex: number,
   ): Promise<CnightRegistrationResult> {
+    if (writesHeld.value) return { status: 'error', message: writesHeldText.value };
     const wallet = loggedWallet.value;
     if (!wallet?.baseAddress || !wallet?.stakeAddress) {
       return { status: 'error', message: 'Wallet is missing its Cardano addresses' };
@@ -763,7 +780,7 @@ export function useCnightDustRegistration() {
         paymentKeyHashHex: keys.value?.payment?.[0]?.cred,
         registrationUtxoTxHash: txHash,
         registrationUtxoOutputIndex: outputIndex,
-      });
+      }, buildContext());
       if (build.status !== 'complete' || !build.txCbor) {
         throw new Error(build.note || 'Nexus did not return a complete deregistration transaction');
       }
@@ -801,6 +818,7 @@ export function useCnightDustRegistration() {
    * with the replacement datum.
    */
   async function migrateDustAddressToOwn(credentials: RegisterCredentials): Promise<CnightRegistrationResult> {
+    if (writesHeld.value) return { status: 'error', message: writesHeldText.value };
     const wallet = loggedWallet.value;
     if (!wallet?.baseAddress || !wallet?.stakeAddress) {
       return { status: 'error', message: 'Wallet is missing its Cardano addresses' };
@@ -811,7 +829,8 @@ export function useCnightDustRegistration() {
       const outpoint = registrationOutpoint();
       const mnemonic = await decryptMnemonic(credentials);
       const { deriveMidnightAddresses, dustAddressToHex } = await import('@/chains/midnight/midnightKeyManager');
-      const derived = await deriveMidnightAddresses(mnemonic, wallet.network);
+      // The same account of the phrase on Midnight, as in register().
+      const derived = await deriveMidnightAddresses(mnemonic, wallet.network, resolveAccountIndex(wallet));
       const dustAddressHex = dustAddressToHex(derived.dust);
       // This flow always derives THIS wallet's own address — cache it for
       // primary-marking the same way `register()` does.
@@ -824,7 +843,7 @@ export function useCnightDustRegistration() {
         registrationUtxoTxHash: outpoint.txHash,
         registrationUtxoOutputIndex: outpoint.outputIndex,
         dustAddressHex,
-      });
+      }, buildContext());
       if (build.status !== 'complete' || !build.txCbor) {
         throw new Error(build.note || 'Nexus did not return a complete update transaction');
       }
@@ -852,6 +871,8 @@ export function useCnightDustRegistration() {
 
   return {
     isSupported,
+    writesHeld,
+    writesHeldText,
     canSignLocally,
     cnightUnit,
     cnightBalance,

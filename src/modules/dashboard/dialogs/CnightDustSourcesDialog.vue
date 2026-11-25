@@ -14,11 +14,18 @@
         <div class="t-label">{{ t('midnight.cnightDustDestination') }}</div>
         <div class="dest-row">
           <v-avatar size="28" color="teal darken-3" class="mr-3">
-            <v-icon small color="teal lighten-3">mdi-star-four-points</v-icon>
+            <v-icon size="small" color="teal lighten-3">mdi-star-four-points</v-icon>
           </v-avatar>
           <span class="dest-address">{{ middleTruncate(ownDustAddress, 20, 10) }}</span>
         </div>
       </div>
+
+      <!-- A network read-only in GeroWallet (midnightConfig.ts): registering or
+           redirecting a source is a write its servers refuse, so both are held,
+           with this reason linked to them. -->
+      <GNote v-if="readOnly" id="dust-sources-read-only" icon="mdi-eye-outline" role="status" class="mb-3" data-test="dust-sources-read-only">
+        {{ t('midnight.readOnly.registrationHeld', { network: midnightNetworkDisplayName(walletStore.loggedWallet?.network) }) }}
+      </GNote>
 
       <!-- Source rows: every Cardano identity the user controls on this network. -->
       <div v-if="loading && sources.length === 0" class="empty-note">
@@ -50,19 +57,19 @@
           <div class="source-action">
             <!-- Generating to this wallet already -->
             <span v-if="rowState(source) === 'generatingHere'" class="state-chip state-chip--active">
-              <v-icon x-small color="var(--g-success)" class="mr-1">mdi-check-circle</v-icon>
+              <v-icon size="x-small" color="var(--g-success)" class="mr-1">mdi-check-circle</v-icon>
               {{ t('midnight.dustSourcesGeneratingHere') }}
             </span>
             <!-- More than one live registration UTxO: the whole set is
                  protocol-invalid. Neither action is meaningful until it's back
                  down to one, and consolidation lives on the Cardano wallet. -->
             <span v-else-if="rowState(source) === 'duplicated'" class="state-chip state-chip--warn">
-              <v-icon x-small color="var(--g-error)" class="mr-1">mdi-alert-outline</v-icon>
+              <v-icon size="x-small" color="var(--g-error)" class="mr-1">mdi-alert-outline</v-icon>
               {{ t('midnight.dustSourcesDuplicate') }}
             </span>
             <!-- Relay in flight -->
             <span v-else-if="rowState(source) === 'pending'" class="state-chip">
-              <v-icon x-small class="mr-1">mdi-clock-outline</v-icon>
+              <v-icon size="x-small" class="mr-1">mdi-clock-outline</v-icon>
               {{ t('midnight.statusPending') }}
             </span>
             <!-- No local keys -->
@@ -73,24 +80,26 @@
                  "unregistered" and "the query failed" look identical here and
                  registering over a live registration invalidates both. -->
             <span v-else-if="rowState(source) === 'unknown'" class="state-chip">
-              <v-icon x-small class="mr-1">mdi-help-circle-outline</v-icon>
+              <v-icon size="x-small" class="mr-1">mdi-help-circle-outline</v-icon>
               {{ t('midnight.dustSourcesUnknownState') }}
             </span>
             <!-- Exactly one live registration, pointed elsewhere (or not yet
                  relayed, so we can't see where): redirect, never register. -->
             <v-btn
               v-else-if="rowState(source) === 'registeredElsewhere'"
-              small outlined :disabled="working"
+              size="small" variant="outlined" :disabled="working || readOnly"
+              :aria-describedby="readOnly ? 'dust-sources-read-only' : undefined"
               @click="openAuth(source, 'redirect')"
             >
-              <v-icon small left>mdi-swap-horizontal</v-icon>
+              <v-icon size="small" start>mdi-swap-horizontal</v-icon>
               {{ t('midnight.dustSourcesRedirectHere') }}
             </v-btn>
             <!-- Confirmed clear, with NIGHT: register -->
             <v-btn
               v-else
-              small class="geroButton"
-              :disabled="working || !source.nightBalance"
+              size="small" class="geroButton"
+              :disabled="working || readOnly || !source.nightBalance"
+              :aria-describedby="readOnly ? 'dust-sources-read-only' : undefined"
               @click="openAuth(source, 'register')"
             >
               {{ t('midnight.dustSourcesGenerateHere') }}
@@ -127,7 +136,7 @@
             :title="pendingTxHash(source)"
           >
             {{ middleTruncate(pendingTxHash(source), 10, 6) }}
-            <v-icon x-small>mdi-open-in-new</v-icon>
+            <v-icon size="x-small">mdi-open-in-new</v-icon>
           </a>
           <span class="relay-time">{{ pendingElapsed(source) }}</span>
         </div>
@@ -139,7 +148,7 @@
             v-model="authPassword"
             :label="t('wallet.spendingPassword')"
             type="password"
-            outlined dense hide-details
+            variant="outlined" density="compact" hide-details
             :disabled="working"
             class="mb-2"
             @keydown.enter="confirmAction(source)"
@@ -150,14 +159,14 @@
           </div>
           <div v-if="authError" class="error--text text-caption mb-2">{{ authError }}</div>
           <div class="source-auth-actions">
-            <v-btn small text :disabled="working" @click="closeAuth">{{ t('common.cancel') }}</v-btn>
+            <v-btn size="small" variant="text" :disabled="working" @click="closeAuth">{{ t('common.cancel') }}</v-btn>
             <v-btn
-              small class="geroButton"
+              size="small" class="geroButton"
               :loading="working"
               :disabled="authEncryption === 'password' && !authPassword"
               @click="confirmAction(source)"
             >
-              <v-icon small left>{{ authEncryption === 'prf' ? 'mdi-fingerprint' : 'mdi-shield-check' }}</v-icon>
+              <v-icon size="small" start>{{ authEncryption === 'prf' ? 'mdi-fingerprint' : 'mdi-shield-check' }}</v-icon>
               {{ authAction === 'redirect' ? t('midnight.dustSourcesRedirectHere') : t('midnight.dustSourcesGenerateHere') }}
             </v-btn>
           </div>
@@ -168,7 +177,7 @@
     </v-card-text>
 
     <v-card-actions class="px-0 pt-2" style="display: block">
-      <v-btn block large outlined @click="$emit('close')">{{ t('common.close') }}</v-btn>
+      <v-btn block size="large" variant="outlined" @click="$emit('close')">{{ t('common.close') }}</v-btn>
     </v-card-actions>
   </BaseDialog>
 </template>
@@ -177,7 +186,8 @@
 import { computed, ref, watch } from 'vue';
 import BaseDialog from '@/shared/dialogs/BaseDialog.vue';
 import { walletStore } from '@/stores/walletStore';
-import { geroStore } from '@/stores/geroStore';
+import { sourceSecretsRecord } from '@/shared/composables/useCardanoStakeEnumeration';
+import { secretsWalletId } from '@/shared/utils/walletAccount';
 import { Blockchain, Network } from '@/models/types';
 import { useTranslation } from '@/shared/composables/useTranslation';
 import {
@@ -188,7 +198,10 @@ import {
   DustSourceStage,
 } from '@/shared/composables/useDustSources';
 import { getDustPending } from '@/shared/composables/useDustPending';
-import { getExplorerUrl } from '@/shared/utils/explorer';
+import { useExplorer } from '@/shared/composables/useExplorer';
+import { cardanoTwinNetwork, isMidnightReadOnlyNetwork } from '@/chains/midnight/midnightConfig';
+import { midnightNetworkDisplayName } from '@/api/midnightApiError';
+import GNote from '@/shared/components/GNote.vue';
 import timeAgo from '@/plugins/time';
 import snackbar from '@/plugins/snackbar';
 
@@ -223,6 +236,8 @@ const stageLabel = computed(() => {
 });
 
 const isMainnet = computed(() => walletStore.loggedWallet?.network === Network.MAINNET);
+/** Read-only in GeroWallet: no source can be registered or redirected here (midnightConfig.ts). */
+const readOnly = computed(() => isMidnightReadOnlyNetwork(walletStore.loggedWallet?.network));
 const nightTicker = computed(() => (isMainnet.value ? 'NIGHT' : 'tNIGHT'));
 
 const authEncryption = computed<'password' | 'prf'>(() => {
@@ -263,8 +278,14 @@ function rowNote(source: DustSource): string {
 function pendingTxHash(source: DustSource): string {
   return source.status?.registrationUtxoTxHash || getDustPending(source.stakeAddress)?.txHash || '';
 }
+const { explorerUrl } = useExplorer();
+// The registration is a Cardano transaction on the Midnight network's Cardano
+// twin (cardanoTwinNetwork), not on the Midnight network itself.
 function pendingTxUrl(source: DustSource): string {
-  return getExplorerUrl(Blockchain.CARDANO, pendingTxHash(source), 'tx', walletStore.loggedWallet?.network);
+  return explorerUrl('tx', pendingTxHash(source), {
+    chain: Blockchain.CARDANO,
+    network: cardanoTwinNetwork(walletStore.loggedWallet?.network ?? ''),
+  });
 }
 function pendingElapsed(source: DustSource): string {
   const rec = getDustPending(source.stakeAddress);
@@ -285,6 +306,7 @@ function middleTruncate(s: string, head = 16, tail = 8): string {
 }
 
 function openAuth(source: DustSource, action: 'register' | 'redirect') {
+  if (readOnly.value) return;
   authFor.value = source.key;
   authAction.value = action;
   authPassword.value = '';
@@ -310,15 +332,20 @@ async function confirmAction(source: DustSource) {
     let prfOutput: ArrayBuffer | undefined;
     if (source.encryptionMethod === 'prf') {
       // Evaluate PRF against the SOURCE wallet's own credential (the logged
-      // wallet's for the same-seed twin, the imported record's otherwise).
-      const record = source.sameSeed
-        ? walletStore.loggedWallet
-        : (geroStore.wallets ?? {})[source.walletId as number];
-      if (!record?.webAuthnCredentialId) {
+      // wallet's for the same-seed twin, the imported record's otherwise, and
+      // an added account's account #0's, which holds its PassKey). The logged
+      // wallet may be an added Midnight account: its salt is account #0's id.
+      const record = sourceSecretsRecord(source);
+      const webAuthnCredentialId = record?.webAuthnCredentialId;
+      if (!record || !webAuthnCredentialId) {
         throw new Error('PassKey wallet missing credential ID');
       }
       const { evaluateWalletPrf } = await import('@/shared/utils/passkeyPrf');
-      prfOutput = await evaluateWalletPrf(record);
+      prfOutput = await evaluateWalletPrf({
+        id: secretsWalletId(record),
+        webAuthnCredentialId,
+        webAuthnTransports: record.webAuthnTransports,
+      });
     }
     const credentials = {
       password: source.encryptionMethod === 'prf' ? undefined : authPassword.value,

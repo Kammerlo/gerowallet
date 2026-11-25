@@ -76,12 +76,12 @@ export function toWalletIdentity(source: WalletIdentitySource): WalletIdentity {
     return { chain, network, key: midnightIdentityKey(publicKey) };
   }
 
-  if (chain === normalizeLabel(Blockchain.BITCOIN)) {
-    // Bitcoin account xpubs are base58 — case is significant, don't fold it.
+  if (chain === normalizeLabel(Blockchain.BITCOIN) || chain === normalizeLabel(Blockchain.SOLANA)) {
+    // Bitcoin account xpubs and Solana addresses are base58: case is significant, don't fold it.
     return { chain, network, key: publicKey };
   }
 
-  // Cardano / Apex Fusion account xpubs are bech32, which is case-insensitive.
+  // Cardano account xpubs are bech32, which is case-insensitive.
   return { chain, network, key: publicKey.toLowerCase() };
 }
 
@@ -94,6 +94,29 @@ export function isSameWalletIdentity(a: WalletIdentity, b: WalletIdentity): bool
     return false;
   }
   return a.chain === b.chain && a.network === b.network && a.key === b.key;
+}
+
+/**
+ * True when `a` and `b` are the same account key on `chain`, compared as stored
+ * records are: a Midnight addresses blob by its unshielded address, a Bitcoin
+ * xpub exactly, a bech32 Cardano xpub case-insensitively.
+ */
+export function isSameWalletKey(chain: string, a: string | undefined, b: string | undefined): boolean {
+  return isSameWalletIdentity(
+    toWalletIdentity({ chain, network: '', publicKey: a }),
+    toWalletIdentity({ chain, network: '', publicKey: b }),
+  );
+}
+
+/**
+ * True when `next` may replace a record's stored key `stored`: both name the same
+ * account, or `stored` names none yet (an empty or unreadable Midnight blob). A
+ * refresh of a Midnight record's addresses may add fields, never move the record
+ * to another account.
+ */
+export function canReplaceWalletKey(chain: string, stored: string | undefined, next: string | undefined): boolean {
+  if (!toWalletIdentity({ chain, network: '', publicKey: stored }).key) return true;
+  return isSameWalletKey(chain, stored, next);
 }
 
 /**

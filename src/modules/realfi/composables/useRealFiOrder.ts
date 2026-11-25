@@ -13,11 +13,14 @@
 import { ref } from 'vue';
 import type { Cardano } from '@cardano-sdk/core';
 import { Messaging } from '@/chrome/messaging';
+import { submittedTxId, UnconfirmedTxSubmission } from '@/shared/utils/submitTxReceipt';
 import { MessageTypes } from '@/models/MessageTypes';
 import { walletStore } from '@/stores/walletStore';
 import { debugLog } from '@/utils/debug';
 import { utxoToCip30Hex } from '@/modules/swap/composables/utxoToCip30Hex';
+import type { SpendBound } from '@/shared/utils/txIntentGuard';
 import { REALFI_ASSETS } from '../assets';
+import { realfiSpendBound } from '../services/realfiSpendBound';
 import {
   buildOrder,
   RealFiOrderError,
@@ -29,8 +32,11 @@ import {
 export type RealFiOrderStage = 'idle' | 'building' | 'signing' | 'submitting' | 'done' | 'error';
 
 export interface RealFiOrderSigner {
-  /** Returns the witness-set CBOR hex for the given unsigned transaction. */
-  signTx(unsignedTxCbor: string): Promise<string>;
+  /**
+   * Returns the witness-set CBOR hex for the given unsigned transaction, refusing
+   * one that takes more from the wallet than `bound` allows.
+   */
+  signTx(unsignedTxCbor: string, bound?: SpendBound): Promise<string>;
 }
 
 /** Thrown by a prompt the user dismissed. Not a failure: the flow just stops. */
@@ -109,7 +115,8 @@ export function useRealFiOrder(signer: RealFiOrderSigner) {
     stage.value = 'signing';
     let witnessHex: string;
     try {
-      witnessHex = await signer.signTx(built.txCbor);
+      witnessHex = await signer.signTx(built.txCbor, realfiSpendBound(req, wallet.network));
+      if (typeof witnessHex !== 'string' || !witnessHex.trim()) throw new Error('Missing transaction witness');
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (err instanceof SigningCancelled || DISMISSED.has(message)) {
@@ -122,17 +129,13 @@ export function useRealFiOrder(signer: RealFiOrderSigner) {
 
     stage.value = 'submitting';
     try {
-      const res = (await Messaging.sendToBackgroundFromOptions({
+      txId.value = await submittedTxId(Messaging.sendToBackgroundFromOptions({
         method: MessageTypes.SUBMIT_TX,
         data: { txCbor: built.txCbor, witnessHex, utxos },
-      })) as { data?: { txId?: string; error?: string } };
-      if (!res?.data?.txId) {
-        return fail(new RealFiOrderError('submit-failed', null, res?.data?.error));
-      }
-      txId.value = res.data.txId;
+      }));
     } catch (err) {
       return fail(
-        new RealFiOrderError('submit-failed', null, err instanceof Error ? err.message : undefined),
+        new RealFiOrderError(err instanceof UnconfirmedTxSubmission ? 'submit-unconfirmed' : 'submit-failed', null, err instanceof Error ? err.message : undefined),
       );
     }
 

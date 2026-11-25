@@ -1,5 +1,5 @@
 <template>
-  <BottomSheet :value="value" @input="$emit('input', $event)" :title="String($t('miniGero.txDetail'))" height="85%">
+  <BottomSheet :model-value="modelValue" @update:model-value="$emit('update:modelValue', $event)" :title="String($t('miniGero.txDetail'))" height="85%">
     <div v-if="tx" class="tx-detail">
       <!-- Amount -->
       <div class="tx-amount-section">
@@ -20,7 +20,7 @@
           <span class="detail-label">{{ $t('miniGero.txId') }}</span>
           <span class="detail-value clickable" @click="copyToClipboard(tx.id)">
             {{ truncate(tx.id) }}
-            <v-icon x-small color="var(--g-text-3)" class="ml-1">mdi-content-copy</v-icon>
+            <v-icon size="x-small" color="var(--g-text-3)" class="ml-1">mdi-content-copy</v-icon>
           </span>
         </div>
 
@@ -76,7 +76,7 @@
         <div class="detail-label mb-2">{{ $t('miniGero.tokens') }}</div>
         <div v-for="(asset, i) in txAssets" :key="i" class="asset-chip">
           <v-avatar v-if="asset.img" size="20" class="mr-2">
-            <v-img :src="asset.img" contain />
+            <v-img :src="asset.img"  />
           </v-avatar>
           <span :class="Number(asset.quantity) > 0 ? 'accent--text' : 'error--text'">
             {{ formatAssetQty(asset) }}
@@ -88,13 +88,13 @@
       <!-- Explorer link -->
       <v-btn
         block
-        outlined
-        small
+        variant="outlined"
+        size="small"
         :color="primaryColor"
         class="mt-4"
         @click="openExplorer"
       >
-        <v-icon small left>mdi-open-in-new</v-icon>
+        <v-icon size="small" start>mdi-open-in-new</v-icon>
         {{ $t('miniGero.viewOnExplorer') }}
       </v-btn>
     </div>
@@ -106,10 +106,7 @@ import { computed, onMounted, ref, watch } from 'vue';
 import type { SponsoredTx } from '@/chains/midnight/midnightSponsorLinks';
 import BottomSheet from '../BottomSheet.vue';
 import filters from '@/shared/utils/filters';
-import { geroStore } from '@/stores/geroStore';
-import { walletStore } from '@/stores/walletStore';
-import { Blockchain } from '@/models/types';
-import { getExplorerUrl } from '@/shared/utils/explorer';
+import { useExplorer } from '@/shared/composables/useExplorer';
 import { useChainContext } from '../../composables/useChainContext';
 
 const { themeColors } = useChainContext();
@@ -140,14 +137,14 @@ type TxDetail = {
 // which rejects the pre-selection `null` — declare the runtime default explicitly.
 const props = withDefaults(
   defineProps<{
-    value: boolean;
+    modelValue: boolean;
     tx?: TxDetail | null;
   }>(),
   { tx: null },
 );
 
 defineEmits<{
-  (e: 'input', value: boolean): void;
+  (e: 'update:modelValue', value: boolean): void;
 }>();
 
 /**
@@ -228,12 +225,12 @@ function copyToClipboard(text: string) {
   navigator.clipboard.writeText(text);
 }
 
+// Chain, network and chosen explorer all come from the logged wallet.
+const { explorerUrl } = useExplorer();
+
 function openExplorer() {
-  if (!props.tx?.id) return;
-  const chain = walletStore.loggedWallet?.chain || Blockchain.CARDANO;
-  const network = geroStore.network?.network;
-  const url = getExplorerUrl(chain, props.tx.id, 'tx', network);
-  if (url) window.open(url, '_blank');
+  const url = explorerUrl('tx', props.tx?.id);
+  if (url) window.open(url, '_blank', 'noopener,noreferrer');
 }
 </script>
 

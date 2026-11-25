@@ -21,15 +21,29 @@
       </div>
     </template>
 
+    <!-- Solana: its own home from Gero Sync (SOL, Send/Receive, SPL tokens) -->
+    <SolanaHome v-else-if="isSolana" @action="handleAction" />
+
     <template v-else>
+      <!-- Midnight: the notices above the balance, at most two by precedence
+           (MidnightNoticeSlot.vue). Renders nothing otherwise. -->
+      <MidnightNoticeSlot v-if="isMidnight" layout="panel" class="home-upgrade-banner" @send-again="showMidnightSend = true" />
+
       <BalanceSection @buy-sell="handleBuySell" />
 
-      <QuickActions @action="handleAction" />
+      <QuickActions
+        :disabled-ids="midnightSendPaused ? ['send'] : []"
+        :described-by="midnightSendPaused ? 'home-send-paused' : undefined"
+        @action="handleAction"
+      />
+      <p v-if="midnightSendPaused" id="home-send-paused" class="home-send-paused t-caption" data-testid="home-send-paused">
+        {{ midnightSendHeldText }}
+      </p>
 
       <!-- Midnight: a connected site's transaction in flight (Prove → Fund → Submit) -->
       <MiniSiteActivity v-if="isMidnight" />
       <!-- Midnight: compact DUST battery replaces the (Cardano-centric) carousel -->
-      <MiniDustGauge v-if="isMidnight" />
+      <MiniDustGauge v-if="isMidnight" :class="{ 'g-stale': midnightRefreshing }" />
       <MiniProofServerWidget v-if="isMidnight" />
       <FeaturedCarousel v-else />
 
@@ -42,19 +56,20 @@
         </span>
       </div>
 
-      <TokenList @select="handleTokenSelect" />
+      <TokenList :class="{ 'g-stale': isMidnight && midnightRefreshing }" @select="handleTokenSelect" />
     </template>
 
     <!-- Flow sheets -->
     <SendSheet v-model="showSend" />
     <MidnightSendSheet v-model="showMidnightSend" />
+    <SolanaSendSheet v-if="isSolana" v-model="showSolanaSend" />
     <ReceiveSheet v-model="showReceive" />
     <SwapSheet v-model="showSwap" />
     <BuySellSheet v-model="showBuySell" />
     <!-- Token Detail Bottom Sheet -->
     <BottomSheet
-      :value="showTokenDetail"
-      @input="showTokenDetail = $event"
+      :model-value="showTokenDetail"
+      @update:model-value="showTokenDetail = $event"
       :title="selectedToken?.ticker || selectedToken?.name || ''"
       height="70%"
     >
@@ -83,7 +98,7 @@
           </div>
         </div>
 
-        <v-divider dark class="my-4" />
+        <v-divider theme="dark" class="my-4" />
 
         <!-- Holdings -->
         <div class="detail-row">
@@ -93,6 +108,14 @@
         <div class="detail-row" v-if="selectedToken.price">
           <span class="text-caption grey--text">{{ $t('miniGero.value') }}</span>
           <span class="text-body-2 white--text">{{ formatDetailValue(selectedToken) }}</span>
+        </div>
+
+        <!-- Gero's own Send (CIP-113): only on the locked row of a registered token. -->
+        <div v-if="canSendSelected" class="mt-4">
+          <p class="t-caption grey--text mb-2">{{ $t('programmableTokens.noSwapCanSend') }}</p>
+          <v-btn class="geroButton" block data-testid="home-programmable-send" @click="openProgrammableSend()">
+            {{ $t('common.send') }}
+          </v-btn>
         </div>
 
         <!-- Market data (from useMarketData) -->
@@ -120,23 +143,35 @@
         </template>
       </div>
     </BottomSheet>
+    <ProgrammableSendSheet
+      v-if="programmableSendToken?.unit"
+      v-model="showProgrammableSend"
+      :unit="programmableSendToken.unit"
+      :ticker="programmableSendToken.ticker"
+      :name="programmableSendToken.name"
+      :decimals="rowDecimals(programmableSendToken)"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
 import { ref, computed } from 'vue';
-import { useRouter } from 'vue-router/composables';
+import { useRouter } from 'vue-router';
 import { walletStore } from '@/stores/walletStore';
 import { midnightStore } from '@/stores/midnightStore';
 import { midnightTokenBalances } from '@/chains/midnight/midnightTokenBalances';
 import { Blockchain, Network } from '@/models/types';
 import { useMarketData } from '@/modules/market/composables/useMarketData';
 import { useAdaLovelace } from '../composables/useAdaLovelace';
+import { listedTokens, tokenRowDecimals, type ListableToken } from '../composables/listedTokens';
 import AdaPriceHeroCard from '@/modules/portfolio/components/AdaPriceHeroCard.vue';
 import FundingCard from '@/modules/portfolio/components/FundingCard.vue';
 import PerkTeasers from '@/modules/portfolio/components/PerkTeasers.vue';
 import BalanceSection from '../components/BalanceSection.vue';
 import QuickActions from '../components/QuickActions.vue';
+import MidnightNoticeSlot from '@/modules/dashboard/components/MidnightNoticeSlot.vue';
+import { useMidnightSendHold } from '@/shared/composables/useMidnightSendHold';
+import { useMidnightRefresh } from '@/shared/composables/useMidnightRefresh';
 import FeaturedCarousel from '../components/FeaturedCarousel.vue';
 import MiniDustGauge from '../components/MiniDustGauge.vue';
 import MiniProofServerWidget from '../components/MiniProofServerWidget.vue';
@@ -145,15 +180,20 @@ import TokenList from '../components/TokenList.vue';
 import BottomSheet from '../components/BottomSheet.vue';
 import SendSheet from '../components/flows/SendSheet.vue';
 import MidnightSendSheet from '../components/flows/MidnightSendSheet.vue';
+import SolanaHome from '../components/SolanaHome.vue';
+import SolanaSendSheet from '../components/flows/SolanaSendSheet.vue';
 import ReceiveSheet from '../components/flows/ReceiveSheet.vue';
 import SwapSheet from '../components/flows/SwapSheet.vue';
 import BuySellSheet from '../components/flows/BuySellSheet.vue';
+import ProgrammableSendSheet from '../components/flows/ProgrammableSendSheet.vue';
+import { canSendProgrammable } from '@/shared/utils/programmableTokenDisplay';
 const router = useRouter();
 const { getTokenByUnit } = useMarketData();
 const { adaLovelace } = useAdaLovelace();
 
 const showSend = ref(false);
 const showMidnightSend = ref(false);
+const showSolanaSend = ref(false);
 const showReceive = ref(false);
 const showSwap = ref(false);
 const showBuySell = ref(false);
@@ -166,13 +206,38 @@ interface HomeTokenRow {
   img?: string;
   price?: number;
   change?: number | null;
-  quantity?: number | string;
+  quantity?: number | string | bigint;
+  /** Only on the pinned ADA row; a wallet token states them in `metadata` (read through rowDecimals). */
   decimals?: number;
+  metadata?: { ticker?: string; decimals?: number };
+  /** The locked (CIP-113) row of a token, which TokenList lists apart from an ordinary holding. */
+  isProgrammable?: boolean;
+  cip113Registered?: boolean;
 }
 
 const selectedToken = ref<HomeTokenRow | null>(null);
 
+// Only the locked row: a token also held normally has a second, ordinary row.
+const canSendSelected = computed(() =>
+  selectedToken.value?.isProgrammable === true && canSendProgrammable(selectedToken.value));
+const showProgrammableSend = ref(false);
+const programmableSendToken = ref<HomeTokenRow | null>(null);
+
+function openProgrammableSend() {
+  programmableSendToken.value = selectedToken.value;
+  showTokenDetail.value = false;
+  showProgrammableSend.value = true;
+}
+
 const isMidnight = computed(() => walletStore.loggedWallet?.chain === Blockchain.MIDNIGHT);
+const isSolana = computed(() => walletStore.loggedWallet?.chain === Blockchain.SOLANA);
+// One reason Midnight Send is held, if it is: update required, the network
+// upgrade, or a rebuild in progress (useMidnightSendHold.ts), said once under it.
+const midnightSendHold = useMidnightSendHold(() => (isMidnight.value ? walletStore.loggedWallet?.network : ''));
+const midnightSendPaused = midnightSendHold.held;
+const midnightSendHeldText = midnightSendHold.sendTextShort;
+/** Midnight data is being rebuilt (midnightRefresh.ts): the values below show the last ones the wallet knew, greyed. */
+const { refreshing: midnightRefreshing } = useMidnightRefresh();
 
 // Mirrors the dashboard's isEmptyMainnet exactly (mini-gero must mirror the
 // dashboard, never approximate): mainnet Cardano whose account row is absent
@@ -182,17 +247,12 @@ const isEmptyMainnet = computed(() =>
   walletStore.loggedWallet?.network === Network.MAINNET &&
   (!walletStore.account || walletStore.account?.controlled_amount === '0'));
 
-// Count verified, non-scam, non-ADA tokens.
-const ftCount = computed(() => {
-  const tokens = walletStore.tokens;
-  if (!tokens) return 0;
-  return Object.values(tokens).filter((t: { policy_id?: string; isScam?: boolean; verified?: boolean }) => {
-    if (t.policy_id === '') return false;
-    if (t.isScam) return false;
-    if (!t.verified) return false;
-    return true;
-  }).length;
-});
+// The rows TokenList shows below the pinned ADA row, CIP-113 holdings included: the same rule
+// (listedTokens), so the header never counts fewer rows than the list draws.
+const ftCount = computed(() => listedTokens(
+  walletStore.tokens as Record<string, ListableToken> | null,
+  walletStore.programmableTokens as Record<string, ListableToken> | null,
+).length);
 
 // Midnight shows NIGHT + DUST rows. For Cardano, match TokenList: a truly empty
 // wallet (0 ADA, no tokens) shows no rows, so the header count is 0 (hidden).
@@ -216,7 +276,10 @@ function handleAction(id: string) {
   switch (id) {
     case 'send':
       if (isMidnight.value) {
+        if (midnightSendPaused.value) return;
         showMidnightSend.value = true;
+      } else if (isSolana.value) {
+        showSolanaSend.value = true;
       } else {
         showSend.value = true;
       }
@@ -251,8 +314,16 @@ function formatPrice(price: number): string {
   });
 }
 
+/**
+ * A row's decimals as its TokenList row reads them; 0 (base units, as that row shows them) when
+ * the row states none. The sheet's balance, its value and its Send all count with this one figure.
+ */
+function rowDecimals(token: HomeTokenRow): number {
+  return tokenRowDecimals(token) ?? 0;
+}
+
 function formatDetailAmount(token: HomeTokenRow): string {
-  const decimals = token.decimals ?? 6;
+  const decimals = rowDecimals(token);
   let amount = Number(token.quantity);
   if (decimals > 0) {
     amount = amount / Math.pow(10, decimals);
@@ -265,7 +336,7 @@ function formatDetailAmount(token: HomeTokenRow): string {
 
 function formatDetailValue(token: HomeTokenRow): string {
   if (!token.price) return '--';
-  const decimals = token.decimals ?? 6;
+  const decimals = rowDecimals(token);
   let amount = Number(token.quantity);
   if (decimals > 0) {
     amount = amount / Math.pow(10, decimals);
@@ -295,6 +366,18 @@ function formatAdaPrice(price: number): string {
 </script>
 
 <style scoped>
+/* The Midnight notice slot, on the panel's gutter. */
+.home-upgrade-banner {
+  margin: var(--g-s-3) var(--g-s-3) 0;
+}
+
+/* Why Send is held: under the actions, before the widgets. */
+.home-send-paused {
+  margin: 0 var(--g-s-4) var(--g-s-3);
+  color: var(--g-text-2);
+  text-align: center;
+}
+
 .home-page {
   display: flex;
   flex-direction: column;

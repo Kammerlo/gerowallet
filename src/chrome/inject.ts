@@ -42,8 +42,15 @@ import { Cardano, CollateralParams, Extensions, Paginate } from '@/models/types'
 import { Cardano as CardanoCore } from '@cardano-sdk/core';
 import { GERO_CARDANO_ICON } from './injectIcon';
 import { CHROME_WEB_STORE_URL } from '@/config/storeLinks';
+// Bitcoin dApp surface hard-gated off for 2.7 (HIDE+GATE). When false, Gero
+// does not advertise window.gero_btc, the Wallet-Standard wallet, or
+// window.btc_providers to web pages, and the background refuses every
+// BITCOIN_METHOD.* request (see bitcoinDappGate.ts).
+import { BITCOIN_DAPP_ENABLED } from './bitcoinDappGate';
 // Installs window.midnight[uuid] as a side effect of import (see file).
 import './injectMidnight';
+// Registers Gero as a Solana Wallet Standard wallet when the isSolanaEnabled flag is on (see file).
+import './injectSolana';
 
 declare global {
   interface Window {
@@ -51,12 +58,6 @@ declare global {
     gero_btc: any;
   }
 }
-
-// Bitcoin dApp surface hard-gated off for 2.7 (HIDE+GATE). When false, Gero
-// does not advertise window.gero_btc, the Wallet-Standard wallet, or
-// window.btc_providers to web pages. Background BITCOIN_METHOD.* handlers
-// already reject on non-Bitcoin wallets; this stops capability leakage.
-const BITCOIN_DAPP_ENABLED = false;
 
 // CIP-30
 // Brave Wallet defines `window.cardano` as a read-only, non-configurable
@@ -161,7 +162,7 @@ const geroCardanoProvider = {
 
 try {
   const cardano = window.cardano ?? ({} as Cardano);
-  cardano.gerowallet = geroCardanoProvider;
+  cardano['gerowallet'] = geroCardanoProvider;
   if (window.cardano !== cardano) {
     window.cardano = cardano;
   }
@@ -234,27 +235,6 @@ const _wsEventListeners = new Map<string, Set<Function>>();
 
 function _wsDispatchChange(props: object) {
   _wsEventListeners.get('change')?.forEach(cb => cb(props));
-}
-
-async function _buildWsAccount(knownAddresses?: string[]): Promise<any | null> {
-  const addresses = knownAddresses?.length ? knownAddresses : await btcGetAccounts();
-  if (!addresses.length) return null;
-  const pubKeyHex = await btcGetPublicKey();
-  const network = await btcGetNetwork();
-  const chain = network === 'testnet' ? 'bitcoin:testnet' : 'bitcoin:mainnet';
-  return {
-    address: addresses[0],
-    publicKey: _wsHexToBytes(pubKeyHex),
-    chains: [chain],
-    features: [
-      'bitcoin:connect',
-      'bitcoin:disconnect',
-      'bitcoin:signTransaction',
-      'bitcoin:signAndSendTransaction',
-      'bitcoin:signMessage',
-      'bitcoin:events',
-    ],
-  };
 }
 
 const _geroWalletStandard: any = {

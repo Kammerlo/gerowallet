@@ -10,10 +10,20 @@
       :cbor-hex="getCborHex()"
       class="mb-3"
     />
+    <!-- A sweep's stages, in a drawer beside the dialog so the details above never scroll. -->
+    <DialogDrawer :open="!!tx && steps > 1 && active" :label="t('send.sweepHowItGoesOut')">
+      <SweepTimeline
+        v-if="tx && steps > 1"
+        :steps="steps"
+        :utxo-count="utxoCount"
+        :merge-fee="mergeFeeAda"
+        :payment-fee="paymentFeeAda"
+      />
+    </DialogDrawer>
   </v-card>
 </template>
 <script setup lang="ts">
-import { toRefs, computed, ref } from 'vue';
+import { toRefs, computed, nextTick, ref, shallowRef, watch } from 'vue';
 import { DappScore } from '@/models/cardano-shield-types';
 import { walletStore } from '@/stores/walletStore';
 import { Blockchain, Network } from '@/models/types';
@@ -28,19 +38,36 @@ import TransactionDetailsCard, {
   type TxDetailsTotals,
   type TxDetailsRiskBadge,
 } from '@/shared/components/TransactionDetailsCard.vue';
+import SweepTimeline from './sweep/SweepTimeline.vue';
+import DialogDrawer from '@/shared/dialogs/DialogDrawer.vue';
+import { useTranslation } from '@/shared/composables/useTranslation';
+// The timeline shows each stage's fee on its own, symbol included (the details card adds
+// the unit to its figures itself, hence the symbol-less formatAda below).
+import { formatAda as formatAdaWithSymbol } from '@/shared/utils/format';
 
 import type { SendRecipient } from '@/models/send-flow.types';
 
 interface Props {
   recipients: SendRecipient[];
   txData?: Cardano.Tx;
+  active?: boolean;
+  /** Fees of the merges a sweep sends before this payment, in lovelace: the user pays them too. */
+  additionalFeeLovelace?: number;
+  /** Transactions this send goes out as. Above 1, a sweep's merges go first. */
+  steps?: number;
+  /** UTxOs a sweep spends in all, for the timeline's explanation of the merges. */
+  utxoCount?: number;
 }
 
-const props = defineProps<Props>();
-defineExpose({ scanTx });
+const props = withDefaults(defineProps<Props>(), { active: true, additionalFeeLovelace: 0, steps: 1, utxoCount: 0 });
+const { t } = useTranslation();
+defineExpose({ isReadyFor });
 
 const loading = ref<boolean>(false);
-const tx = ref<Cardano.Tx | undefined>(undefined);
+const tx = computed(() => props.txData);
+const renderedTx = shallowRef<Cardano.Tx>();
+const renderedCbor = ref('');
+const renderedContext = ref('');
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const risks = ref<any>({ score: undefined });
 
@@ -95,6 +122,7 @@ const outputRows = computed<TxDetailsOutput[]>(() => {
     return {
       kind: classifyAddress(addr),
       truncatedAddress: truncateAddr(addr),
+      fullAddress: addr,
       ada: formatAda(coins),
       assetCount,
     };
@@ -103,8 +131,11 @@ const outputRows = computed<TxDetailsOutput[]>(() => {
 
 const feeAda = computed(() => {
   if (!tx.value?.body?.fee) return '0';
-  return formatAda(Number(tx.value.body.fee));
+  return formatAda(Number(tx.value.body.fee) + props.additionalFeeLovelace);
 });
+
+const mergeFeeAda = computed(() => formatAdaWithSymbol(props.additionalFeeLovelace));
+const paymentFeeAda = computed(() => formatAdaWithSymbol(tx.value?.body?.fee ? Number(tx.value.body.fee) : 0));
 
 // Only lovelace leaving the wallet counts as "sending" — change and
 // self-payments are excluded, matching the sidepanel signing summary.
@@ -141,7 +172,7 @@ const withdrawalRow = computed<TxDetailsWithdrawal | null>(() => {
 });
 
 const totals = computed<TxDetailsTotals>(() => {
-  const fee = tx.value?.body?.fee ? BigInt(tx.value.body.fee) : 0n;
+  const fee = tx.value?.body?.fee ? BigInt(tx.value.body.fee) + BigInt(props.additionalFeeLovelace) : 0n;
   const net = totalSendingLovelace.value + fee - withdrawnRewardsLovelace.value;
   return {
     totalSendingAda: formatAda(totalSendingLovelace.value),
@@ -169,6 +200,10 @@ const primaryRecipientAddress = computed(() =>
   props.recipients[0]?.resolvedAddress ?? props.recipients[0]?.address ?? ''
 );
 const changeAddress = computed(() => loggedWallet.value?.baseAddress);
+const walletContext = computed(() => JSON.stringify([
+  loggedWallet.value?.id, loggedWallet.value?.chain, loggedWallet.value?.network,
+  changeAddress.value, walletStore.isLocked,
+]));
 
 const getCborHex = (): string => {
   if (!tx.value) return '';
@@ -180,48 +215,85 @@ const getCborHex = (): string => {
   }
 };
 
-async function scanTx(txData: Cardano.Tx) {
-  risks.value.score = undefined;
-  tx.value = txData;
-
-  // Cardano Shield only covers Cardano MAINNET. On any other chain/network the
-  // scan endpoint has no data and just times out (5s) — skip it and report
-  // unknown risk so the summary isn't gated on a doomed request.
-  const w = loggedWallet.value;
-  if (w?.chain !== Blockchain.CARDANO || w?.network !== Network.MAINNET) {
-    risks.value = { addressRisk: 'unknown' };
-    loading.value = false;
-    return;
-  }
-
-  loading.value = true;
-  const cborHex = getCborHex();
-  const toAddress = primaryRecipientAddress.value;
-  const scanWithTimeout = Promise.race([
-    cardanoShieldApi.scanTx({
-      cborHex,
-      toAddress,
-      fromAddress: changeAddress.value,
-      url: 'https://gerowallet.io',
-    }),
-    new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error('Cardano Shield scan timeout')), 5000)
-    ),
-  ]);
-
-  try {
-    risks.value = await scanWithTimeout;
-  } catch (e) {
-    console.warn('Cardano Shield scan failed or timed out:', e);
-    risks.value = { addressRisk: 'unknown' };
-  } finally {
-    loading.value = false;
-  }
+// Check the bytes again at authorization time, including mutations of SDK
+// objects marked raw (which cannot trigger a Vue watcher or render).
+function isReadyFor(candidate: Cardano.Tx | undefined): boolean {
+  return props.active && !walletStore.isLocked && !!candidate &&
+    candidate === tx.value && candidate === renderedTx.value &&
+    walletContext.value === renderedContext.value && !!renderedCbor.value &&
+    getCborHex() === renderedCbor.value;
 }
+
+// Native stepper windows mount lazily. Derive the details from the input on
+// mount, rather than relying on a parent calling a ref before this exists.
+watch(
+  [() => props.active, tx, walletContext, primaryRecipientAddress],
+  async (_, __, onCleanup) => {
+    renderedTx.value = undefined;
+    renderedCbor.value = '';
+    renderedContext.value = '';
+    risks.value = { score: undefined };
+    loading.value = false;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    onCleanup(() => {
+      cancelled = true;
+      if (timer !== undefined) clearTimeout(timer);
+    });
+
+    if (!props.active || !tx.value || walletStore.isLocked) return;
+    const candidate = tx.value;
+    const cborHex = getCborHex();
+    const context = walletContext.value;
+    if (!cborHex) return;
+    const current = () => !cancelled && props.active && candidate === tx.value &&
+      context === walletContext.value && cborHex === getCborHex();
+
+    // Details must have reached the DOM before any approval path can start.
+    // The optional risk service does not block review or signing.
+    await nextTick();
+    if (!current()) return;
+    renderedTx.value = candidate;
+    renderedCbor.value = cborHex;
+    renderedContext.value = context;
+
+    const w = loggedWallet.value;
+    if (w?.chain !== Blockchain.CARDANO || w?.network !== Network.MAINNET) {
+      risks.value = { addressRisk: 'unknown' };
+      return;
+    }
+    loading.value = true;
+    try {
+      const result = await Promise.race([
+        cardanoShieldApi.scanTx({
+          cborHex,
+          toAddress: primaryRecipientAddress.value,
+          fromAddress: changeAddress.value,
+          url: 'https://gerowallet.io',
+        }),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Cardano Shield scan timeout')), 5000);
+        }),
+      ]);
+      if (current()) risks.value = result;
+    } catch (e) {
+      if (current()) {
+        console.warn('Cardano Shield scan failed or timed out:', e);
+        risks.value = { addressRisk: 'unknown' };
+      }
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      if (current()) loading.value = false;
+    }
+  },
+  { immediate: true, deep: true, flush: 'sync' },
+);
 </script>
 
 <style scoped>
+/* App.vue paints every v-card's background and wins over `transparent`, so this card
+   shows as a panel behind the details and the timeline: inset them from its edges. */
 .summary-step {
-  padding: 8px 0;
+  padding: var(--g-s-2) var(--g-s-3);
 }
 </style>

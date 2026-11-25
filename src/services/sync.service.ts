@@ -13,7 +13,16 @@ import { notifyHooks } from '@/services/notify/notifyHooks';
 import blockchainApi from '@/api/blockchain-api';
 import webSocketService, { type WsSyncMessage } from '@/services/websocket.service';
 import { convertNexusUtxos } from '@/services/nexusUtxo';
-import WalletStore, { walletStore } from '@/stores/walletStore';
+import WalletStore, {
+  emptySolanaState,
+  flushWalletStorePersistence,
+  totalListedLockedLovelace,
+  walletStore,
+  type SolanaWalletState,
+} from '@/stores/walletStore';
+import { mergeSolanaTransactions, parseSolanaSyncMessage, type SolanaWireMessage } from '@/chains/solana/solanaWireSync';
+import { SOLANA_NFT_BATCH, solanaNftCandidates, solanaNftMintsToRead, type SolanaNft } from '@/chains/solana/solanaNfts';
+import { SolanaApi } from '@/api/solana-api';
 import type { BitcoinTip } from '@/stores/networkStore';
 import {
   convertBtcUtxos,
@@ -25,6 +34,9 @@ import {
 } from '@/chains/bitcoin/bitcoinWireSync';
 import type { UnifiedTransaction } from '@/chains/bitcoin/bitcoinTransactionParser';
 import { getStakeRegistrationState, StakeAccountError } from '@/shared/utils/stakeRegistration';
+
+/** A Solana message that changes nothing but the sync time rewrites the store at most this often. */
+export const SOLANA_LAST_SYNC_MIN_INTERVAL_MS = 30_000;
 
 /**
  * SyncService handles all wallet synchronization operations
@@ -58,8 +70,8 @@ export class SyncService {
    * @param tip - Optional blockchain tip to sync to
    */
   async sync(tip?: Tip) {
-    // Bitcoin wallets don't use the Gero backend sync service
-    if (this.walletBg?.chain === Blockchain.BITCOIN) {
+    // Bitcoin and Solana wallets don't use the Gero backend (Cardano) sync service
+    if (this.walletBg?.chain === Blockchain.BITCOIN || this.walletBg?.chain === Blockchain.SOLANA) {
       return;
     }
 
@@ -136,8 +148,8 @@ export class SyncService {
    * @param tip - Optional blockchain tip to sync to
    */
   async syncViaRest(tip?: Tip) {
-    // Bitcoin wallets don't use the Gero backend sync service
-    if (this.walletBg?.chain === Blockchain.BITCOIN) {
+    // Bitcoin and Solana wallets don't use the Gero backend (Cardano) sync service
+    if (this.walletBg?.chain === Blockchain.BITCOIN || this.walletBg?.chain === Blockchain.SOLANA) {
       return;
     }
 
@@ -348,7 +360,8 @@ export class SyncService {
         const expanded = this.walletBg.expandCredentialsIfNeeded(syncObject.addresses);
         if (expanded) {
           debugLog(`🔄 Resubscribing with expanded credentials (${expanded.length})`);
-          webSocketService.resubscribe(0, expanded);
+          // The payment keys the CIP-113 addresses are built from grew with the range.
+          webSocketService.resubscribe(0, expanded, this.walletBg.programmableSubscriptionAddresses());
           notifyHooks.credentialsChanged(); // the push registration's credential set grew too (§8.2 step 4)
           return; // resubscribe will trigger a new catch-up with the full credential set
         }
@@ -451,8 +464,13 @@ export class SyncService {
 
     // 2) UTxOs — full current set per contract; replace + recompute bitcoinBalance
     //    through the same setUtxos path the poller uses (calculateBitcoinBalance).
+    //    Each carries its address's chain/index, as the poller's do, so signing
+    //    uses that address's key.
     if (Array.isArray(payload['utxos'])) {
-      const convertedUtxos = convertBtcUtxos(payload['utxos'] as BtcUtxo[]);
+      const convertedUtxos = convertBtcUtxos(
+        payload['utxos'] as BtcUtxo[],
+        this.walletBg.deriveBitcoinAddressSet().derivationMap,
+      );
       await WalletStore.setUtxos(convertedUtxos);
     }
 
@@ -547,14 +565,146 @@ export class SyncService {
   }
 
   /**
+   * Apply a Gero Sync SOLANA message (SYNC, or CATCH_UP_COMPLETE / SYNC_CHECK_OK re-tagged as
+   * SYNC by websocket.service). Contract: gero-sync docs/solana-wire.md.
+   *
+   * - Transactions merge into `solanaTransactions`, deduped by signature.
+   * - Balance and tokens replace the snapshot only when present: an absent field means Nexus
+   *   didn't answer, and must not read as an empty wallet.
+   * - The slot cursor persisted in the `sync` table is the newest delivered transaction's slot
+   *   (monotonic), never the tip.
+   */
+  async applySolanaSync(payload: WsSyncMessage): Promise<void> {
+    if (this.walletBg?.chain !== Blockchain.SOLANA) return;
+    if (!payload || (payload.type !== 'SYNC' && payload['success'] !== true)) return;
+
+    const update = parseSolanaSyncMessage(payload as SolanaWireMessage);
+
+    if (update.transactions.length > 0) {
+      WalletStore.setSolanaTransactions(mergeSolanaTransactions(walletStore.solanaTransactions ?? [], update.transactions));
+    }
+
+    const snapshot: Partial<SolanaWalletState> = {};
+    if (update.lamports !== undefined) snapshot.lamports = update.lamports.toString();
+    if (update.tokens !== undefined) {
+      snapshot.tokens = update.tokens.map((t) => ({
+        mint: t.mint,
+        amount: t.amount.toString(),
+        decimals: t.decimals,
+        ...(t.tokenAccount ? { tokenAccount: t.tokenAccount } : {}),
+        ...(t.programId ? { programId: t.programId } : {}),
+      }));
+    }
+    if (update.tipSlot !== undefined) snapshot.tipSlot = update.tipSlot;
+    // Sticky on purpose: once older history was cut off it stays missing here until a
+    // FORCE_RESYNC rebuilds it, whatever later pushes say.
+    if (update.historyTruncated) snapshot.historyTruncated = true;
+    // Every applied message is a sync, changed or not: the network popup's "Last Sync". The
+    // `solana` record lives in chrome.storage.local, whose every write reaches each tab's
+    // listeners, so a message that changes nothing else rewrites it at most every 30 s.
+    const now = Date.now();
+    const lastSyncAt = walletStore.solana?.lastSyncAt ?? 0;
+    if (Object.keys(snapshot).length > 0 || now - lastSyncAt >= SOLANA_LAST_SYNC_MIN_INTERVAL_MS) {
+      WalletStore.setSolanaState({ ...snapshot, lastSyncAt: now });
+    }
+
+    if (update.cursorSlot !== undefined) {
+      // The history goes to IndexedDB through the debounced persister; write it before the
+      // cursor so a worker killed in between re-receives those slots instead of losing them.
+      if (update.transactions.length > 0) await flushWalletStorePersistence();
+      const syncInfo = await this.walletBg.getLastSyncInfo();
+      const current = syncInfo && typeof syncInfo.height === 'number' ? syncInfo.height : 0;
+      if (update.cursorSlot > current) {
+        const db = await this.walletBg.getDb();
+        await db.table('sync').put({ ...(syncInfo || {}), id: 1, height: update.cursorSlot, hash: '' });
+      }
+    }
+
+    if (snapshot.tokens) void this.syncSolanaNfts(snapshot.tokens);
+
+    debugLog('◎ [SOL gero-sync] applied', {
+      txs: update.transactions.length,
+      lamports: update.lamports?.toString(),
+      tokens: update.tokens?.length,
+      cursor: update.cursorSlot,
+      tip: update.tipSlot,
+    });
+  }
+
+  private solanaNftsInFlight = false;
+  /** The newest token snapshot that arrived while a read was running: read once that one ends. */
+  private solanaNftsPending: { walletId: number; tokens: ReadonlyArray<{ mint: string; amount: string; decimals: number }> } | null = null;
+
+  /**
+   * Keeps `walletStore.solanaNfts` to the account's held NFTs (as syncAssets does for Cardano):
+   * entries for mints no longer held are dropped, and Nexus is asked only about mints Gero does
+   * not know yet (or whose JSON could not be read an hour ago). Never blocks the sync: a failed
+   * read keeps what is known and is tried again with the next token update.
+   */
+  async syncSolanaNfts(tokens: ReadonlyArray<{ mint: string; amount: string; decimals: number }>, api?: Pick<SolanaApi, 'getNftMetadata'>): Promise<void> {
+    if (this.walletBg?.chain !== Blockchain.SOLANA) return;
+    if (this.solanaNftsInFlight) {
+      this.solanaNftsPending = { walletId: this.walletBg.id, tokens };
+      return;
+    }
+    this.solanaNftsInFlight = true;
+    const walletId = this.walletBg.id;
+    try {
+      const candidates = solanaNftCandidates(tokens);
+      const known = walletStore.solanaNfts ?? {};
+      const kept: Record<string, SolanaNft | false> = {};
+      for (const mint of candidates) if (known[mint] !== undefined) kept[mint] = known[mint];
+      const toRead = solanaNftMintsToRead(candidates, kept, Date.now());
+      const client = toRead.length ? api ?? new SolanaApi(this.walletBg.network) : null;
+      for (let i = 0; client && i < toRead.length; i += SOLANA_NFT_BATCH) {
+        const batch = toRead.slice(i, i + SOLANA_NFT_BATCH);
+        try {
+          const rows = await client.getNftMetadata(batch);
+          batch.forEach((mint, j) => { if (rows[j] !== undefined) kept[mint] = rows[j] as SolanaNft | false; });
+        } catch (error) {
+          debugLog('◎ [SOL NFTs] metadata read failed', error instanceof Error ? error.message : String(error));
+          break;
+        }
+      }
+      // The wallet may have changed while Nexus answered.
+      if (this.walletBg?.id !== walletId) return;
+      const changed = Object.keys(kept).length !== Object.keys(known).length
+        || Object.entries(kept).some(([mint, entry]) => known[mint] !== entry);
+      if (changed) WalletStore.setSolanaNfts(kept);
+    } finally {
+      this.solanaNftsInFlight = false;
+    }
+    const pending = this.solanaNftsPending;
+    this.solanaNftsPending = null;
+    // Another wallet's tokens are never read into this one's NFTs.
+    if (pending && pending.walletId === this.walletBg?.id) await this.syncSolanaNfts(pending.tokens, api);
+  }
+
+  /**
+   * FORCE_RESYNC for Solana: the network's confirmed tip really went backwards (a devnet
+   * reset). Drop the Solana history and snapshot and rewind the cursor to 0; the caller
+   * re-subscribes with lastSyncedBlock 0.
+   */
+  async handleSolanaForceResync(): Promise<void> {
+    if (this.walletBg?.chain !== Blockchain.SOLANA) return;
+    debugLog('◎ [SOL gero-sync] force resync — clearing Solana history');
+    WalletStore.setSolanaTransactions([]);
+    WalletStore.setSolanaState(emptySolanaState());
+    const syncInfo = await this.walletBg.getLastSyncInfo();
+    const db = await this.walletBg.getDb();
+    await db.table('sync').put({ ...(syncInfo || {}), id: 1, height: 0, hash: '' });
+  }
+
+  /**
    * Recompute `controlled_amount` from the applied UTxO set and merge it into the
    * stored account. Used when a SYNC push omits `account` (unregistered stake), so
    * balance + empty-state reflect on-chain funds immediately instead of waiting for
    * delegation. Preserves rewards/withdrawable/pool/drep from the previous account.
    *
    * The `account` row holds the stake-level total the provider would report, which the
-   * store then reduces by the CIP-113 locked share. `utxos` is already the spendable
-   * partition, so the locked lovelace is added back here to keep the row on that meaning.
+   * store then reduces by the CIP-113 locked share and by the deposits of the wallet's own
+   * Gero listings. `utxos` is already the spendable partition, so both are added back here to
+   * keep the row on that meaning.
    */
   private async reconcileControlledAmountFromUtxos(): Promise<void> {
     try {
@@ -564,7 +714,11 @@ export class SyncService {
         const coins = u?.[1]?.value?.coins;
         if (coins != null) sum += BigInt(coins);
       }
-      const controlled = (sum + BigInt(WalletStore.state.programmableLockedLovelace || '0')).toString();
+      const controlled = (
+        sum
+        + BigInt(WalletStore.state.programmableLockedLovelace || '0')
+        + totalListedLockedLovelace()
+      ).toString();
       const prev = (await this.walletBg.getAccountInfo()) || {};
       if (prev.controlled_amount === controlled) return; // no change — skip a redundant write
       await this.walletBg.setAccountInfo({
@@ -583,11 +737,7 @@ export class SyncService {
    * Sync genesis block information
    */
   async syncGenesis(): Promise<void> {
-    if (
-      this.walletBg.chain == Blockchain.CARDANO
-      || this.walletBg.chain == Blockchain.APEX_PRIME
-      || this.walletBg.chain == Blockchain.APEX_VECTOR
-    ) {
+    if (this.walletBg.chain == Blockchain.CARDANO) {
       const blockchainDB: Dexie = await this.walletBg.getBlockchainDb();
       const genesisTable = blockchainDB.table('genesis_info');
       const genesisArray = await genesisTable.toArray();
@@ -672,7 +822,7 @@ export class SyncService {
    */
   private async refreshAccountRewards(epoch?: number, rewardsSum?: string): Promise<void> {
     if (
-      ![Blockchain.CARDANO, Blockchain.APEX_PRIME, Blockchain.APEX_VECTOR].includes(this.walletBg.chain)
+      this.walletBg.chain !== Blockchain.CARDANO
       || !this.walletBg.stakeAddress
       || this.walletBg.isEnterpriseAddress()
     ) return;

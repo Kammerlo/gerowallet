@@ -5,8 +5,8 @@
         <v-icon size="14" color="var(--g-text-1)" class="mr-1">mdi-chart-timeline-variant</v-icon>
         {{ $t('poolOperator.epochHistory') }}
       </div>
-      <v-btn text x-small class="refresh-btn" @click="fetchHistory" :loading="loading">
-        <v-icon x-small class="mr-1">mdi-refresh</v-icon>
+      <v-btn variant="text" size="x-small" class="refresh-btn" @click="fetchHistory" :loading="loading">
+        <v-icon size="x-small" class="mr-1">mdi-refresh</v-icon>
       </v-btn>
     </div>
 
@@ -22,17 +22,17 @@
 
     <!-- Data Table -->
     <v-data-table
-      v-else-if="history.length"
+      v-if="history.length"
       :headers="headers"
-      :items="paginatedItems"
-      :items-per-page="-1"
-      dense
+      :items="tableItems"
+      :items-per-page="perPage"
+      v-model:page="currentPage"
+      density="compact"
       class="transparent epoch-table"
-      sort-by="epoch"
-      :sort-desc="true"
+      :sort-by="[{ key: 'epoch', order: 'desc' }]"
       hide-default-footer
       :header-props="{ 'sort-icon': 'mdi-menu-up' }"
-      @click:row="selectEpoch"
+      @click:row="(_event, { item }) => selectEpoch(item)"
     >
       <!-- Pagination -->
       <template v-slot:body.append>
@@ -53,11 +53,11 @@
         <span class="num-value">{{ item.activeStake }}</span>
       </template>
       <template v-slot:item.blocks="{ item }">
-        <span class="block-count" :class="blockClass(item.luck)">{{ item.blocks }}</span>
+        <span class="block-count" :class="blockClass(Number(item.luck))">{{ item.blocks }}</span>
       </template>
       <template v-slot:item.luck="{ item }">
         <span v-if="item.luck === '--'" class="text-muted">--</span>
-        <span v-else class="luck-badge" :class="luckBadgeClass(item.luck)">{{ item.luck }}%</span>
+        <span v-else class="luck-badge" :class="luckBadgeClass(Number(item.luck))">{{ item.luck }}%</span>
       </template>
       <template v-slot:item.spoRewards="{ item }">
         <span class="num-value reward-spo">{{ item.spoRewards }}</span>
@@ -82,7 +82,7 @@
           <v-icon size="18" color="var(--g-accent)" class="mr-2">mdi-cube-outline</v-icon>
           {{ $t('poolOperator.epoch') }} {{ selectedEpoch?.epoch }} · {{ $t('poolOperator.blocks') }}
           <v-spacer />
-          <v-btn icon small @click="showBlockDetail = false"><v-icon small>mdi-close</v-icon></v-btn>
+          <v-btn icon variant="text" size="small" @click="showBlockDetail = false"><v-icon size="small">mdi-close</v-icon></v-btn>
         </v-card-title>
         <v-card-text class="pt-3">
           <div v-if="blocksLoading" class="text-center py-4">
@@ -91,7 +91,7 @@
           <div v-else-if="epochBlocks.length">
             <div v-for="block in epochBlocks" :key="block.block_hash" class="block-item">
               <div class="block-slot">
-                <v-icon x-small color="var(--g-text-3)" class="mr-1">mdi-clock-outline</v-icon>
+                <v-icon size="x-small" color="var(--g-text-3)" class="mr-1">mdi-clock-outline</v-icon>
                 {{ $t('poolOperator.slot') }} {{ block.epoch_slot }}
               </div>
               <div class="block-info">
@@ -100,7 +100,7 @@
               </div>
               <div class="block-hash" @click="copyHash(block.block_hash)">
                 {{ block.block_hash.substring(0, 16) }}...
-                <v-icon x-small color="var(--g-text-3)">mdi-content-copy</v-icon>
+                <v-icon size="x-small" color="var(--g-text-3)">mdi-content-copy</v-icon>
               </div>
             </div>
           </div>
@@ -116,6 +116,7 @@
 <script setup lang="ts">
 import '@/shared/styles/compact-pagination.css';
 import { ref, computed, toRefs, onMounted, watch } from 'vue';
+import type { DataTableHeader } from 'vuetify';
 import { useTranslation } from '@/shared/composables/useTranslation';
 import { poolOperatorStore } from '@/stores/poolOperatorStore';
 import { walletStore } from '@/stores/walletStore';
@@ -123,6 +124,7 @@ import spoApi, { PoolBlock, PoolEpochHistory } from '@/api/spo-api';
 import blockchainApi from '@/api/blockchain-api';
 import snackbar from '@/plugins/snackbar';
 import VueHighcharts from '@/shared/components/VueHighcharts.vue';
+import type Highcharts from 'highcharts';
 
 const { t } = useTranslation();
 const { poolId } = toRefs(poolOperatorStore);
@@ -133,22 +135,11 @@ const history = ref<PoolEpochHistory[]>([]);
 const currentPage = ref(1);
 const perPage = 10;
 const totalPages = computed(() => Math.ceil(tableItems.value.length / perPage));
-const paginatedItems = computed(() => {
-  const start = (currentPage.value - 1) * perPage;
-  return tableItems.value.slice(start, start + perPage);
-});
 
 const showBlockDetail = ref(false);
 const selectedEpoch = ref<{ epoch: number } | null>(null);
 const epochBlocks = ref<PoolBlock[]>([]);
 const blocksLoading = ref(false);
-
-/**
- * Minimal Highcharts callback contexts — just what the formatters below read,
- * without pulling in the full Highcharts type surface.
- */
-interface AxisLabelCtx { value: number }
-interface PointCtx { color: string; y: number; series: { name: string } }
 
 /**
  * Raw pool-history row from the backend: Koios snake_case, with legacy
@@ -168,16 +159,16 @@ type RawPoolHistoryRow = Partial<PoolEpochHistory> & {
   epochRos?: number;
 };
 
-const headers = computed(() => [
-  { text: t('poolOperator.epoch'), value: 'epoch', sortable: true },
-  { text: t('poolOperator.activeStake'), value: 'activeStake', sortable: true, align: 'end' },
-  { text: t('poolOperator.blocksProduced'), value: 'blocks', sortable: true, align: 'end' },
-  { text: t('poolOperator.expected'), value: 'expected', sortable: true, align: 'end' },
-  { text: t('poolOperator.luck'), value: 'luck', sortable: true, align: 'end' },
-  { text: t('poolOperator.spoRewards'), value: 'spoRewards', sortable: true, align: 'end' },
-  { text: t('poolOperator.delegatorRewards'), value: 'delegRewards', sortable: true, align: 'end' },
-  { text: t('poolOperator.delegators'), value: 'delegators', sortable: true, align: 'end' },
-  { text: t('poolOperator.ros'), value: 'ros', sortable: true, align: 'end' },
+const headers = computed<DataTableHeader[]>(() => [
+  { title: t('poolOperator.epoch'), key: 'epoch', sortable: true },
+  { title: t('poolOperator.activeStake'), key: 'activeStake', sortable: true, align: 'end' },
+  { title: t('poolOperator.blocksProduced'), key: 'blocks', sortable: true, align: 'end' },
+  { title: t('poolOperator.expected'), key: 'expected', sortable: true, align: 'end' },
+  { title: t('poolOperator.luck'), key: 'luck', sortable: true, align: 'end' },
+  { title: t('poolOperator.spoRewards'), key: 'spoRewards', sortable: true, align: 'end' },
+  { title: t('poolOperator.delegatorRewards'), key: 'delegRewards', sortable: true, align: 'end' },
+  { title: t('poolOperator.delegators'), key: 'delegators', sortable: true, align: 'end' },
+  { title: t('poolOperator.ros'), key: 'ros', sortable: true, align: 'end' },
 ]);
 
 const tableItems = computed(() => {
@@ -221,7 +212,21 @@ const tableItems = computed(() => {
   });
 });
 
-const chartOptions = computed(() => {
+/**
+ * Tooltip row for a series plotted in ADA. With `decimals` the amount is
+ * rounded to whole lovelace and shown at that precision.
+ */
+function adaPointFormatter(decimals?: number) {
+  return function (this: Highcharts.Point): string {
+    const lovelace = (this.y ?? 0) * 1_000_000;
+    const amount = decimals === undefined
+      ? formatAda(String(lovelace))
+      : formatAda(String(Math.round(lovelace)), decimals);
+    return `<span style="color:${String(this.color)}">\u25CF</span> ${this.series.name}: <b>${amount} ADA</b><br/>`;
+  };
+}
+
+const chartOptions = computed((): Highcharts.Options => {
   const sorted = [...history.value].sort((a, b) => a.epoch_no - b.epoch_no);
   const epochs = sorted.map(e => e.epoch_no);
 
@@ -253,7 +258,7 @@ const chartOptions = computed(() => {
       spacingTop: 10,
       spacingBottom: 5,
     },
-    title: { text: undefined },
+    title: { text: null },
     credits: { enabled: false },
     legend: {
       enabled: true,
@@ -261,34 +266,34 @@ const chartOptions = computed(() => {
       itemHoverStyle: { color: '#fff' },
     },
     xAxis: {
-      categories: epochs,
+      categories: epochs.map(String),
       labels: { style: { color: 'rgba(255,255,255,0.4)', fontSize: '9px' }, step: Math.max(1, Math.floor(epochs.length / 15)) },
       lineColor: 'rgba(255,255,255,0.06)',
       tickColor: 'rgba(255,255,255,0.06)',
     },
     yAxis: [
       { // 0: Blocks
-        title: { text: undefined },
+        title: { text: null },
         labels: { style: { color: 'rgba(45,240,247,0.6)', fontSize: '9px' } },
         gridLineColor: 'rgba(255,255,255,0.04)',
         min: 0,
       },
       { // 1: Stake (ADA)
-        title: { text: undefined },
-        labels: { style: { color: 'rgba(253,176,34,0.6)', fontSize: '9px' }, formatter(this: AxisLabelCtx) { return formatAda(String(this.value * 1_000_000)); } },
+        title: { text: null },
+        labels: { style: { color: 'rgba(253,176,34,0.6)', fontSize: '9px' }, formatter() { return formatAda(String(Number(this.value) * 1_000_000)); } },
         opposite: true,
         gridLineWidth: 0,
         min: 0,
       },
       { // 2: Delegators
-        title: { text: undefined },
+        title: { text: null },
         labels: { enabled: false },
         gridLineWidth: 0,
         min: 0,
         visible: false,
       },
       { // 3: Rewards (ADA)
-        title: { text: undefined },
+        title: { text: null },
         labels: { enabled: false },
         gridLineWidth: 0,
         min: 0,
@@ -335,7 +340,7 @@ const chartOptions = computed(() => {
         fillColor: { linearGradient: { x1: 0, y1: 0, x2: 0, y2: 1 }, stops: [[0, 'rgba(253,176,34,0.15)'], [1, 'rgba(253,176,34,0)']] },
         lineWidth: 1.5,
         marker: { enabled: false },
-        tooltip: { pointFormatter(this: PointCtx) { return `<span style="color:${this.color}">BULLET_TMP</span> ${this.series.name}: <b>${formatAda(String(this.y * 1_000_000))} ADA</b><br/>`; } },
+        tooltip: { pointFormatter: adaPointFormatter() },
       },
       {
         name: t('poolOperator.delegators'),
@@ -354,7 +359,7 @@ const chartOptions = computed(() => {
         data: spoRewardsData,
         color: 'rgba(253,176,34,0.5)',
         stack: 'rewards',
-        tooltip: { pointFormatter(this: PointCtx) { return `<span style="color:${this.color}">BULLET_TMP</span> ${this.series.name}: <b>${formatAda(String(Math.round(this.y * 1_000_000)), 6)} ADA</b><br/>`; } },
+        tooltip: { pointFormatter: adaPointFormatter(6) },
       },
       {
         name: t('poolOperator.delegatorRewards'),
@@ -363,7 +368,7 @@ const chartOptions = computed(() => {
         data: delegRewardsData,
         color: 'rgba(117,224,167,0.35)',
         stack: 'rewards',
-        tooltip: { pointFormatter(this: PointCtx) { return `<span style="color:${this.color}">BULLET_TMP</span> ${this.series.name}: <b>${formatAda(String(Math.round(this.y * 1_000_000)), 6)} ADA</b><br/>`; } },
+        tooltip: { pointFormatter: adaPointFormatter(6) },
       },
     ],
   };
@@ -485,34 +490,34 @@ watch(poolId, (id) => { if (id) fetchHistory(); });
 }
 
 /* Data table — matches MarketTokenTable style */
-.epoch-table >>> .v-data-table__wrapper {
+.epoch-table :deep(.v-table__wrapper) {
   overflow-x: auto;
 }
 
-.epoch-table >>> tbody tr {
+.epoch-table :deep(tbody tr) {
   cursor: pointer;
 }
 
-.epoch-table >>> tbody tr:hover {
+.epoch-table :deep(tbody tr:hover) {
   background: var(--g-hairline-1) !important;
 }
 
-.epoch-table >>> th {
+.epoch-table :deep(th) {
   font-size: 11px !important;
   white-space: nowrap;
 }
 
-.epoch-table >>> td {
+.epoch-table :deep(td) {
   padding-top: 4px !important;
   padding-bottom: 4px !important;
 }
 
-.epoch-table >>> td.text-end {
+.epoch-table :deep(td.text-end) {
   font-family: var(--g-font-mono);
   font-variant-numeric: tabular-nums;
 }
 
-.epoch-table >>> .no-hover:hover {
+.epoch-table :deep(.no-hover:hover) {
   background: transparent !important;
 }
 

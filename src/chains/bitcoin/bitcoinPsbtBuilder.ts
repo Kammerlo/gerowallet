@@ -12,6 +12,15 @@ import { HDKey } from '@scure/bip32';
 import type { IUnifiedUtxo, IOutput, IBuildTxParams, IUnsignedTx } from '@/chains/common/interfaces';
 import { selectCoins, CoinSelectionStrategy, calculateTxSize } from './bitcoinCoinSelection';
 
+/** The unsigned PSBT in the three forms callers use. */
+export interface BitcoinPsbtRaw {
+  psbt: bitcoin.Psbt;
+  hex: string;
+  base64: string;
+}
+
+export type BitcoinUnsignedTx = IUnsignedTx<BitcoinPsbtRaw>;
+
 /**
  * PSBT build options
  */
@@ -34,9 +43,28 @@ export interface PsbtBuildOptions {
   /** Enable Replace-By-Fee (RBF) */
   rbfEnabled?: boolean;
 
-  /** Account xpub for adding bip32Derivation metadata to inputs (improves signing accuracy) */
-  xpub?: string;
+  /** The account whose keys spend the inputs, for their derivation metadata (improves signing accuracy) */
+  account?: PsbtAccount;
 }
+
+/**
+ * The account an input's key belongs to, as PSBT derivation metadata names it (BIP174).
+ * Hardware signers recognise an input as theirs by the master fingerprint and full path.
+ */
+export interface PsbtAccount {
+  /** Account xpub, m/purpose'/coinType'/account' */
+  xpub: string;
+  /** That account's full path, e.g. m/84'/1'/0' */
+  path: string;
+  /** The wallet's master key fingerprint (8 hex characters), when Gero knows it */
+  masterFingerprint?: string;
+}
+
+/**
+ * BIP174 has no "unknown" master fingerprint: zero is the usual placeholder, which no
+ * device claims as its own.
+ */
+const UNKNOWN_MASTER_FINGERPRINT = Buffer.alloc(4);
 
 /**
  * Get Bitcoin network object
@@ -54,17 +82,29 @@ export function getBitcoinNetwork(network: string): bitcoin.Network {
   }
 }
 
+/** A PSBT input as `Psbt.addInput` takes it */
+type PsbtInputData = Parameters<bitcoin.Psbt['addInput']>[0];
+
+/**
+ * Whether `script` pays a Taproot (P2TR) output: OP_1 followed by a 32-byte key
+ */
+export function isTaprootScript(script: Uint8Array): boolean {
+  return script.length === 34 && script[0] === bitcoin.opcodes['OP_1'] && script[1] === 0x20;
+}
+
 /**
  * Convert IUnifiedUtxo to PSBT input format
  * Includes witness UTXO data required for SegWit signing
- * Optionally adds bip32Derivation metadata for correct key derivation during signing
+ * Optionally adds derivation metadata for correct key derivation during signing:
+ * bip32Derivation, or for a Taproot input its internal key and tapBip32Derivation
+ * (BIP371), since bitcoinjs-lib refuses bip32Derivation on a Taproot input
  */
 function utxoToPsbtInput(
   utxo: IUnifiedUtxo,
   network: bitcoin.Network,
   sequence: number,
-  xpub?: string
-): any {
+  account?: PsbtAccount
+): PsbtInputData {
   // Convert hex string to Buffer
   const txidBuffer = Buffer.from(utxo.txHash, 'hex').reverse(); // Reverse for little-endian
 
@@ -74,30 +114,30 @@ function utxoToPsbtInput(
     value: Number(utxo.value), // PSBT expects number, not bigint
   };
 
-  const input: any = {
+  const input: PsbtInputData = {
     hash: txidBuffer,
     index: utxo.index,
     witnessUtxo,
     sequence,
   };
 
-  // Add bip32Derivation if we have derivation info and xpub
-  if (xpub && utxo.derivationChain !== undefined && utxo.derivationIndex !== undefined) {
+  // Add the derivation metadata if we have derivation info and the account: the wallet's
+  // master fingerprint and the key's full path from the master key
+  if (account && utxo.derivationChain !== undefined && utxo.derivationIndex !== undefined) {
     try {
-      const accountNode = HDKey.fromExtendedKey(xpub);
-      const masterFingerprint = accountNode.fingerprint;
+      const accountNode = HDKey.fromExtendedKey(account.xpub);
+      const masterFingerprint = /^[0-9a-f]{8}$/i.test(account.masterFingerprint ?? '')
+        ? Buffer.from(account.masterFingerprint!, 'hex')
+        : UNKNOWN_MASTER_FINGERPRINT;
+      const path = `${account.path}/${utxo.derivationChain}/${utxo.derivationIndex}`;
       const childNode = accountNode.derive(`m/${utxo.derivationChain}/${utxo.derivationIndex}`);
-      if (childNode.publicKey) {
-        input.bip32Derivation = [{
-          masterFingerprint: Buffer.from(new Uint8Array([
-            (masterFingerprint >> 24) & 0xff,
-            (masterFingerprint >> 16) & 0xff,
-            (masterFingerprint >> 8) & 0xff,
-            masterFingerprint & 0xff,
-          ])),
-          pubkey: Buffer.from(childNode.publicKey),
-          path: `m/${utxo.derivationChain}/${utxo.derivationIndex}`,
-        }];
+      if (childNode.publicKey && isTaprootScript(witnessUtxo.script)) {
+        // BIP86 key-path output: the x-only child key is its internal key
+        const internalKey = Buffer.from(childNode.publicKey.subarray(1, 33));
+        input.tapInternalKey = internalKey;
+        input.tapBip32Derivation = [{ masterFingerprint, pubkey: internalKey, path, leafHashes: [] }];
+      } else if (childNode.publicKey) {
+        input.bip32Derivation = [{ masterFingerprint, pubkey: Buffer.from(childNode.publicKey), path }];
       }
     } catch (e) {
       console.warn('Failed to add bip32Derivation to PSBT input:', e);
@@ -119,7 +159,7 @@ export function buildPsbt(
   params: IBuildTxParams,
   network: string,
   options: PsbtBuildOptions
-): IUnsignedTx {
+): BitcoinUnsignedTx {
   const bitcoinNetwork = getBitcoinNetwork(network);
 
   // Validate inputs
@@ -167,7 +207,7 @@ export function buildPsbt(
 
   // Add inputs from selected UTXOs
   for (const utxo of selection.selectedUtxos) {
-    const input = utxoToPsbtInput(utxo, bitcoinNetwork, sequence, options.xpub);
+    const input = utxoToPsbtInput(utxo, bitcoinNetwork, sequence, options.account);
     psbt.addInput(input);
   }
 
@@ -210,7 +250,7 @@ export function buildPsbt(
   const psbtBase64 = psbt.toBase64();
 
   // Create unsigned transaction result
-  const unsignedTx: IUnsignedTx = {
+  const unsignedTx: BitcoinUnsignedTx = {
     raw: {
       psbt,           // bitcoinjs-lib PSBT object
       hex: psbtHex,   // Hex encoding (for storage)
@@ -239,6 +279,7 @@ export function buildPsbt(
  * @param changeAddress Change address
  * @param feeRate Fee rate in sat/vB
  * @param network Bitcoin network
+ * @param account The account spending the UTXOs, for the inputs' derivation metadata
  * @returns Unsigned transaction with PSBT
  */
 export function buildSimpleSendPsbt(
@@ -248,8 +289,8 @@ export function buildSimpleSendPsbt(
   changeAddress: string,
   feeRate: number,
   network: string,
-  xpub?: string
-): IUnsignedTx {
+  account?: PsbtAccount
+): BitcoinUnsignedTx {
   const outputs: IOutput[] = [
     {
       address: recipientAddress,
@@ -268,7 +309,7 @@ export function buildSimpleSendPsbt(
     feeRate,
     changeAddress,
     rbfEnabled: true, // Enable RBF by default
-    xpub,
+    account,
   };
 
   return buildPsbt(params, network, options);
@@ -288,7 +329,7 @@ export function buildSendAllPsbt(
   recipientAddress: string,
   feeRate: number,
   network: string
-): IUnsignedTx {
+): BitcoinUnsignedTx {
   const bitcoinNetwork = getBitcoinNetwork(network);
 
   // Use all confirmed UTXOs
@@ -347,7 +388,7 @@ export function buildSendAllPsbt(
   const psbtHex = psbt.toHex();
   const psbtBase64 = psbt.toBase64();
 
-  const unsignedTx: IUnsignedTx = {
+  const unsignedTx: BitcoinUnsignedTx = {
     raw: {
       psbt,
       hex: psbtHex,
@@ -371,6 +412,26 @@ export function buildSendAllPsbt(
 export function parsePsbtFromHex(psbtHex: string, network: string): bitcoin.Psbt {
   const bitcoinNetwork = getBitcoinNetwork(network);
   return bitcoin.Psbt.fromHex(psbtHex, { network: bitcoinNetwork });
+}
+
+/** A PSBT given as hex or base64. */
+export function parseBitcoinPsbt(value: string, network: string): bitcoin.Psbt {
+  const opts = { network: getBitcoinNetwork(network) };
+  return /^[\da-f]+$/i.test(value) ? bitcoin.Psbt.fromHex(value, opts) : bitcoin.Psbt.fromBase64(value, opts);
+}
+
+/**
+ * The address input `i` spends from, read from the previous output its PSBT data carries
+ */
+export function spentAddress(psbt: bitcoin.Psbt, i: number, network: bitcoin.Network): string | undefined {
+  const input = psbt.data.inputs[i];
+  try {
+    const script = input.witnessUtxo?.script
+      ?? (input.nonWitnessUtxo && bitcoin.Transaction.fromBuffer(input.nonWitnessUtxo).outs[psbt.txInputs[i].index]?.script);
+    return script ? bitcoin.address.fromOutputScript(script, network) : undefined;
+  } catch {
+    return undefined; // no standard address script
+  }
 }
 
 /**

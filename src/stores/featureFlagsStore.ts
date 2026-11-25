@@ -1,4 +1,6 @@
-import Vue from 'vue';
+import { plainStoreSnapshot } from '@/stores/serialization';
+import { writeFeatureFlagMirror } from '@/shared/utils/featureFlagMirror';
+import { reactive } from 'vue';
 import featureFlagService from '@/services/featureFlag.service';
 
 // Build-time default for the CIP-45 flag (dev/test only); a flag-service value still wins.
@@ -16,6 +18,9 @@ export interface FeatureFlags {
   // is hidden (shown as a "Soon" teaser) until flipped ON via gero-sync — this
   // replaces the hardcoded BITCOIN_REMOVED_2_7 comment-out in networks.ts.
   isBitcoinEnabled: boolean;
+  // Master gate for the Solana chain (src/chains/solana, Nexus /api/sol, Gero Sync SOLANA).
+  // Default OFF: nothing Solana is reachable until it is flipped ON via gero-sync.
+  isSolanaEnabled: boolean;
   // Master gate for the daemon-free Trezor WebUSB signing path.
   isTrezorWebUsbEnabled: boolean;
   isPoolOperatorEnabled: boolean;
@@ -25,7 +30,7 @@ export interface FeatureFlags {
   // `networks.resolveGovernanceSupport` — so both must pass before the route or
   // the nav item appears.
   isGovernanceEnabled: boolean;
-  // Sub-gate for CASTING governance votes (the CastVoteDialog / VoteCta surface).
+  // Signing gate for official DRep votes and advisory CIP-0204 holder answers.
   // Default OFF and ships dark, SEPARATELY from `isGovernanceEnabled`: voting is a
   // value-moving surface (signed, irreversible on-chain statements), so the read
   // surface can go live while vote casting is still being verified on preprod.
@@ -83,6 +88,53 @@ export interface FeatureFlags {
   // background router honours a saved endpoint whatever this says, because a remote
   // flip must never reroute a privacy user's transactions to Gero.
   isSubmitApiEnabled: boolean;
+  // Midnight private (shielded) sends proven on this device in Gero Cloud mode.
+  // Default OFF, ships dark: a decision for Adam and the CTO. Off, a private send
+  // proves on Gero Cloud (its consent names the coin secret key); on, it proves
+  // here (Zswap proofs: 30-70 s on a fast laptop) and Gero receives no secret.
+  // Public sends prove their DUST fee on this device either way.
+  isMidnightShieldedDeviceProvingEnabled: boolean;
+  // Gero Prover: Midnight proofs made by a desktop helper app on this computer (native, all
+  // cores, the graphics processor where it has a backend) instead of the WASM prover in the
+  // browser. Default OFF, ships dark: the helper and its upstream provers are unaudited. Off,
+  // the Proof server page and the send dialogs are exactly as before, and a stored choice of
+  // the helper reads as the Docker proof server (walletProverFor). The flag never loosens a
+  // check: the helper is used only when the user also chose it and allowed the browser to
+  // talk to it (midnightProvingFlags.ts).
+  isGeroProverEnabled: boolean;
+  // Midnight proofs in the browser on several processor threads: a multi-threaded build of the
+  // same zkir prover (midnightZkirThreads.ts), used when the browser can run it and its files
+  // match their pins, else the standard build. Also offers "In this browser" under Proof server →
+  // This computer, where every proof of a send, private ones included, is made in the browser.
+  // Default OFF, ships dark: the threaded build is upstream demo-grade code and is not approved
+  // to ship. A speed setting, not a trust decision: both builds are the same prover with the
+  // same pinned keys.
+  isMidnightThreadedProvingEnabled: boolean;
+  // CIP-113 Send (Gero's own transfer of a programmable token). Default OFF, ships dark.
+  // Gates the UI ONLY: the Send action on a CIP-113 token. Display, the signing refusals and
+  // the background's checks stay on the build-time network gates (cip113Deployments.ts).
+  isCip113Enabled: boolean;
+  // Gero pays the DUST fee of a Midnight send for a wallet whose Cardano twin stakes ADA
+  // (fee station, midnightStation.ts). Default OFF, ships dark. Gates the UI ONLY: the
+  // "Gero covers this fee" row on the send screens. The worker is held by the build-time
+  // network list (midnightStationConfig.ts) and the server by its own switch.
+  isMidnightSponsoredFeesEnabled: boolean;
+  // NFT rescue (cancelling listings and offers stuck at a closed marketplace's contracts,
+  // Cardano mainnet). Default OFF, ships dark. Gates the UI ONLY: the card that finds them
+  // and the cancel action. The background still verifies every transaction it signs.
+  isNftMarketEnabled: boolean;
+  // Multi-account (issue 1307). Default OFF, ships dark. Gates the UI ONLY: the
+  // Choose accounts step, Add account and the account switchers. A record already
+  // holding an account other than #0 keeps signing for it whatever this says.
+  isMultiAccountEnabled: boolean;
+  // Gero Card "Complete your cardholder details" step. Default ON and a remote KILL-SWITCH:
+  // false skips Zione's cardholder-details endpoints, and an order refused for missing
+  // details then points the user to Zione support. Only an explicit false turns it off.
+  isCardholderDetailsEnabled: boolean;
+  // Broadcast announcements in the UI (bell section, snackbar, banner, dialog). Default ON and a
+  // remote KILL-SWITCH: only an explicit false hides them. UI-only: the worker keeps fetching and
+  // verifying, and what it shows from a push is the server operator's to stop.
+  isAnnouncementsEnabled: boolean;
   // Default OFF and ships dark. Kill switch for WRITING the gpw2 secret envelope
   // and for the on-unlock migration to it. Every release since the reader-only one
   // opens gpw2, so turning this off only stops new gpw2 writes. Read by the
@@ -109,7 +161,7 @@ interface FeatureFlagsState {
   isLoading: boolean;
 }
 
-const featureFlagsState = Vue.observable<FeatureFlagsState>({
+const featureFlagsState = reactive<FeatureFlagsState>({
   flags: {
     swapEnabled: false,
     isGeroCardEnabled: false,
@@ -118,6 +170,7 @@ const featureFlagsState = Vue.observable<FeatureFlagsState>({
     isPhysicalCardOrderingEnabled: false,
     isGoMiningEnabled: false,
     isBitcoinEnabled: false,
+    isSolanaEnabled: false,
     isTrezorWebUsbEnabled: false,
     isPoolOperatorEnabled: false,
     isGovernanceEnabled: false,
@@ -138,6 +191,15 @@ const featureFlagsState = Vue.observable<FeatureFlagsState>({
     isCip45Enabled: CIP45_DEFAULT_ENABLED,
     isLiveChatEnabled: false,
     isSubmitApiEnabled: false,
+    isMidnightShieldedDeviceProvingEnabled: false,
+    isGeroProverEnabled: false,
+    isMidnightThreadedProvingEnabled: false,
+    isCip113Enabled: false,
+    isMidnightSponsoredFeesEnabled: false,
+    isNftMarketEnabled: false,
+    isMultiAccountEnabled: false,
+    isCardholderDetailsEnabled: true,
+    isAnnouncementsEnabled: true,
     isKeyEnvelopeV2Enabled: false,
     collateralTrustedDapps: [],
   },
@@ -146,15 +208,15 @@ const featureFlagsState = Vue.observable<FeatureFlagsState>({
 });
 
 /**
- * Mirror flags into chrome.storage.local so the background service worker can read
- * them. featureFlagService is EventSource-based and cannot run in an MV3 service
+ * Mirror flags for the background service worker (featureFlagMirror.ts).
+ * featureFlagService is EventSource-based and cannot run in an MV3 service
  * worker, and featureFlagsStore is only initialized in UI contexts, so the
  * background (e.g. walletManager's cross-device bootstrap at login) reads
- * flag-gated decisions from here instead of the in-memory store.
+ * flag-gated decisions from the mirror instead of the in-memory store.
  */
 function persistFlagsForBackground(): void {
-  if (typeof chrome !== 'undefined' && chrome.storage?.local) {
-    void chrome.storage.local.set({ featureFlags: { ...featureFlagsState.flags } });
+  if (typeof chrome !== 'undefined' && chrome.runtime?.id) {
+    void writeFeatureFlagMirror(plainStoreSnapshot({ ...featureFlagsState.flags })).catch(() => {});
   }
 }
 
@@ -176,6 +238,9 @@ export const featureFlagsStore = {
       await featureFlagService.initialize(baseUrl, 'gero-extension', 5);
       this.loadFlags();
       this.subscribeToFlagChanges();
+      // After a failed first fetch the service keeps retrying (issue 1195):
+      // load the real values once it gets them.
+      if (!featureFlagService.isReady()) featureFlagService.onReady(() => this.loadFlags());
       featureFlagsState.isInitialized = true;
     } catch (error) {
       console.error('Failed to initialize feature flags:', error);
@@ -195,6 +260,7 @@ export const featureFlagsStore = {
     featureFlagsState.flags.isPhysicalCardOrderingEnabled = featureFlagService.getFlag('isPhysicalCardOrderingEnabled', false);
     featureFlagsState.flags.isGoMiningEnabled = featureFlagService.getFlag('isGoMiningEnabled', false);
     featureFlagsState.flags.isBitcoinEnabled = featureFlagService.getFlag('isBitcoinEnabled', false);
+    featureFlagsState.flags.isSolanaEnabled = featureFlagService.getFlag('isSolanaEnabled', false);
     featureFlagsState.flags.isTrezorWebUsbEnabled = featureFlagService.getFlag('isTrezorWebUsbEnabled', false);
     featureFlagsState.flags.isPoolOperatorEnabled = featureFlagService.getFlag('isPoolOperatorEnabled', false);
     featureFlagsState.flags.isGovernanceEnabled = featureFlagService.getFlag('isGovernanceEnabled', false);
@@ -222,10 +288,32 @@ export const featureFlagsStore = {
     featureFlagsState.flags.isLiveChatEnabled = featureFlagService.getFlag('isLiveChatEnabled', false);
     // Submit API ships DARK (default false); UI-only gate for the Settings dialog.
     featureFlagsState.flags.isSubmitApiEnabled = featureFlagService.getFlag('isSubmitApiEnabled', false);
+    // Shielded on-device proving ships DARK (default false).
+    featureFlagsState.flags.isMidnightShieldedDeviceProvingEnabled = featureFlagService.getFlag('isMidnightShieldedDeviceProvingEnabled', false);
+    // Gero Prover ships DARK (default false).
+    featureFlagsState.flags.isGeroProverEnabled = featureFlagService.getFlag('isGeroProverEnabled', false);
+    // Threaded browser proving ships DARK (default false).
+    featureFlagsState.flags.isMidnightThreadedProvingEnabled = featureFlagService.getFlag('isMidnightThreadedProvingEnabled', false);
+    // CIP-113 Send ships DARK (default false); UI-only gate for the Send action.
+    featureFlagsState.flags.isCip113Enabled = featureFlagService.getFlag('isCip113Enabled', false);
+    // Station-paid Midnight fees ship DARK (default false); UI-only gate.
+    featureFlagsState.flags.isMidnightSponsoredFeesEnabled = featureFlagService.getFlag('isMidnightSponsoredFeesEnabled', false);
+    // NFT rescue ships DARK (default false); UI-only gate for the stuck-listings card.
+    featureFlagsState.flags.isNftMarketEnabled = featureFlagService.getFlag('isNftMarketEnabled', false);
+    // Multi-account ships DARK (default false); UI-only gate.
+    featureFlagsState.flags.isMultiAccountEnabled = featureFlagService.getFlag('isMultiAccountEnabled', false);
+    // Cardholder-details step ships ON; only an explicit false from the service turns it off.
+    featureFlagsState.flags.isCardholderDetailsEnabled =
+      featureFlagService.getFlag<boolean>('isCardholderDetailsEnabled', true) !== false;
+    // Announcements ship ON; only an explicit false from the service hides them.
+    featureFlagsState.flags.isAnnouncementsEnabled =
+      featureFlagService.getFlag<boolean>('isAnnouncementsEnabled', true) !== false;
     // gpw2 writer + migration ships DARK; writers read this mirror before each write.
     featureFlagsState.flags.isKeyEnvelopeV2Enabled = featureFlagService.getFlag('isKeyEnvelopeV2Enabled', false);
     featureFlagsState.flags.collateralTrustedDapps = featureFlagService.getFlag<string[]>('collateralTrustedDapps', []);
-    persistFlagsForBackground();
+    // Fallbacks (the service has no flags yet) would overwrite the background's
+    // last known values with all-off; mirror only flags the server sent.
+    if (featureFlagService.isReady()) persistFlagsForBackground();
   },
 
   /**
@@ -233,98 +321,128 @@ export const featureFlagsStore = {
    */
   subscribeToFlagChanges(): void {
     featureFlagService.onFlagChange('isSwapEnabled', (newValue) => {
-      Vue.set(featureFlagsState.flags, 'swapEnabled', newValue);
+      featureFlagsState.flags['swapEnabled'] = newValue === true;
     });
     featureFlagService.onFlagChange('isGeroCardEnabled', (newValue) => {
-      Vue.set(featureFlagsState.flags, 'isGeroCardEnabled', newValue);
+      featureFlagsState.flags['isGeroCardEnabled'] = newValue === true;
     });
     featureFlagService.onFlagChange('isHelpCenterEnabled', (value) => {
-      Vue.set(featureFlagsState.flags, 'isHelpCenterEnabled', value);
+      featureFlagsState.flags['isHelpCenterEnabled'] = value === true;
     });
     featureFlagService.onFlagChange('isBlogEnabled', (newValue) => {
-      Vue.set(featureFlagsState.flags, 'isBlogEnabled', newValue);
+      featureFlagsState.flags['isBlogEnabled'] = newValue === true;
     });
     featureFlagService.onFlagChange('isPhysicalCardOrderingEnabled', (newValue) => {
-      Vue.set(featureFlagsState.flags, 'isPhysicalCardOrderingEnabled', newValue);
+      featureFlagsState.flags['isPhysicalCardOrderingEnabled'] = newValue === true;
     });
     featureFlagService.onFlagChange('isGoMiningEnabled', (newValue) => {
-      Vue.set(featureFlagsState.flags, 'isGoMiningEnabled', newValue);
+      featureFlagsState.flags['isGoMiningEnabled'] = newValue === true;
     });
     featureFlagService.onFlagChange('isBitcoinEnabled', (newValue) => {
-      Vue.set(featureFlagsState.flags, 'isBitcoinEnabled', newValue);
+      featureFlagsState.flags['isBitcoinEnabled'] = newValue === true;
+    });
+    featureFlagService.onFlagChange('isSolanaEnabled', (newValue) => {
+      featureFlagsState.flags['isSolanaEnabled'] = newValue === true;
     });
     featureFlagService.onFlagChange('isPoolOperatorEnabled', (newValue) => {
-      Vue.set(featureFlagsState.flags, 'isPoolOperatorEnabled', newValue);
+      featureFlagsState.flags['isPoolOperatorEnabled'] = newValue === true;
     });
     featureFlagService.onFlagChange('isGovernanceEnabled', (newValue) => {
-      Vue.set(featureFlagsState.flags, 'isGovernanceEnabled', newValue);
+      featureFlagsState.flags['isGovernanceEnabled'] = newValue === true;
     });
     featureFlagService.onFlagChange('isGovernanceVotingEnabled', (newValue) => {
-      Vue.set(featureFlagsState.flags, 'isGovernanceVotingEnabled', newValue);
+      featureFlagsState.flags['isGovernanceVotingEnabled'] = newValue === true;
     });
     featureFlagService.onFlagChange('isRealFiEnabled', (newValue) => {
-      Vue.set(featureFlagsState.flags, 'isRealFiEnabled', newValue);
+      featureFlagsState.flags['isRealFiEnabled'] = newValue === true;
     });
     featureFlagService.onFlagChange('isRealFiStakingEnabled', (newValue) => {
-      Vue.set(featureFlagsState.flags, 'isRealFiStakingEnabled', newValue);
+      featureFlagsState.flags['isRealFiStakingEnabled'] = newValue === true;
     });
     featureFlagService.onFlagChange('isRealFiUsdrfSwapEnabled', (newValue) => {
-      Vue.set(featureFlagsState.flags, 'isRealFiUsdrfSwapEnabled', newValue);
+      featureFlagsState.flags['isRealFiUsdrfSwapEnabled'] = newValue === true;
     });
     featureFlagService.onFlagChange('isNexusWithdrawalEnabled', (newValue) => {
-      Vue.set(featureFlagsState.flags, 'isNexusWithdrawalEnabled', newValue);
+      featureFlagsState.flags['isNexusWithdrawalEnabled'] = newValue === true;
     });
     featureFlagService.onFlagChange('isNexusUnstakeEnabled', (newValue) => {
-      Vue.set(featureFlagsState.flags, 'isNexusUnstakeEnabled', newValue);
+      featureFlagsState.flags['isNexusUnstakeEnabled'] = newValue === true;
     });
     featureFlagService.onFlagChange('isNexusDelegateEnabled', (newValue) => {
-      Vue.set(featureFlagsState.flags, 'isNexusDelegateEnabled', newValue);
+      featureFlagsState.flags['isNexusDelegateEnabled'] = newValue === true;
     });
     featureFlagService.onFlagChange('isNexusVoteDelegationEnabled', (newValue) => {
-      Vue.set(featureFlagsState.flags, 'isNexusVoteDelegationEnabled', newValue);
+      featureFlagsState.flags['isNexusVoteDelegationEnabled'] = newValue === true;
     });
     featureFlagService.onFlagChange('isCrossDeviceSigningEnabled', (newValue) => {
-      Vue.set(featureFlagsState.flags, 'isCrossDeviceSigningEnabled', newValue);
+      featureFlagsState.flags['isCrossDeviceSigningEnabled'] = newValue === true;
       // Mirror the live flip so the background picks it up on next login.
       persistFlagsForBackground();
     });
     featureFlagService.onFlagChange('isCopilotEnabled', (newValue) => {
-      Vue.set(featureFlagsState.flags, 'isCopilotEnabled', newValue);
+      featureFlagsState.flags['isCopilotEnabled'] = newValue === true;
     });
     featureFlagService.onFlagChange('isBitcoinGeroSyncEnabled', (newValue) => {
-      Vue.set(featureFlagsState.flags, 'isBitcoinGeroSyncEnabled', newValue);
+      featureFlagsState.flags['isBitcoinGeroSyncEnabled'] = newValue === true;
       // Mirror the live flip so the background picks it up on next login.
       persistFlagsForBackground();
     });
     featureFlagService.onFlagChange('isMidnightConvertEnabled', (newValue) => {
-      Vue.set(featureFlagsState.flags, 'isMidnightConvertEnabled', newValue);
+      featureFlagsState.flags['isMidnightConvertEnabled'] = newValue === true;
     });
     featureFlagService.onFlagChange('isGoogleWalletEnabled', (newValue) => {
-      Vue.set(featureFlagsState.flags, 'isGoogleWalletEnabled', newValue);
+      featureFlagsState.flags['isGoogleWalletEnabled'] = newValue === true;
     });
     featureFlagService.onFlagChange('isWalletConnectEnabled', (newValue) => {
-      Vue.set(featureFlagsState.flags, 'isWalletConnectEnabled', newValue);
+      featureFlagsState.flags['isWalletConnectEnabled'] = newValue === true;
       // Mirror the live flip so the background picks it up on next login/init.
       persistFlagsForBackground();
     });
     featureFlagService.onFlagChange('isCip45Enabled', (newValue) => {
-      Vue.set(featureFlagsState.flags, 'isCip45Enabled', newValue);
+      featureFlagsState.flags['isCip45Enabled'] = newValue === true;
       // Mirror the live flip so the background picks it up on next login/init.
       persistFlagsForBackground();
     });
     featureFlagService.onFlagChange('isLiveChatEnabled', (newValue) => {
-      Vue.set(featureFlagsState.flags, 'isLiveChatEnabled', newValue);
+      featureFlagsState.flags['isLiveChatEnabled'] = newValue === true;
     });
     featureFlagService.onFlagChange('isSubmitApiEnabled', (newValue) => {
-      Vue.set(featureFlagsState.flags, 'isSubmitApiEnabled', newValue === true);
+      featureFlagsState.flags['isSubmitApiEnabled'] = newValue === true;
+    });
+    featureFlagService.onFlagChange('isMidnightShieldedDeviceProvingEnabled', (newValue) => {
+      featureFlagsState.flags['isMidnightShieldedDeviceProvingEnabled'] = newValue === true;
+    });
+    featureFlagService.onFlagChange('isGeroProverEnabled', (newValue) => {
+      featureFlagsState.flags['isGeroProverEnabled'] = newValue === true;
+    });
+    featureFlagService.onFlagChange('isMidnightThreadedProvingEnabled', (newValue) => {
+      featureFlagsState.flags['isMidnightThreadedProvingEnabled'] = newValue === true;
+    });
+    featureFlagService.onFlagChange('isCip113Enabled', (newValue) => {
+      featureFlagsState.flags['isCip113Enabled'] = newValue === true;
+    });
+    featureFlagService.onFlagChange('isMidnightSponsoredFeesEnabled', (newValue) => {
+      featureFlagsState.flags['isMidnightSponsoredFeesEnabled'] = newValue === true;
+    });
+    featureFlagService.onFlagChange('isNftMarketEnabled', (newValue) => {
+      featureFlagsState.flags['isNftMarketEnabled'] = newValue === true;
+    });
+    featureFlagService.onFlagChange('isMultiAccountEnabled', (newValue) => {
+      featureFlagsState.flags['isMultiAccountEnabled'] = newValue === true;
+    });
+    featureFlagService.onFlagChange('isCardholderDetailsEnabled', (newValue) => {
+      featureFlagsState.flags['isCardholderDetailsEnabled'] = newValue !== false;
+    });
+    featureFlagService.onFlagChange('isAnnouncementsEnabled', (newValue) => {
+      featureFlagsState.flags['isAnnouncementsEnabled'] = newValue !== false;
     });
     featureFlagService.onFlagChange('isKeyEnvelopeV2Enabled', (newValue) => {
-      Vue.set(featureFlagsState.flags, 'isKeyEnvelopeV2Enabled', newValue === true);
+      featureFlagsState.flags['isKeyEnvelopeV2Enabled'] = newValue === true;
       // Mirror the live flip (on or off) so writers and the migration see it immediately.
       persistFlagsForBackground();
     });
     featureFlagService.onFlagChange('collateralTrustedDapps', (newValue) => {
-      Vue.set(featureFlagsState.flags, 'collateralTrustedDapps', Array.isArray(newValue) ? newValue : []);
+      featureFlagsState.flags['collateralTrustedDapps'] = Array.isArray(newValue) ? newValue : [];
       // Mirror the live change so the background collateral gate picks it up.
       persistFlagsForBackground();
     });
@@ -361,11 +479,12 @@ export const featureFlagsStore = {
   },
 
   /**
-   * Check if GoMining integration is enabled
+   * Check if GoMining integration is enabled. Driven by the gero-sync
+   * `isGoMiningEnabled` flag (default off); the Bitcoin pages also need
+   * `isBitcoinEnabled`.
    */
   isGoMiningEnabled(): boolean {
-    // Hard-pinned off for 2.7 (HIDE+GATE). Ignores remote LaunchDarkly flag.
-    return false;
+    return featureFlagsState.flags.isGoMiningEnabled;
   },
 
   /**
@@ -375,6 +494,14 @@ export const featureFlagsStore = {
    */
   isBitcoinEnabled(): boolean {
     return featureFlagsState.flags.isBitcoinEnabled;
+  },
+
+  /**
+   * Whether the Solana chain is available. Driven by the gero-sync `isSolanaEnabled`
+   * flag (default off), so Solana can ship dark and be turned on without a release.
+   */
+  isSolanaEnabled(): boolean {
+    return featureFlagsState.flags.isSolanaEnabled;
   },
 
   /**
@@ -563,17 +690,94 @@ export const featureFlagsStore = {
   },
 
   /**
+   * Prove Midnight private (shielded) sends on this device in Gero Cloud mode.
+   * Ships DARK (default false); see the flag's declaration.
+   */
+  isMidnightShieldedDeviceProvingEnabled(): boolean {
+    return featureFlagsState.flags.isMidnightShieldedDeviceProvingEnabled;
+  },
+
+  /**
+   * Offer Gero Prover, the desktop helper that makes Midnight proofs on this
+   * computer. Ships DARK (default false); see the flag's declaration.
+   */
+  isGeroProverEnabled(): boolean {
+    return featureFlagsState.flags.isGeroProverEnabled;
+  },
+
+  /**
+   * Prove in the browser on several processor threads, and offer "In this
+   * browser" as a way to prove on this computer. Ships DARK (default false);
+   * see the flag's declaration.
+   */
+  isMidnightThreadedProvingEnabled(): boolean {
+    return featureFlagsState.flags.isMidnightThreadedProvingEnabled;
+  },
+
+  /** Gero Card cardholder-details step; on unless the flag service says false. */
+  isCardholderDetailsEnabled(): boolean {
+    return featureFlagsState.flags.isCardholderDetailsEnabled;
+  },
+
+  /**
+   * Check if Gero's own Send of a CIP-113 programmable token is offered.
+   * Ships DARK (default false). Gates the UI only; Send also needs a network
+   * whose transfer scripts are configured (networks.resolveCip113TransferScripts).
+   */
+  isCip113Enabled(): boolean {
+    return featureFlagsState.flags.isCip113Enabled;
+  },
+
+  /**
+   * Whether the send screens offer Gero's fee station (Gero pays the DUST fee
+   * for an ADA staker). Ships DARK (default false). Gates the UI only; the
+   * offer also needs a network in MIDNIGHT_STATION_NETWORKS.
+   */
+  isMidnightSponsoredFeesEnabled(): boolean {
+    return featureFlagsState.flags.isMidnightSponsoredFeesEnabled;
+  },
+
+  /**
+   * Check if the NFT rescue is offered: finding listings and offers stuck at a closed
+   * marketplace's contracts and cancelling them (Cardano mainnet only).
+   * Ships DARK (default false). Gates the UI only; the background verifies every
+   * transaction it signs whatever this says.
+   */
+  isNftMarketEnabled(): boolean {
+    return featureFlagsState.flags.isNftMarketEnabled;
+  },
+
+  /**
+   * Check if broadcast announcements are shown (the bell's "From Gero" rows, the snackbar, the
+   * banner, the dialog and their settings). Default ON: a kill switch, off only on an explicit
+   * `false`. Gates the UI only; the background keeps fetching and verifying whatever this says.
+   */
+  isAnnouncementsEnabled(): boolean {
+    return featureFlagsState.flags.isAnnouncementsEnabled;
+  },
+
+  /**
+   * Check if multi-account (accounts #1..N of one device) is enabled.
+   * Ships DARK (default false). Gates the UI only.
+   */
+  isMultiAccountEnabled(): boolean {
+    return featureFlagsState.flags.isMultiAccountEnabled;
+  },
+
+  /**
    * Reset flags (disable all until re-initialized).
    */
   reset(): void {
-    Vue.set(featureFlagsState, 'flags', {
+    featureFlagsState.flags = {
       swapEnabled: false,
+      isTrezorWebUsbEnabled: false,
       isGeroCardEnabled: false,
       isBlogEnabled: false,
       isHelpCenterEnabled: false,
       isPhysicalCardOrderingEnabled: false,
       isGoMiningEnabled: false,
       isBitcoinEnabled: false,
+      isSolanaEnabled: false,
       isPoolOperatorEnabled: false,
       isGovernanceEnabled: false,
       isGovernanceVotingEnabled: false,
@@ -593,9 +797,18 @@ export const featureFlagsStore = {
       isCip45Enabled: CIP45_DEFAULT_ENABLED,
       isLiveChatEnabled: false,
       isSubmitApiEnabled: false,
+      isMidnightShieldedDeviceProvingEnabled: false,
+    isGeroProverEnabled: false,
+    isMidnightThreadedProvingEnabled: false,
+      isCip113Enabled: false,
+      isMidnightSponsoredFeesEnabled: false,
+      isNftMarketEnabled: false,
+      isMultiAccountEnabled: false,
+      isCardholderDetailsEnabled: true,
+      isAnnouncementsEnabled: true,
       isKeyEnvelopeV2Enabled: false,
       collateralTrustedDapps: [],
-    });
+    };
     featureFlagsState.isInitialized = false;
     featureFlagsState.isLoading = false;
   },

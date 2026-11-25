@@ -1,8 +1,8 @@
 <template>
   <BottomSheet
-    :value="isVisible"
+    :model-value="isVisible"
     variant="trust"
-    :height="(currentRequest?.method === 'enable' || currentRequest?.method === 'midnight_connect' || currentRequest?.method === 'wcSessionProposal') ? '70%' : '85%'"
+    :height="(currentRequest?.method === 'enable' || currentRequest?.method === 'midnight_connect' || currentRequest?.method === 'solana_connect' || currentRequest?.method === 'wcSessionProposal') ? '70%' : '85%'"
     @escape="onEscapeReject"
   >
     <div v-if="currentRequest" class="dapp-overlay">
@@ -12,7 +12,7 @@
           <span class="grey--text text-caption">
             {{ $t('miniGero.requestQueueIndicator', { current: 1, total: requestQueue.length + 1 }) }}
           </span>
-          <v-btn text x-small color="error" @click="rejectAll()">{{ $t('miniGero.rejectAll') }}</v-btn>
+          <v-btn variant="text" size="x-small" color="error" @click="rejectAll()">{{ $t('miniGero.rejectAll') }}</v-btn>
         </div>
         <div
           v-for="item in requestQueue"
@@ -23,7 +23,7 @@
             <span class="queue-strip-method">{{ queuedItemMethod(item) }}</span>
             <span class="queue-strip-domain">· {{ queuedItemDomain(item) }}</span>
           </span>
-          <v-btn icon x-small :aria-label="$t('miniGero.reject')" @click="rejectQueued(item.requestId)">
+          <v-btn icon variant="text" size="x-small" :aria-label="$t('miniGero.reject')" @click="rejectQueued(item.requestId)">
             <v-icon size="14" color="var(--g-text-3)">mdi-close</v-icon>
           </v-btn>
         </div>
@@ -34,7 +34,7 @@
            badge only appears off mainnet, so the common case stays quiet. -->
       <div v-if="loggedWallet" class="wallet-identity-strip mb-2">
         <v-icon size="13" color="rgba(255,255,255,0.45)" class="mr-1">mdi-wallet-outline</v-icon>
-        <span class="grey--text text-caption">{{ loggedWallet.name }}</span>
+        <span class="grey--text text-caption">{{ walletDisplayName(loggedWallet, geroStore.wallets) }}</span>
         <span v-if="loggedWallet.network !== Network.MAINNET" class="network-badge ml-2">{{ loggedWallet.network }}</span>
       </div>
 
@@ -45,6 +45,9 @@
         <v-icon size="13" color="warning" class="mr-1">mdi-picture-in-picture-top-right-outline</v-icon>
         <span class="warning--text text-caption">{{ $t('miniGero.embeddedIn', { site: embeddedInSite }) }}</span>
       </div>
+
+      <!-- WalletConnect requests: the domain below is the peer's own claim. -->
+      <WcVerifyNotice :verification="currentRequest.payload?.wcVerify" class="mb-2" />
 
       <!-- DApp Connect -->
       <div v-if="currentRequest.method === 'enable'" class="dapp-connect">
@@ -86,9 +89,11 @@
           </div>
         </div>
 
+        <ConnectAccountPicker v-model="connectAccountId" :accounts="connectAccounts" :logged-id="connectLoggedId" class="mb-4" />
+
         <div class="action-buttons">
-          <v-btn outlined rounded dark @click="reject()">{{ $t('miniGero.reject') }}</v-btn>
-          <v-btn class="geroButton" rounded depressed @click="approve(true)">
+          <v-btn variant="outlined" rounded theme="dark" @click="reject()">{{ $t('miniGero.reject') }}</v-btn>
+          <v-btn class="geroButton" rounded variant="flat" @click="approve(connectApproval())">
             {{ $t('miniGero.approve') }}
           </v-btn>
         </div>
@@ -135,7 +140,11 @@
         <TxApprovalIntents
           v-if="approvalSummary"
           :summary="approvalSummary"
-          :network-ack.sync="networkMismatchAck"
+          v-model:network-ack="networkMismatchAck"
+          v-model:foreign-value-ack="foreignValueAck"
+          v-model:market-ack="marketAck"
+          v-model:inputs-misreported-ack="inputsMisreportedAck"
+          :inputs-misreported="inputsMisreported"
           :primary-color="primaryColor"
         />
 
@@ -166,8 +175,8 @@
               v-model="cip113OutgoingAck"
               color="error"
               hide-details
-              dark
-              dense
+              theme="dark"
+              density="compact"
               class="mt-2"
               :label="$t('cip113Sign.outgoingAck')"
             />
@@ -186,8 +195,8 @@
               v-model="decodeFailedAck"
               color="error"
               hide-details
-              dark
-              dense
+              theme="dark"
+              density="compact"
               class="mt-2"
               :label="$t('signTx.decodeFailedAck')"
             />
@@ -205,8 +214,8 @@
               v-model="highRiskAck"
               color="error"
               hide-details
-              dark
-              dense
+              theme="dark"
+              density="compact"
               class="mt-2"
               :label="$t('signTx.highRiskAck')"
             />
@@ -231,11 +240,11 @@
             v-model="spendingPassword"
             :type="showPassword ? 'text' : 'password'"
             :label="$t('miniGero.spendingPassword')"
-            :append-icon="showPassword ? 'mdi-eye' : 'mdi-eye-off'"
+            :append-inner-icon="showPassword ? 'mdi-eye' : 'mdi-eye-off'"
             :error-messages="signError"
-            outlined dense dark
+            variant="outlined" density="compact" theme="dark"
             class="password-input"
-            @click:append="showPassword = !showPassword"
+            @click:append-inner="showPassword = !showPassword"
             @keyup.enter="signNormal"
           />
           <!-- MPC (Google) wallet: nothing to enter — signs with the session-cached
@@ -263,9 +272,9 @@
                 icon-left="mdi-usb"
                 :text-right="$t('wallet.bluetooth')"
                 icon-right="mdi-bluetooth"
-                :value="isBT"
+                :model-value="isBT"
                 :disabled="signing"
-                @input="isBT = $event"
+                @update:model-value="isBT = $event"
               />
             </div>
           </div>
@@ -334,16 +343,16 @@
             v-model="spendingPassword"
             :type="showPassword ? 'text' : 'password'"
             :label="$t('miniGero.spendingPassword')"
-            :append-icon="showPassword ? 'mdi-eye' : 'mdi-eye-off'"
+            :append-inner-icon="showPassword ? 'mdi-eye' : 'mdi-eye-off'"
             :error-messages="signError"
-            outlined dense dark
+            variant="outlined" density="compact" theme="dark"
             class="password-input"
-            @click:append="showPassword = !showPassword"
+            @click:append-inner="showPassword = !showPassword"
             @keyup.enter="signDataNormal"
           />
           <div class="action-buttons">
-            <v-btn outlined rounded dark @click="rejectSign">{{ $t('miniGero.reject') }}</v-btn>
-            <v-btn class="geroButton" rounded depressed :loading="signing" :disabled="!spendingPassword || signDataDecodeError" @click="signDataNormal">
+            <v-btn variant="outlined" rounded theme="dark" @click="rejectSign">{{ $t('miniGero.reject') }}</v-btn>
+            <v-btn class="geroButton" rounded variant="flat" :loading="signing" :disabled="!spendingPassword || signDataDecodeError" @click="signDataNormal">
               {{ $t('miniGero.sign') }}
             </v-btn>
           </div>
@@ -353,8 +362,8 @@
         <template v-else-if="isMpcWallet">
           <p v-if="signError" class="error--text text-caption text-center mb-2 mt-3">{{ signError }}</p>
           <div class="action-buttons">
-            <v-btn outlined rounded dark @click="rejectSign">{{ $t('miniGero.reject') }}</v-btn>
-            <v-btn class="geroButton" rounded depressed :loading="signing" :disabled="!!signDataDecodeError" @click="signDataNormal">
+            <v-btn variant="outlined" rounded theme="dark" @click="rejectSign">{{ $t('miniGero.reject') }}</v-btn>
+            <v-btn class="geroButton" rounded variant="flat" :loading="signing" :disabled="!!signDataDecodeError" @click="signDataNormal">
               {{ $t('miniGero.sign') }}
             </v-btn>
           </div>
@@ -365,8 +374,8 @@
           <p class="grey--text text-body-2 text-center mb-2 mt-3">{{ $t('miniGero.passKeyRequired') }}</p>
           <p v-if="signError" class="error--text text-caption text-center mb-2">{{ signError }}</p>
           <div class="action-buttons">
-            <v-btn outlined rounded dark @click="rejectSign">{{ $t('miniGero.reject') }}</v-btn>
-            <v-btn class="geroButton" rounded depressed :loading="signing" :disabled="signDataDecodeError" @click="signDataPrf">
+            <v-btn variant="outlined" rounded theme="dark" @click="rejectSign">{{ $t('miniGero.reject') }}</v-btn>
+            <v-btn class="geroButton" rounded variant="flat" :loading="signing" :disabled="signDataDecodeError" @click="signDataPrf">
               {{ $t('miniGero.sign') }}
             </v-btn>
           </div>
@@ -380,8 +389,8 @@
           </div>
           <p v-if="signError" class="error--text text-caption text-center mb-2">{{ signError }}</p>
           <div class="action-buttons">
-            <v-btn outlined rounded dark @click="rejectSign">{{ $t('miniGero.reject') }}</v-btn>
-            <v-btn class="geroButton" rounded depressed :loading="signing" :disabled="signDataDecodeError" @click="signDataHw">
+            <v-btn variant="outlined" rounded theme="dark" @click="rejectSign">{{ $t('miniGero.reject') }}</v-btn>
+            <v-btn class="geroButton" rounded variant="flat" :loading="signing" :disabled="signDataDecodeError" @click="signDataHw">
               {{ $t('miniGero.sign') }}
             </v-btn>
           </div>
@@ -395,8 +404,8 @@
           </div>
           <p v-if="signError" class="error--text text-caption text-center mb-2">{{ signError }}</p>
           <div class="action-buttons">
-            <v-btn outlined rounded dark @click="rejectSign">{{ $t('miniGero.reject') }}</v-btn>
-            <v-btn class="geroButton" rounded depressed :loading="signing" :disabled="signDataDecodeError" @click="signDataHw">
+            <v-btn variant="outlined" rounded theme="dark" @click="rejectSign">{{ $t('miniGero.reject') }}</v-btn>
+            <v-btn class="geroButton" rounded variant="flat" :loading="signing" :disabled="signDataDecodeError" @click="signDataHw">
               {{ $t('miniGero.sign') }}
             </v-btn>
           </div>
@@ -410,8 +419,8 @@
           </div>
           <p v-if="signError" class="error--text text-caption text-center mb-2">{{ signError }}</p>
           <div class="action-buttons">
-            <v-btn outlined rounded dark @click="rejectSign">{{ $t('miniGero.reject') }}</v-btn>
-            <v-btn class="geroButton" rounded depressed :loading="signing" :disabled="signDataDecodeError" @click="signDataKeystone">
+            <v-btn variant="outlined" rounded theme="dark" @click="rejectSign">{{ $t('miniGero.reject') }}</v-btn>
+            <v-btn class="geroButton" rounded variant="flat" :loading="signing" :disabled="signDataDecodeError" @click="signDataKeystone">
               {{ $t('miniGero.sign') }}
             </v-btn>
           </div>
@@ -421,8 +430,8 @@
         <template v-else>
           <p v-if="signError" class="error--text text-caption text-center mb-2">{{ signError }}</p>
           <div class="action-buttons">
-            <v-btn outlined rounded dark @click="rejectSign">{{ $t('miniGero.reject') }}</v-btn>
-            <v-btn class="geroButton" rounded depressed :loading="signing" :disabled="signDataDecodeError" @click="signDataNormal">
+            <v-btn variant="outlined" rounded theme="dark" @click="rejectSign">{{ $t('miniGero.reject') }}</v-btn>
+            <v-btn class="geroButton" rounded variant="flat" :loading="signing" :disabled="signDataDecodeError" @click="signDataNormal">
               {{ $t('miniGero.sign') }}
             </v-btn>
           </div>
@@ -442,27 +451,19 @@
           </div>
         </div>
 
-        <div v-if="btcPsbtInfo" class="tx-intents mb-3">
-          <div class="tx-intent-row">
-            <span class="grey--text text-caption">{{ $t('bitcoin.inputs') }}</span>
-            <span class="white--text text-caption ml-auto">{{ btcPsbtInfo.inputs }}</span>
-          </div>
-          <div class="tx-intent-row">
-            <span class="grey--text text-caption">{{ $t('bitcoin.outputs') }}</span>
-            <span class="white--text text-caption ml-auto">{{ btcPsbtInfo.outputs }}</span>
-          </div>
-        </div>
+        <!-- Every output, the fee, the total and the inputs this wallet signs (same card as the popup) -->
+        <BitcoinPsbtReview :review="btcPsbtReview" class="mb-3" />
 
         <template v-if="(walletType === WalletType.Normal || walletType === WalletType.Google) && !isPrfWallet">
           <v-text-field
             v-model="spendingPassword"
             :type="showPassword ? 'text' : 'password'"
             :label="$t('miniGero.spendingPassword')"
-            :append-icon="showPassword ? 'mdi-eye' : 'mdi-eye-off'"
+            :append-inner-icon="showPassword ? 'mdi-eye' : 'mdi-eye-off'"
             :error-messages="signError"
-            outlined dense dark
+            variant="outlined" density="compact" theme="dark"
             class="password-input"
-            @click:append="showPassword = !showPassword"
+            @click:append-inner="showPassword = !showPassword"
             @keyup.enter="signBtcPsbtNormal"
           />
         </template>
@@ -491,9 +492,10 @@
           </div>
         </div>
 
-        <v-chip x-small color="orange darken-2" text-color="white" class="mb-2">
+        <!-- The signature scheme, named like a transaction tag (neutral, not painted) -->
+        <span class="btc-scheme-tag mb-2">
           {{ btcMessageSigningType === 'bip322-simple' ? 'BIP-322' : 'ECDSA' }}
-        </v-chip>
+        </span>
         <div class="sign-data-message">
           <p class="white--text text-caption" style="word-break: break-all;">{{ btcMessageText }}</p>
         </div>
@@ -503,16 +505,16 @@
             v-model="spendingPassword"
             :type="showPassword ? 'text' : 'password'"
             :label="$t('miniGero.spendingPassword')"
-            :append-icon="showPassword ? 'mdi-eye' : 'mdi-eye-off'"
+            :append-inner-icon="showPassword ? 'mdi-eye' : 'mdi-eye-off'"
             :error-messages="signError"
-            outlined dense dark
+            variant="outlined" density="compact" theme="dark"
             class="password-input"
-            @click:append="showPassword = !showPassword"
+            @click:append-inner="showPassword = !showPassword"
             @keyup.enter="signBtcMessageNormal"
           />
           <div class="action-buttons">
-            <v-btn outlined rounded dark @click="rejectSign">{{ $t('miniGero.reject') }}</v-btn>
-            <v-btn class="geroButton" rounded depressed :loading="signing" :disabled="!spendingPassword" @click="signBtcMessageNormal">
+            <v-btn variant="outlined" rounded theme="dark" @click="rejectSign">{{ $t('miniGero.reject') }}</v-btn>
+            <v-btn class="geroButton" rounded variant="flat" :loading="signing" :disabled="!spendingPassword" @click="signBtcMessageNormal">
               {{ $t('miniGero.sign') }}
             </v-btn>
           </div>
@@ -521,8 +523,8 @@
           <p class="grey--text text-body-2 text-center mb-2">{{ $t('miniGero.passKeyRequired') }}</p>
           <p v-if="signError" class="error--text text-caption text-center mb-2">{{ signError }}</p>
           <div class="action-buttons">
-            <v-btn outlined rounded dark @click="rejectSign">{{ $t('miniGero.reject') }}</v-btn>
-            <v-btn class="geroButton" rounded depressed :loading="signing" @click="runBtcPrf(signBtcMessagePrf)">
+            <v-btn variant="outlined" rounded theme="dark" @click="rejectSign">{{ $t('miniGero.reject') }}</v-btn>
+            <v-btn class="geroButton" rounded variant="flat" :loading="signing" @click="runBtcPrf(signBtcMessagePrf)">
               {{ $t('miniGero.sign') }}
             </v-btn>
           </div>
@@ -533,7 +535,7 @@
         <template v-else>
           <p class="grey--text text-body-2 text-center mb-2 mt-3">{{ $t('bitcoin.hardwareMessageSigningNotSupported') }}</p>
           <div class="action-buttons">
-            <v-btn outlined rounded dark block @click="rejectSign">{{ $t('miniGero.reject') }}</v-btn>
+            <v-btn variant="outlined" rounded theme="dark" block @click="rejectSign">{{ $t('miniGero.reject') }}</v-btn>
           </div>
         </template>
       </div>
@@ -568,12 +570,170 @@
           </div>
         </div>
 
+        <ConnectAccountPicker v-model="connectAccountId" :accounts="connectAccounts" :logged-id="connectLoggedId" class="mb-4" />
+
         <div class="action-buttons">
-          <v-btn outlined rounded dark @click="rejectMidnightConnect">{{ $t('miniGero.reject') }}</v-btn>
-          <v-btn class="geroButton" rounded depressed @click="approveMidnightConnect">
+          <v-btn variant="outlined" rounded theme="dark" @click="rejectMidnightConnect">{{ $t('miniGero.reject') }}</v-btn>
+          <v-btn class="geroButton" rounded variant="flat" @click="approveMidnightConnect">
             {{ $t('miniGero.approve') }}
           </v-btn>
         </div>
+      </div>
+
+      <!-- Solana: Connect (Wallet Standard standard:connect) -->
+      <div v-else-if="currentRequest.method === 'solana_connect'" class="dapp-connect">
+        <div class="dapp-identity mb-4">
+          <div class="favicon-wrapper">
+            <img :src="faviconUrl" class="favicon-img" @error="onFaviconError" v-if="!faviconFailed" />
+            <v-icon v-else size="32" :color="primaryColor">mdi-web</v-icon>
+          </div>
+          <div class="dapp-domain-info">
+            <h3 class="white--text text-subtitle-1 font-weight-bold mb-0">{{ $t('miniGero.connectRequest') }}</h3>
+            <span class="dapp-url"><span class="dapp-sub">{{ splitHost(enableDomain).sub }}</span><b class="dapp-root">{{ splitHost(enableDomain).root }}</b></span>
+          </div>
+        </div>
+
+        <div v-if="splitHost(enableDomain).suspicious" class="suspicious-host mb-3">
+          <v-icon size="14" color="warning" class="mr-1">mdi-alert-outline</v-icon>
+          <span class="t-caption">{{ $t('dapp.suspiciousHostname') }}</span>
+        </div>
+
+        <div class="permissions-section mb-4">
+          <p class="t-label mb-2">{{ $t('navigation.allowTheSiteTo') }}</p>
+          <div class="permission-row">
+            <v-icon size="14" class="permission-check">mdi-check</v-icon>
+            <span class="t-body-sm">{{ $t('solana.dapp.seeAddress') }}</span>
+          </div>
+          <div class="permission-row">
+            <v-icon size="14" class="permission-check">mdi-check</v-icon>
+            <span class="t-body-sm">{{ $t('solana.dapp.askToSign') }}</span>
+          </div>
+        </div>
+
+        <ConnectAccountPicker v-model="connectAccountId" :accounts="connectAccounts" :logged-id="connectLoggedId" class="mb-4" />
+
+        <div class="action-buttons">
+          <v-btn variant="outlined" rounded theme="dark" @click="rejectSolanaConnect">{{ $t('miniGero.reject') }}</v-btn>
+          <v-btn class="geroButton" rounded variant="flat" @click="approveSolanaConnect">
+            {{ $t('miniGero.approve') }}
+          </v-btn>
+        </div>
+      </div>
+
+      <!-- Solana: Sign Message (solana:signMessage) and Sign in with Solana (solana:signIn). Both sign
+           the exact text the worker checked (solanaSignMessage.ts refuses anything that is a
+           transaction; a sign-in's text is the worker's own SIWS message, solanaSignIn.ts). Signing
+           in also connects a site that was not connected. -->
+      <div v-else-if="currentRequest.method === 'solana_signMessage' || currentRequest.method === 'solana_signIn'" class="dapp-sign-data">
+        <div class="dapp-identity mb-4">
+          <div class="favicon-wrapper">
+            <img :src="faviconUrl" class="favicon-img" @error="onFaviconError" v-if="!faviconFailed" />
+            <v-icon v-else size="32" :color="primaryColor">{{ isSolanaSignIn ? 'mdi-login' : 'mdi-file-sign' }}</v-icon>
+          </div>
+          <div class="dapp-domain-info">
+            <h3 class="white--text text-subtitle-1 font-weight-bold mb-0">{{ $t(isSolanaSignIn ? 'solana.dapp.signInTitle' : 'solana.dapp.signMessageTitle') }}</h3>
+            <span class="dapp-url"><span class="dapp-sub">{{ splitHost(signDataDomain).sub }}</span><b class="dapp-root">{{ splitHost(signDataDomain).root }}</b></span>
+          </div>
+        </div>
+
+        <div v-if="isSolanaSignIn && splitHost(signDataDomain).suspicious" class="suspicious-host mb-3">
+          <v-icon size="14" color="warning" class="mr-1">mdi-alert-outline</v-icon>
+          <span class="t-caption">{{ $t('dapp.suspiciousHostname') }}</span>
+        </div>
+
+        <div class="sign-data-message">
+          <p v-if="!solanaMessage || (isSolanaSignIn && solanaMessage.kind !== 'text')" class="decode-error text-caption">{{ $t('solana.dapp.messageUnreadable') }}</p>
+          <p v-else-if="solanaMessage.kind === 'text'" class="white--text text-caption" style="word-break: break-word;">{{ solanaMessage.text }}</p>
+          <template v-else>
+            <p class="warning--text text-caption mb-1">{{ $t('solana.dapp.messageNotText') }}</p>
+            <p class="white--text text-caption g-mono" style="word-break: break-all;">{{ solanaMessage.hex }}</p>
+          </template>
+        </div>
+        <p v-if="isSolanaSignIn && currentRequest.payload?.connects === true" class="grey--text text-caption mb-1">{{ $t('solana.dapp.signInConnects') }}</p>
+        <p class="grey--text text-caption mb-3">{{ $t('solana.dapp.messageSendsNothing') }}</p>
+
+        <SolanaSignControls
+          v-model:password="spendingPassword"
+          :wallet-type="walletType"
+          :is-prf-wallet="isPrfWallet"
+          :signing="signing"
+          :sign-error="signError"
+          :can-sign="!!solanaMessage && (!isSolanaSignIn || solanaMessage.kind === 'text')"
+          :sign-label="$t(isSolanaSignIn ? 'solana.dapp.signInTitle' : 'miniGero.sign')"
+          :unsupported-text="$t(solanaIsHardware ? 'solana.hardware.cannotSignMessage' : 'solana.dapp.walletTypeUnsupported')"
+          :hardware="solanaHw.canSign('message')"
+          @sign-password="signSolanaMessageNormal"
+          @sign-prf="signSolanaMessagePrf"
+          @sign-hardware="signSolanaMessageHardware"
+          @reject="rejectSolanaSignMessage"
+        />
+      </div>
+
+      <!-- Solana: Sign (and send) Transaction (Wallet Standard solana:signTransaction / signAndSendTransaction).
+           Everything here is the worker's own decoding and simulation of the dApp's bytes (solanaDappTx.ts). -->
+      <div v-else-if="currentRequest.method === 'solana_signTransaction'" class="dapp-sign-data">
+        <div class="dapp-identity mb-4">
+          <div class="favicon-wrapper">
+            <img :src="faviconUrl" class="favicon-img" @error="onFaviconError" v-if="!faviconFailed" />
+            <v-icon v-else size="32" :color="primaryColor">mdi-file-sign</v-icon>
+          </div>
+          <div class="dapp-domain-info">
+            <h3 class="white--text text-subtitle-1 font-weight-bold mb-0">{{ $t('solana.dapp.signTxTitle') }}</h3>
+            <span class="dapp-url"><span class="dapp-sub">{{ splitHost(signDataDomain).sub }}</span><b class="dapp-root">{{ splitHost(signDataDomain).root }}</b></span>
+          </div>
+        </div>
+
+        <template v-if="solanaTxPreview">
+          <div v-for="row in solanaTxWarnings" :key="row.key" :class="['solana-tx-warning', 'mb-2', row.critical ? 'solana-tx-warning--critical' : '']">
+            <v-icon size="16" :color="row.critical ? 'error' : 'warning'" class="mr-2">{{ row.critical ? 'mdi-alert-octagon-outline' : 'mdi-alert-outline' }}</v-icon>
+            <span class="t-body-sm">{{ $t(row.key) }}</span>
+          </div>
+
+          <p class="t-label mb-1 mt-3">{{ $t('solana.dapp.balanceChanges') }}</p>
+          <div class="sign-data-message mb-3">
+            <p v-if="!solanaTxPreview.simulated" class="grey--text text-caption mb-0">{{ $t('solana.dapp.changesUnknown') }}</p>
+            <p v-else-if="!solanaTxChanges.length" class="grey--text text-caption mb-0">{{ $t('solana.dapp.noBalanceChange') }}</p>
+            <div v-for="row in solanaTxChanges" :key="row.asset" class="solana-tx-row">
+              <a v-if="!row.isSol" :href="solanaMintUrl(row.asset) || undefined" target="_blank" rel="noopener noreferrer" class="g-mono text-caption" :title="row.asset">{{ shortSolanaId(row.asset) }}</a>
+              <span v-else class="text-caption">SOL</span>
+              <span :class="['g-num', 'text-caption', row.direction === 'in' ? 'delta-up' : 'delta-down']">{{ row.amount }}</span>
+            </div>
+          </div>
+
+          <div class="solana-tx-row mb-1">
+            <span class="grey--text text-caption">{{ $t('signTx.networkFee') }}</span>
+            <span class="g-num text-caption">{{ solanaTxPreview.feePayerIsWallet ? solanaTxFee : $t('solana.dapp.feePaidBySite') }}</span>
+          </div>
+          <div class="solana-tx-row mb-3">
+            <span class="grey--text text-caption">{{ $t('solana.dapp.programs') }}</span>
+            <span class="text-caption text-right">{{ solanaTxPrograms }}</span>
+          </div>
+          <p v-if="solanaTxMode === 'signAndSend'" class="grey--text text-caption mb-3">{{ $t('solana.dapp.sendNote') }}</p>
+
+          <v-checkbox
+            v-if="solanaTxPreview.requiresAcknowledgement"
+            v-model="solanaTxAcknowledged"
+            :label="$t('solana.dapp.acknowledge')"
+            density="compact" hide-details color="error" class="mb-3"
+          />
+        </template>
+        <p v-else class="decode-error text-caption">{{ $t('solana.dapp.txUnreadable') }}</p>
+
+        <SolanaSignControls
+          v-model:password="spendingPassword"
+          :wallet-type="walletType"
+          :is-prf-wallet="isPrfWallet"
+          :signing="signing"
+          :sign-error="signError"
+          :can-sign="solanaTxCanSign"
+          :sign-label="$t('miniGero.sign')"
+          :unsupported-text="$t('solana.dapp.walletTypeUnsupportedTx')"
+          :hardware="solanaHw.canSign('transaction')"
+          @sign-password="signSolanaTransactionNormal"
+          @sign-prf="signSolanaTransactionPrf"
+          @sign-hardware="signSolanaTransactionHardware"
+          @reject="rejectSolanaTransaction"
+        />
       </div>
 
       <!-- Midnight: Sign Data (DApp Connector signData()) -->
@@ -608,19 +768,19 @@
             v-model="spendingPassword"
             :type="showPassword ? 'text' : 'password'"
             :label="$t('miniGero.spendingPassword')"
-            :append-icon="showPassword ? 'mdi-eye' : 'mdi-eye-off'"
+            :append-inner-icon="showPassword ? 'mdi-eye' : 'mdi-eye-off'"
             :error-messages="signError"
-            outlined dense dark
+            variant="outlined" density="compact" theme="dark"
             class="password-input"
-            @click:append="showPassword = !showPassword"
+            @click:append-inner="showPassword = !showPassword"
             @keyup.enter="signMidnightDataNormal"
           />
           <div class="action-buttons">
-            <v-btn outlined rounded dark @click="rejectMidnightSignData">{{ $t('miniGero.reject') }}</v-btn>
+            <v-btn variant="outlined" rounded theme="dark" @click="rejectMidnightSignData">{{ $t('miniGero.reject') }}</v-btn>
             <v-btn
               class="geroButton"
               rounded
-              depressed
+              variant="flat"
               :loading="signing"
               :disabled="!spendingPassword || !!midnightSignDataDecodeError"
               @click="signMidnightDataNormal"
@@ -634,11 +794,11 @@
           <p class="grey--text text-body-2 text-center mb-2 mt-3">{{ $t('miniGero.passKeyRequired') }}</p>
           <p v-if="signError" class="error--text text-caption text-center mb-2">{{ signError }}</p>
           <div class="action-buttons">
-            <v-btn outlined rounded dark @click="rejectMidnightSignData">{{ $t('miniGero.reject') }}</v-btn>
+            <v-btn variant="outlined" rounded theme="dark" @click="rejectMidnightSignData">{{ $t('miniGero.reject') }}</v-btn>
             <v-btn
               class="geroButton"
               rounded
-              depressed
+              variant="flat"
               :loading="signing"
               :disabled="!!midnightSignDataDecodeError"
               @click="signMidnightDataPrf"
@@ -653,7 +813,7 @@
         <template v-else>
           <p class="grey--text text-body-2 text-center mb-2 mt-3">{{ $t('midnight.connector.walletTypeUnsupported') }}</p>
           <div class="action-buttons">
-            <v-btn outlined rounded dark block @click="rejectMidnightSignData">{{ $t('miniGero.reject') }}</v-btn>
+            <v-btn variant="outlined" rounded theme="dark" block @click="rejectMidnightSignData">{{ $t('miniGero.reject') }}</v-btn>
           </div>
         </template>
       </div>
@@ -698,7 +858,8 @@
             <v-icon size="14" color="warning" class="mr-1">mdi-alert-outline</v-icon>
             <span class="warning--text text-caption">{{ $t('midnight.send.dustResetWarning') }}</span>
           </div>
-          <p class="grey--text text-caption mt-2 mb-0">{{ $t('midnight.connector.transferFeesNote') }}</p>
+          <!-- No DUST fee while sends are paused: nothing is sent. -->
+          <p v-if="!midnightWritesPaused" class="grey--text text-caption mt-2 mb-0">{{ $t('midnight.connector.transferFeesNote') }}</p>
           <!-- Who proves this transfer: the user's own setting, never silently Gero Cloud. -->
           <div class="d-flex align-start mt-2" data-testid="midnight-transfer-prover">
             <v-icon size="14" color="var(--g-text-3)" class="mr-1">mdi-shield-key-outline</v-icon>
@@ -706,24 +867,35 @@
           </div>
         </div>
 
-        <template v-if="(walletType === WalletType.Normal || walletType === WalletType.Google) && !isPrfWallet">
+        <!-- Sends on this network are paused (midnightWriteGate.ts): the reason in place
+             of Approve, no password or PassKey. Closing tells the dapp why. -->
+        <template v-if="midnightWritesPaused">
+          <GNote icon="mdi-pause-circle-outline" role="status" class="mb-2 mt-3" data-testid="midnight-writes-paused">
+            {{ midnightWritesPausedReason }}
+          </GNote>
+          <div class="action-buttons">
+            <GButton tier="secondary" block @click="declineMidnightWhilePaused()">{{ $t('common.close') }}</GButton>
+          </div>
+        </template>
+
+        <template v-else-if="(walletType === WalletType.Normal || walletType === WalletType.Google) && !isPrfWallet">
           <v-text-field
             v-model="spendingPassword"
             :type="showPassword ? 'text' : 'password'"
             :label="$t('miniGero.spendingPassword')"
-            :append-icon="showPassword ? 'mdi-eye' : 'mdi-eye-off'"
+            :append-inner-icon="showPassword ? 'mdi-eye' : 'mdi-eye-off'"
             :error-messages="signError"
-            outlined dense dark
+            variant="outlined" density="compact" theme="dark"
             class="password-input"
-            @click:append="showPassword = !showPassword"
+            @click:append-inner="showPassword = !showPassword"
             @keyup.enter="signMidnightTransferNormal"
           />
           <div class="action-buttons">
-            <v-btn outlined rounded dark @click="rejectMidnightMakeTransfer">{{ $t('miniGero.reject') }}</v-btn>
+            <v-btn variant="outlined" rounded theme="dark" @click="rejectMidnightMakeTransfer">{{ $t('miniGero.reject') }}</v-btn>
             <v-btn
               class="geroButton"
               rounded
-              depressed
+              variant="flat"
               :loading="signing"
               :disabled="!spendingPassword"
               @click="signMidnightTransferNormal"
@@ -737,11 +909,11 @@
           <p class="grey--text text-body-2 text-center mb-2 mt-3">{{ $t('miniGero.passKeyRequired') }}</p>
           <p v-if="signError" class="error--text text-caption text-center mb-2">{{ signError }}</p>
           <div class="action-buttons">
-            <v-btn outlined rounded dark @click="rejectMidnightMakeTransfer">{{ $t('miniGero.reject') }}</v-btn>
+            <v-btn variant="outlined" rounded theme="dark" @click="rejectMidnightMakeTransfer">{{ $t('miniGero.reject') }}</v-btn>
             <v-btn
               class="geroButton"
               rounded
-              depressed
+              variant="flat"
               :loading="signing"
               @click="signMidnightTransferPrf"
             >
@@ -754,7 +926,7 @@
         <template v-else>
           <p class="grey--text text-body-2 text-center mb-2 mt-3">{{ $t('midnight.connector.walletTypeUnsupported') }}</p>
           <div class="action-buttons">
-            <v-btn outlined rounded dark block @click="rejectMidnightMakeTransfer">{{ $t('miniGero.reject') }}</v-btn>
+            <v-btn variant="outlined" rounded theme="dark" block @click="rejectMidnightMakeTransfer">{{ $t('miniGero.reject') }}</v-btn>
           </div>
         </template>
       </div>
@@ -767,43 +939,67 @@
             <v-icon v-else size="32" :color="primaryColor">mdi-scale-balance</v-icon>
           </div>
           <div class="dapp-domain-info">
-            <h3 class="white--text text-subtitle-1 font-weight-bold mb-0">{{ $t('midnight.connector.balanceTitle') }}</h3>
+            <h3 class="white--text text-subtitle-1 font-weight-bold mb-0">{{ $t(balanceIsSealed ? 'midnight.connector.sealedTitle' : 'midnight.connector.balanceTitle') }}</h3>
             <span class="dapp-url"><span class="dapp-sub">{{ splitHost(makeTransferDomain).sub }}</span><b class="dapp-root">{{ splitHost(makeTransferDomain).root }}</b></span>
           </div>
         </div>
 
         <div class="sign-data-message">
-          <p class="grey--text text-caption mb-3">{{ $t('midnight.connector.balanceBody') }}</p>
+          <p class="grey--text text-caption mb-3">{{ $t(balanceIsSealed ? 'midnight.connector.sealedBody' : 'midnight.connector.balanceBody') }}</p>
           <div v-for="(c, i) in balanceContributions" :key="i" class="d-flex justify-space-between mb-2">
-            <span class="grey--text text-caption">{{ $t('common.amount') }}</span>
+            <span class="grey--text text-caption">{{ $t(balanceIsSealed ? 'midnight.connector.intentGive' : 'common.amount') }}</span>
             <span class="white--text text-caption font-weight-bold">{{ contributionDisplay(c) }} {{ contributionTicker(c) }}</span>
           </div>
+          <div v-for="(r, i) in balanceReceives" :key="'recv' + i" class="d-flex justify-space-between mb-2" data-testid="midnight-balance-receive">
+            <span class="grey--text text-caption">{{ $t('copilot.swap.youReceive') }}</span>
+            <span class="white--text text-caption font-weight-bold">{{ contributionDisplay(r) }} {{ contributionTicker(r) }}</span>
+          </div>
           <p v-if="balanceContributions.length === 0" class="grey--text text-caption mb-2">{{ $t('midnight.connector.balanceNothing') }}</p>
+          <template v-if="balancePayments.length">
+            <p class="grey--text text-caption mt-3 mb-1">{{ $t('midnight.balanceReview.paymentsHeading') }}</p>
+            <div v-for="(p, i) in balancePayments" :key="'pay' + i" class="mb-2" data-testid="midnight-balance-payment">
+              <div class="d-flex justify-space-between">
+                <span class="grey--text text-caption">{{ $t('common.amount') }}</span>
+                <span class="white--text text-caption font-weight-bold">{{ contributionDisplay(p) }} {{ contributionTicker(p) }}</span>
+              </div>
+              <span class="grey--text text-caption g-mono" style="word-break: break-all;">{{ p.recipient }}</span>
+            </div>
+          </template>
           <div class="d-flex align-start mt-2">
             <v-icon size="14" color="var(--g-text-3)" class="mr-1">mdi-eye-outline</v-icon>
             <span class="grey--text text-caption">{{ $t('midnight.send.publicTxNote') }}</span>
           </div>
-          <p class="grey--text text-caption mt-2 mb-0">{{ $t('midnight.connector.transferFeesNote') }}</p>
+          <p v-if="!midnightWritesPaused" class="grey--text text-caption mt-2 mb-0">{{ $t('midnight.connector.transferFeesNote') }}</p>
         </div>
 
-        <template v-if="(walletType === WalletType.Normal || walletType === WalletType.Google) && !isPrfWallet">
+        <!-- Same pause as makeTransfer above. -->
+        <template v-if="midnightWritesPaused">
+          <GNote icon="mdi-pause-circle-outline" role="status" class="mb-2 mt-3" data-testid="midnight-writes-paused">
+            {{ midnightWritesPausedReason }}
+          </GNote>
+          <div class="action-buttons">
+            <GButton tier="secondary" block @click="declineMidnightWhilePaused()">{{ $t('common.close') }}</GButton>
+          </div>
+        </template>
+
+        <template v-else-if="(walletType === WalletType.Normal || walletType === WalletType.Google) && !isPrfWallet">
           <v-text-field
             v-model="spendingPassword"
             :type="showPassword ? 'text' : 'password'"
             :label="$t('miniGero.spendingPassword')"
-            :append-icon="showPassword ? 'mdi-eye' : 'mdi-eye-off'"
+            :append-inner-icon="showPassword ? 'mdi-eye' : 'mdi-eye-off'"
             :error-messages="signError"
-            outlined dense dark
+            variant="outlined" density="compact" theme="dark"
             class="password-input"
-            @click:append="showPassword = !showPassword"
+            @click:append-inner="showPassword = !showPassword"
             @keyup.enter="signMidnightBalanceNormal"
           />
           <div class="action-buttons">
-            <v-btn outlined rounded dark @click="rejectMidnightBalance">{{ $t('miniGero.reject') }}</v-btn>
+            <v-btn variant="outlined" rounded theme="dark" @click="rejectMidnightBalance">{{ $t('miniGero.reject') }}</v-btn>
             <v-btn
               class="geroButton"
               rounded
-              depressed
+              variant="flat"
               :loading="signing"
               :disabled="!spendingPassword"
               @click="signMidnightBalanceNormal"
@@ -817,11 +1013,11 @@
           <p class="grey--text text-body-2 text-center mb-2 mt-3">{{ $t('miniGero.passKeyRequired') }}</p>
           <p v-if="signError" class="error--text text-caption text-center mb-2">{{ signError }}</p>
           <div class="action-buttons">
-            <v-btn outlined rounded dark @click="rejectMidnightBalance">{{ $t('miniGero.reject') }}</v-btn>
+            <v-btn variant="outlined" rounded theme="dark" @click="rejectMidnightBalance">{{ $t('miniGero.reject') }}</v-btn>
             <v-btn
               class="geroButton"
               rounded
-              depressed
+              variant="flat"
               :loading="signing"
               @click="signMidnightBalancePrf"
             >
@@ -834,7 +1030,124 @@
         <template v-else>
           <p class="grey--text text-body-2 text-center mb-2 mt-3">{{ $t('midnight.connector.walletTypeUnsupported') }}</p>
           <div class="action-buttons">
-            <v-btn outlined rounded dark block @click="rejectMidnightBalance">{{ $t('miniGero.reject') }}</v-btn>
+            <v-btn variant="outlined" rounded theme="dark" block @click="rejectMidnightBalance">{{ $t('miniGero.reject') }}</v-btn>
+          </div>
+        </template>
+      </div>
+
+      <!-- Midnight: makeIntent — a swap offer the wallet seals, left incomplete for a counterparty -->
+      <div v-else-if="currentRequest.method === 'midnight_makeIntent'" class="dapp-sign-data">
+        <div class="dapp-identity mb-4">
+          <div class="favicon-wrapper">
+            <img :src="faviconUrl" class="favicon-img" @error="onFaviconError" v-if="!faviconFailed" />
+            <v-icon v-else size="32" :color="primaryColor">mdi-swap-horizontal</v-icon>
+          </div>
+          <div class="dapp-domain-info">
+            <h3 class="white--text text-subtitle-1 font-weight-bold mb-0">{{ $t('midnight.connector.intentTitle') }}</h3>
+            <span class="dapp-url"><span class="dapp-sub">{{ splitHost(makeTransferDomain).sub }}</span><b class="dapp-root">{{ splitHost(makeTransferDomain).root }}</b></span>
+          </div>
+        </div>
+
+        <div class="sign-data-message">
+          <p class="grey--text text-caption mb-3">{{ $t('midnight.connector.intentBody') }}</p>
+
+          <p class="white--text text-caption font-weight-bold mb-1">{{ $t('midnight.connector.intentGive') }}</p>
+          <div v-for="(o, i) in intentGives" :key="'give' + i" class="d-flex justify-end mb-2" data-testid="midnight-intent-give">
+            <span class="white--text text-caption font-weight-bold">{{ outputAmountDisplay(o) }} {{ outputTicker(o) }}</span>
+          </div>
+          <p v-if="intentGives.length === 0" class="grey--text text-caption mb-2">{{ $t('midnight.connector.intentGiveNothing') }}</p>
+
+          <p class="white--text text-caption font-weight-bold mt-3 mb-1">{{ $t('midnight.connector.intentWant') }}</p>
+          <div v-for="(o, i) in intentWants" :key="'want' + i" class="mb-2" data-testid="midnight-intent-want">
+            <div class="d-flex justify-end">
+              <span class="white--text text-caption font-weight-bold">{{ outputAmountDisplay(o) }} {{ outputTicker(o) }}</span>
+            </div>
+            <template v-if="!o.toSelf">
+              <div class="d-flex align-start" data-testid="midnight-intent-want-other">
+                <v-icon size="14" color="warning" class="mr-1">mdi-alert-outline</v-icon>
+                <span class="warning--text text-caption">{{ $t('midnight.connector.intentWantToOther') }}</span>
+              </div>
+              <span class="grey--text text-caption g-mono" style="word-break: break-all;">{{ o.recipient }}</span>
+            </template>
+          </div>
+
+          <div class="d-flex align-start mt-2">
+            <v-icon size="14" color="var(--g-text-3)" class="mr-1">mdi-eye-outline</v-icon>
+            <span class="grey--text text-caption">{{ $t('midnight.send.publicTxNote') }}</span>
+          </div>
+          <div v-if="intentGivesNight" class="d-flex align-start mt-1">
+            <v-icon size="14" color="warning" class="mr-1">mdi-alert-outline</v-icon>
+            <span class="warning--text text-caption">{{ $t('midnight.send.dustResetWarning') }}</span>
+          </div>
+          <p v-if="!(midnightWritesPaused && intentPaysFees)" class="grey--text text-caption mt-2 mb-0" data-testid="midnight-intent-fees">
+            {{ intentPaysFees ? $t('midnight.connector.transferFeesNote') : $t('midnight.connector.intentFeesNotPaid') }}
+          </p>
+          <div v-if="intentPaysFees" class="d-flex align-start mt-2">
+            <v-icon size="14" color="var(--g-text-3)" class="mr-1">mdi-shield-key-outline</v-icon>
+            <span class="grey--text text-caption">{{ $t('midnight.connector.transferProvedBy', { prover: transferProverLabel }) }}</span>
+          </div>
+          <p class="grey--text text-caption mt-2 mb-0" data-testid="midnight-intent-expiry">{{ $t('midnight.connector.intentExpiry', { minutes: intentTtlMinutes }) }}</p>
+        </div>
+
+        <!-- Same pause as makeTransfer above. -->
+        <template v-if="midnightWritesPaused">
+          <GNote icon="mdi-pause-circle-outline" role="status" class="mb-2 mt-3" data-testid="midnight-writes-paused">
+            {{ midnightWritesPausedReason }}
+          </GNote>
+          <div class="action-buttons">
+            <GButton tier="secondary" block @click="declineMidnightWhilePaused()">{{ $t('common.close') }}</GButton>
+          </div>
+        </template>
+
+        <template v-else-if="(walletType === WalletType.Normal || walletType === WalletType.Google) && !isPrfWallet">
+          <v-text-field
+            v-model="spendingPassword"
+            :type="showPassword ? 'text' : 'password'"
+            :label="$t('miniGero.spendingPassword')"
+            :append-inner-icon="showPassword ? 'mdi-eye' : 'mdi-eye-off'"
+            :error-messages="signError"
+            variant="outlined" density="compact" theme="dark"
+            class="password-input"
+            @click:append-inner="showPassword = !showPassword"
+            @keyup.enter="signMidnightIntentNormal"
+          />
+          <div class="action-buttons">
+            <v-btn variant="outlined" rounded theme="dark" @click="rejectMidnightIntent">{{ $t('miniGero.reject') }}</v-btn>
+            <v-btn
+              class="geroButton"
+              rounded
+              variant="flat"
+              :loading="signing"
+              :disabled="!spendingPassword"
+              @click="signMidnightIntentNormal"
+            >
+              {{ $t('miniGero.approve') }}
+            </v-btn>
+          </div>
+        </template>
+
+        <template v-else-if="isPrfWallet">
+          <p class="grey--text text-body-2 text-center mb-2 mt-3">{{ $t('miniGero.passKeyRequired') }}</p>
+          <p v-if="signError" class="error--text text-caption text-center mb-2">{{ signError }}</p>
+          <div class="action-buttons">
+            <v-btn variant="outlined" rounded theme="dark" @click="rejectMidnightIntent">{{ $t('miniGero.reject') }}</v-btn>
+            <v-btn
+              class="geroButton"
+              rounded
+              variant="flat"
+              :loading="signing"
+              @click="signMidnightIntentPrf"
+            >
+              {{ $t('miniGero.approve') }}
+            </v-btn>
+          </div>
+        </template>
+
+        <!-- Midnight has no hardware-wallet signing support — decline only. -->
+        <template v-else>
+          <p class="grey--text text-body-2 text-center mb-2 mt-3">{{ $t('midnight.connector.walletTypeUnsupported') }}</p>
+          <div class="action-buttons">
+            <v-btn variant="outlined" rounded theme="dark" block @click="rejectMidnightIntent">{{ $t('miniGero.reject') }}</v-btn>
           </div>
         </template>
       </div>
@@ -856,7 +1169,7 @@
           <p class="t-body mb-1">{{ $t('midnight.connector.privateBalanceLead', { domain: makeTransferDomain }) }}</p>
           <p class="grey--text text-caption mb-0">{{ $t('midnight.connector.privateBalanceWhy') }}</p>
           <template v-if="privateBalanceMode === 'syncing'">
-            <v-progress-linear :value="privateSyncPercentValue" height="6" rounded class="mt-3 mb-2" />
+            <v-progress-linear :model-value="privateSyncPercentValue" height="6" rounded class="mt-3 mb-2" />
             <p class="grey--text text-caption mb-0 g-num">{{ $t('midnight.connector.privateBalanceSyncing', { percent: privateSyncPercentValue }) }}</p>
           </template>
           <p v-else-if="privateSyncStatus === 'error'" class="error--text text-caption mt-3 mb-0">{{ $t('midnight.connector.privateBalanceFailed') }}</p>
@@ -864,8 +1177,8 @@
 
         <template v-if="privateBalanceMode === 'syncing'">
           <div class="action-buttons">
-            <v-btn outlined rounded dark @click="rejectMidnightPrivateBalance">{{ $t('midnight.connector.privateBalanceDecline') }}</v-btn>
-            <v-btn class="geroButton" rounded depressed @click="continueMidnightPrivateBalance">{{ $t('midnight.connector.privateBalanceContinue') }}</v-btn>
+            <v-btn variant="outlined" rounded theme="dark" @click="rejectMidnightPrivateBalance">{{ $t('midnight.connector.privateBalanceDecline') }}</v-btn>
+            <v-btn class="geroButton" rounded variant="flat" @click="continueMidnightPrivateBalance">{{ $t('midnight.connector.privateBalanceContinue') }}</v-btn>
           </div>
         </template>
 
@@ -874,16 +1187,16 @@
             v-model="spendingPassword"
             :type="showPassword ? 'text' : 'password'"
             :label="$t('miniGero.spendingPassword')"
-            :append-icon="showPassword ? 'mdi-eye' : 'mdi-eye-off'"
+            :append-inner-icon="showPassword ? 'mdi-eye' : 'mdi-eye-off'"
             :error-messages="signError"
-            outlined dense dark
+            variant="outlined" density="compact" theme="dark"
             class="password-input"
-            @click:append="showPassword = !showPassword"
+            @click:append-inner="showPassword = !showPassword"
             @keyup.enter="unlockMidnightPrivateBalanceNormal"
           />
           <div class="action-buttons">
-            <v-btn outlined rounded dark @click="rejectMidnightPrivateBalance">{{ $t('midnight.connector.privateBalanceDecline') }}</v-btn>
-            <v-btn class="geroButton" rounded depressed :loading="signing" :disabled="!spendingPassword" @click="unlockMidnightPrivateBalanceNormal">
+            <v-btn variant="outlined" rounded theme="dark" @click="rejectMidnightPrivateBalance">{{ $t('midnight.connector.privateBalanceDecline') }}</v-btn>
+            <v-btn class="geroButton" rounded variant="flat" :loading="signing" :disabled="!spendingPassword" @click="unlockMidnightPrivateBalanceNormal">
               {{ $t('midnight.connector.privateBalanceUnlock') }}
             </v-btn>
           </div>
@@ -893,8 +1206,8 @@
           <p class="grey--text text-body-2 text-center mb-2 mt-3">{{ $t('midnight.connector.privateBalancePassKey') }}</p>
           <p v-if="signError" class="error--text text-caption text-center mb-2">{{ signError }}</p>
           <div class="action-buttons">
-            <v-btn outlined rounded dark @click="rejectMidnightPrivateBalance">{{ $t('midnight.connector.privateBalanceDecline') }}</v-btn>
-            <v-btn class="geroButton" rounded depressed :loading="signing" @click="unlockMidnightPrivateBalancePrf">
+            <v-btn variant="outlined" rounded theme="dark" @click="rejectMidnightPrivateBalance">{{ $t('midnight.connector.privateBalanceDecline') }}</v-btn>
+            <v-btn class="geroButton" rounded variant="flat" :loading="signing" @click="unlockMidnightPrivateBalancePrf">
               {{ $t('midnight.connector.privateBalanceUnlock') }}
             </v-btn>
           </div>
@@ -903,7 +1216,7 @@
         <template v-else>
           <p class="grey--text text-body-2 text-center mb-2 mt-3">{{ $t('midnight.connector.walletTypeUnsupported') }}</p>
           <div class="action-buttons">
-            <v-btn outlined rounded dark block @click="rejectMidnightPrivateBalance">{{ $t('miniGero.reject') }}</v-btn>
+            <v-btn variant="outlined" rounded theme="dark" block @click="rejectMidnightPrivateBalance">{{ $t('miniGero.reject') }}</v-btn>
           </div>
         </template>
       </div>
@@ -941,15 +1254,15 @@
           <p class="grey--text text-caption mb-2">{{ $t(provingServerBodyKey, { domain: makeTransferDomain, url: provingServerPayload.url }) }}</p>
           <p v-if="(provingServerPayload.attempt || 1) > 1" class="grey--text text-caption mb-2">{{ $t('midnight.connector.provingServerStillDown', { url: provingServerPayload.url }) }}</p>
           <p class="grey--text text-caption mb-2">{{ $t('midnight.connector.provingServerHint') }}</p>
-          <v-btn text small class="px-0" :color="primaryColor" @click="openProofServerSettings">
+          <v-btn variant="text" size="small" class="px-0" :color="primaryColor" @click="openProofServerSettings">
             {{ $t('midnight.proofServer.openSettings') }}
             <v-icon size="14" class="ml-1">mdi-open-in-new</v-icon>
           </v-btn>
         </div>
 
         <div class="action-buttons">
-          <v-btn outlined rounded dark @click="cancelMidnightProving">{{ $t('common.cancel') }}</v-btn>
-          <v-btn class="geroButton" rounded depressed @click="retryMidnightProving">{{ $t('midnight.connector.provingServerRetry') }}</v-btn>
+          <v-btn variant="outlined" rounded theme="dark" @click="cancelMidnightProving">{{ $t('common.cancel') }}</v-btn>
+          <v-btn class="geroButton" rounded variant="flat" @click="retryMidnightProving">{{ $t('midnight.connector.provingServerRetry') }}</v-btn>
         </div>
       </div>
 
@@ -976,7 +1289,7 @@
           <v-chip
             v-for="chain in wcRequestedChainNames"
             :key="chain"
-            small outlined :color="primaryColor"
+            size="small" variant="outlined" :color="primaryColor"
             class="mr-1 mb-1"
           >{{ chain }}</v-chip>
           <div v-if="wcHasUnsupportedChains" class="decode-error text-caption mt-1">
@@ -989,17 +1302,29 @@
         </div>
 
         <div class="action-buttons">
-          <v-btn outlined rounded dark @click="reject()">{{ $t('walletConnect.reject') }}</v-btn>
+          <v-btn variant="outlined" rounded theme="dark" @click="reject()">{{ $t('walletConnect.reject') }}</v-btn>
           <!-- The consent gate is gone, the CAPABILITY gate stays: an unsupported
                chain means we genuinely cannot honour the session. -->
           <v-btn
-            class="geroButton" rounded depressed
+            class="geroButton" rounded variant="flat"
             :disabled="wcHasUnsupportedChains"
             @click="approveWcSession"
           >{{ $t('walletConnect.approve') }}</v-btn>
         </div>
       </div>
     </div>
+
+    <!-- Keystone QR for a Solana prompt (useSolanaHardwareSigner) -->
+    <KeystoneSignSheet
+      v-if="solanaHw.keystone.keystoneShow.value"
+      :isOpen="solanaHw.keystone.keystoneShow.value"
+      :keystoneType="solanaHw.keystone.keystoneType.value"
+      :keystoneCbor="solanaHw.keystone.keystoneCbor.value"
+      :urTypes="['sol-signature']"
+      @scan="solanaHw.keystone.onKeystoneScan"
+      @error="solanaHw.keystone.failKeystone"
+      @close="solanaHw.keystone.cancelKeystone()"
+    />
 
     <!-- Keystone QR dialog -->
     <KeystoneSignSheet
@@ -1022,48 +1347,48 @@
       <template v-if="currentRequest.method === 'signTx'">
         <template v-if="walletType === WalletType.Normal || walletType === WalletType.Google">
           <div class="action-buttons">
-            <v-btn outlined rounded dark @click="rejectSign">{{ $t('miniGero.reject') }}</v-btn>
+            <v-btn variant="outlined" rounded theme="dark" @click="rejectSign">{{ $t('miniGero.reject') }}</v-btn>
             <v-btn
               v-if="!isPrfWallet"
-              class="geroButton" rounded depressed :loading="signing"
-              :disabled="((!spendingPassword && !isMpcWallet && !cip113Summary) || signTxBlocked)" @click="signNormal"
+              class="geroButton" rounded variant="flat" :loading="signing"
+              :disabled="(!spendingPassword && !isMpcWallet && !cip113Summary) || signTxBlocked" @click="signNormal"
             >{{ $t('miniGero.sign') }}</v-btn>
             <v-btn
               v-else
-              class="geroButton" rounded depressed :loading="signing"
+              class="geroButton" rounded variant="flat" :loading="signing"
               :disabled="signTxBlocked" @click="signPrf"
             >{{ $t('miniGero.sign') }}</v-btn>
           </div>
         </template>
         <div v-else-if="walletType === WalletType.Ledger" class="action-buttons">
-          <v-btn outlined rounded dark @click="rejectSign">{{ $t('miniGero.reject') }}</v-btn>
-          <v-btn class="geroButton" rounded depressed :loading="signing" :disabled="signTxBlocked" @click="signLedger">
+          <v-btn variant="outlined" rounded theme="dark" @click="rejectSign">{{ $t('miniGero.reject') }}</v-btn>
+          <v-btn class="geroButton" rounded variant="flat" :loading="signing" :disabled="signTxBlocked" @click="signLedger">
             {{ $t('miniGero.sign') }}
           </v-btn>
         </div>
         <div v-else-if="walletType === WalletType.Trezor" class="action-buttons">
-          <v-btn outlined rounded dark @click="rejectSign">{{ $t('miniGero.reject') }}</v-btn>
-          <v-btn class="geroButton" rounded depressed :loading="signing" :disabled="signTxBlocked" @click="signTrezor">
+          <v-btn variant="outlined" rounded theme="dark" @click="rejectSign">{{ $t('miniGero.reject') }}</v-btn>
+          <v-btn class="geroButton" rounded variant="flat" :loading="signing" :disabled="signTxBlocked" @click="signTrezor">
             {{ $t('miniGero.sign') }}
           </v-btn>
         </div>
         <div v-else-if="walletType === WalletType.Keystone" class="action-buttons">
-          <v-btn outlined rounded dark @click="rejectSign">{{ $t('miniGero.reject') }}</v-btn>
-          <v-btn class="geroButton" rounded depressed :loading="signing" :disabled="signTxBlocked" @click="signKeystone">
+          <v-btn variant="outlined" rounded theme="dark" @click="rejectSign">{{ $t('miniGero.reject') }}</v-btn>
+          <v-btn class="geroButton" rounded variant="flat" :loading="signing" :disabled="signTxBlocked" @click="signKeystone">
             {{ $t('miniGero.sign') }}
           </v-btn>
         </div>
 
         <!-- Live TTL countdown — centered, monospaced so digits don't shift
              width as it ticks. Hidden once expired (the red banner replaces it). -->
-        <v-tooltip
+        <v-tooltip location="top"
           v-if="ttlDisplay.relative && !ttlDisplay.expired"
-          top
+
           content-class="custom-tooltip"
           max-width="260"
         >
-          <template v-slot:activator="{ on, attrs }">
-            <div class="tx-ttl-footer" v-bind="attrs" v-on="on">
+          <template v-slot:activator="{ props: activatorProps }">
+            <div class="tx-ttl-footer" v-bind="activatorProps" >
               <span>{{ $t('signTx.expiresIn') }}</span>
               <span class="tx-ttl-footer-value">{{ ttlDisplay.relative }}</span>
             </div>
@@ -1075,22 +1400,22 @@
       <!-- Bitcoin PSBT: Normal/PRF only, matching the pane above -->
       <template v-else-if="(walletType === WalletType.Normal || walletType === WalletType.Google) && !isPrfWallet">
         <div class="action-buttons">
-          <v-btn outlined rounded dark @click="rejectSign">{{ $t('miniGero.reject') }}</v-btn>
-          <v-btn class="geroButton" rounded depressed :loading="signing" :disabled="!spendingPassword" @click="signBtcPsbtNormal">
+          <v-btn variant="outlined" rounded theme="dark" @click="rejectSign">{{ $t('miniGero.reject') }}</v-btn>
+          <v-btn class="geroButton" rounded variant="flat" :loading="signing" :disabled="!spendingPassword || btcPsbtBlocked" @click="signBtcPsbtNormal">
             {{ $t('miniGero.sign') }}
           </v-btn>
         </div>
       </template>
       <template v-else-if="(walletType === WalletType.Normal || walletType === WalletType.Google) && isPrfWallet">
         <div class="action-buttons">
-          <v-btn outlined rounded dark @click="rejectSign">{{ $t('miniGero.reject') }}</v-btn>
-          <v-btn class="geroButton" rounded depressed :loading="signing" @click="runBtcPrf(signBtcPsbtPrf)">
+          <v-btn variant="outlined" rounded theme="dark" @click="rejectSign">{{ $t('miniGero.reject') }}</v-btn>
+          <v-btn class="geroButton" rounded variant="flat" :loading="signing" :disabled="btcPsbtBlocked" @click="runBtcPrf(signBtcPsbtPrf)">
             {{ $t('miniGero.sign') }}
           </v-btn>
         </div>
       </template>
       <div v-else class="action-buttons">
-        <v-btn outlined rounded dark block @click="rejectSign">{{ $t('miniGero.reject') }}</v-btn>
+        <v-btn variant="outlined" rounded theme="dark" block @click="rejectSign">{{ $t('miniGero.reject') }}</v-btn>
       </div>
     </template>
     <ShieldedProvingConsentDialog
@@ -1103,6 +1428,8 @@
 </template>
 
 <script setup lang="ts">
+import { useApprovalFreshness, awaitFreshApproval, StaleApprovalError } from "@/shared/composables/useApprovalFreshness";
+import { useConnectorBuildFailure } from "@/sidepanel/composables/useConnectorBuildFailure";
 import type { Cip45Authorization } from '@/services/cip45/types';
 import { validateCip45Signing } from '@/services/cip45/signingAuthorization';
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue';
@@ -1123,8 +1450,21 @@ import TransactionDetailsCard, {
   type TxDetailsTotals,
 } from '@/shared/components/TransactionDetailsCard.vue';
 import TxApprovalIntents from '@/shared/components/TxApprovalIntents.vue';
-import { approvalContextFromKeys, buildTxApprovalSummary, toTransactionDetailsCardProps, type TxApprovalSummary } from '@/shared/utils/txApprovalSummary';
+import BitcoinPsbtReview from '@/shared/components/BitcoinPsbtReview.vue';
+import { useBitcoinPsbtReview } from '@/shared/composables/useBitcoinPsbtReview';
+import { approvalContextFromKeys, approvalDepositsFrom, approvalMarketContext, buildTxApprovalSummary, toTransactionDetailsCardProps, type TxApprovalSummary } from '@/shared/utils/txApprovalSummary';
+import { useProvenApprovalUtxos } from '@/shared/composables/useProvenApprovalUtxos';
 import { Messaging } from '@/chrome/messaging';
+import { SolanaDappErrorCode, bytesFromWire, encodeSolanaPanelError } from '@/chains/solana/solanaDappProtocol';
+import { SOLANA_SIGN_MESSAGE_MAX_BYTES, describeSolanaMessage, solanaSignMessageRefusal } from '@/chains/solana/solanaSignMessage';
+import { SOLANA_MAX_TRANSACTION_BYTES, decodeSolanaTransaction, withSolanaSignature } from '@/chains/solana/solanaTxWire';
+import { isSolanaHardware } from '@/chains/solana/solanaHardwarePolicy';
+import { debugLog } from '@/utils/debug';
+import { SolanaHardwareSignError, useSolanaHardwareSigner } from '@/shared/composables/useSolanaHardwareSigner';
+import type { SolanaTxPreview } from '@/chains/solana/solanaTxPreview';
+import { solanaChangeRows, solanaWarningRows } from '@/chains/solana/solanaTxPreviewView';
+import { formatSol } from '@/chains/solana/solanaAmount';
+import { solscanUrl } from '@/chains/solana/solanaExplorer';
 import { MessageTypes } from '@/models/MessageTypes';
 import WalletStore from '@/stores/walletStore';
 import { networkStore, isBitcoinTip } from '@/stores/networkStore';
@@ -1134,13 +1474,21 @@ import { useTranslation } from '@/shared/composables/useTranslation';
 import { WalletType, Network, Blockchain } from '@/models/types';
 import { deserializeCardanoJsSdkTx } from '@/chrome/cardanoJsSdkCbor';
 import filters from '@/shared/utils/filters';
-import { friendlyTxError } from '@/shared/utils/txErrors';
+import { friendlyDappTxError } from '@/shared/utils/txErrors';
 import cardanoShieldApi from '@/api/cardano-shield-api';
 import { DappScore, type TxScanResponse } from '@/models/cardano-shield-types';
 import ledgerUtils from '@/shared/utils/ledger';
+import { accountIndexFromKeys, deriveSigningAccountKey, resolveAccountIndex, walletDisplayName } from '@/shared/utils/walletAccount';
+import { geroStore } from '@/stores/geroStore';
+import ConnectAccountPicker from '@/shared/components/ConnectAccountPicker.vue';
+import WcVerifyNotice from '@/shared/components/WcVerifyNotice.vue';
+import { readWcVerification, wcRiskUrl } from '@/services/walletConnect/verifyContext';
+import { useConnectAccount } from '@/shared/composables/useConnectAccount';
+import SolanaSignControls from './SolanaSignControls.vue';
 import { dispatchTrezor } from '@/shared/utils/trezorDispatch';
 import { featureFlagsStore } from '@/stores/featureFlagsStore';
-import { createKeystoneDataSignRequest, createKeystoneSignRequest, KeystoneSignRequestResponse, parseDataSignature, parseSignature } from '@/shared/utils/keystone';
+import { localProvingOffersHere } from '@/chains/midnight/geroProverFlag';
+import { createKeystoneDataSignRequest, createKeystoneSignRequest, KeystoneSignRequestResponse, keystoneTxWitnessSet, parseDataSignature } from '@/shared/utils/keystone';
 import { UR } from '@keystonehq/keystone-sdk';
 import networks from '@/utils/networks';
 import hardwareLoading from '@/plugins/hardwareLoading';
@@ -1148,19 +1496,55 @@ import KeystoneSignSheet from './KeystoneSignSheet.vue';
 import ToggleSwitch from '@/shared/components/ToggleSwitch.vue';
 import { decodedPayloadHexPreview, decodeSignDataPayload, type MidnightSignDataEncoding } from '@/chrome/midnightSignDataCodec';
 import { MidnightErrorCode } from '@/chrome/config';
+import { useMidnightWriteBlock } from '@/chains/midnight/midnightWriteGate';
+import { midnightNetworkDisplayName } from '@/api/midnightApiError';
+import GButton from '@/shared/components/GButton/GButton.vue';
+import GNote from '@/shared/components/GNote.vue';
 import { midnightTokenMeta } from '@/chains/midnight/midnightTokenRegistry';
 import { toAmountInput } from '@/chains/midnight/midnightAmount';
 import { MIDNIGHT_DECIMALS } from '@/chains/midnight/midnightTypes';
 import { privateSyncPercent } from '@/chains/midnight/midnightPrivateSyncProgress';
 import { midnightStore } from '@/stores/midnightStore';
 import { hasMidnightProvingConsent } from '@/chains/midnight/midnightProvingConsent';
+import { walletProverFor, type WalletProver } from '@/chains/midnight/midnightProvingTarget';
 import ShieldedProvingConsentDialog from '@/modules/dashboard/dialogs/ShieldedProvingConsentDialog.vue';
 import { resolveGeroChain } from '@/services/walletConnect/chainUtils';
 
 interface BackgroundResponse<T> { data: T }
 interface SignTxResponse { success: boolean; error?: string; signatures?: Array<[string, string]> }
 
-const { isVisible, currentRequest, requestQueue, approve, reject, rejectQueued, rejectAll, setOverlayReady } = useDAppOverlay();
+// The hub keeps opaque payloads; this view renders the established background
+// approval protocol. Individual signing branches still validate their payload.
+interface ApprovalPayload {
+  website?: string;
+  /** Solana signMessage: the bytes to sign, as a plain array. */
+  solanaMessage?: unknown;
+  /** Solana signIn: the checked SIWS fields, and whether approving also connects the site. */
+  signIn?: unknown;
+  connects?: unknown;
+  /** Solana signTransaction: 'sign' or 'signAndSend', the dApp's transaction bytes, and the worker's preview. */
+  mode?: unknown;
+  transaction?: unknown;
+  preview?: unknown;
+  favIconUrl?: string;
+  tx?: string;
+  partialSign?: boolean;
+  mergeWitnesses?: boolean;
+  address?: string;
+  payload?: string;
+  cip45Authorization?: Cip45Authorization;
+  /** WalletConnect requests: the Verify API verdict on the claimed `website`. */
+  wcVerify?: unknown;
+  data?: {
+    data?: string;
+    options?: { encoding?: MidnightSignDataEncoding };
+    tx?: string;
+    desiredOutputs?: ConnectorDesiredOutput[];
+  };
+}
+type RenderedRequest = Omit<DAppRequest, 'payload'> & { payload: ApprovalPayload };
+const { isVisible, currentRequest: opaqueRequest, requestQueue, approve, reject, rejectQueued, rejectAll, setOverlayReady } = useDAppOverlay();
+const currentRequest = computed(() => opaqueRequest.value as RenderedRequest | null);
 
 // This overlay renders only when the wallet is unlocked + active (v-if in
 // App.vue). Tell the hub when we're actually able to show a request, so a
@@ -1170,6 +1554,17 @@ const { isVisible, currentRequest, requestQueue, approve, reject, rejectQueued, 
 onMounted(() => setOverlayReady(true));
 onBeforeUnmount(() => setOverlayReady(false));
 const { t } = useTranslation();
+
+// Connect prompts offer every account of the logged wallet (#1331); each new
+// request starts on the logged one.
+const {
+  accounts: connectAccounts,
+  loggedId: connectLoggedId,
+  selectedId: connectAccountId,
+  reset: resetConnectAccount,
+  approval: connectApproval,
+} = useConnectAccount();
+watch(() => currentRequest.value?.requestId, resetConnectAccount);
 
 // Domain + method label for a queued (not-yet-shown) request, for the queue
 // strip below. Reuses the same URL-hostname extraction as enableDomain/
@@ -1191,7 +1586,12 @@ function queuedItemMethod(item: DAppRequest): string {
     midnight_signData: 'miniGero.signDataRequest',
     midnight_makeTransfer: 'miniGero.transferRequest',
     midnight_balanceUnsealedTransaction: 'miniGero.balanceRequest',
+    midnight_makeIntent: 'miniGero.intentRequest',
     wcSessionProposal: 'miniGero.connectRequest',
+    solana_connect: 'miniGero.connectRequest',
+    solana_signMessage: 'solana.dapp.signMessageTitle',
+    solana_signTransaction: 'solana.dapp.signTxTitle',
+    solana_signIn: 'solana.dapp.signInTitle',
     confidentialViewing: 'confidentialViewing.unlockTitle',
     pool: 'pool.title',
   };
@@ -1256,7 +1656,9 @@ const faviconAttempt = ref(0);
 const faviconSources = computed(() => {
   const domain = enableDomain.value;
   if (!domain) return [];
-  const tabFavicon = currentRequest.value?.payload?.favIconUrl;
+  // The tab's favicon is the top-level site's: an embedded frame's request
+  // must not borrow it, so it gets only the icon of its own domain.
+  const tabFavicon = embeddedInSite.value ? undefined : currentRequest.value?.payload?.favIconUrl;
   return [
     // Source 1: the real favicon Chrome already loaded for the dApp tab.
     ...(tabFavicon ? [tabFavicon] : []),
@@ -1299,7 +1701,7 @@ const isPrfWallet = computed(() => WalletStore.state.loggedWallet?.encryptionMet
 const isMpcWallet = computed(() => WalletStore.state.loggedWallet?.encryptionMethod === 'mpc');
 const loggedWallet = computed(() => WalletStore.state.loggedWallet);
 const keys = computed(() => WalletStore.state.keys);
-const utxos = computed(() => WalletStore.state.utxos);
+const utxos = computed(() => loggedWallet.value?.chain === Blockchain.CARDANO ? WalletStore.state.utxos as Cardano.Utxo[] : []);
 // Ledger transport picker (false = WebUSB, true = WebBLE). User-selected, not
 // derived: `connectionType` was never persisted on the wallet record, so the old
 // computed was always false and every side-panel Ledger sign forced WebUSB —
@@ -1314,6 +1716,8 @@ const isBT = ref(false);
 type ConnectorDesiredOutput = { kind: string; type?: string; value: string; recipient: string };
 /** Mirrors `ConnectorContribution` in chains/midnight/midnightConnectorBalance.ts (kept local: that module loads the ledger WASM). */
 type ConnectorContribution = { token: string; amount: string };
+/** Mirrors `ConnectorPayment` there; `recipient` arrives as bech32m. */
+type ConnectorPayment = ConnectorContribution & { recipient: string };
 
 const makeTransferDomain = computed(() => {
   const website = currentRequest.value?.payload?.website || '';
@@ -1456,8 +1860,8 @@ const signDataMessage = computed(() => {
 
 // ── Bitcoin: PSBT + message signing ────────────────────────────────────────
 // Password/PRF paths mirror the popup's BitcoinSignPsbt.vue/BitcoinSignMessage.vue
-// exactly (same MessageTypes.BITCOIN_DAPP_SIGN_PSBT/MESSAGE handler, proven
-// correct). Hardware wallets (Ledger/Trezor/Keystone) are NOT ported here:
+// (same MessageTypes.BITCOIN_DAPP_SIGN_PSBT/MESSAGE handler; a PassKey sends the
+// raw PRF output, see runBtcPrf). Hardware wallets (Ledger/Trezor/Keystone) are NOT ported here:
 // the popup's own Ledger/Trezor calls pass arguments and read a
 // `signedPsbtHex` field that no longer exist on the current
 // bitcoinHardwareSigner.ts API (it now returns {signedPsbt, txHex, txId} from
@@ -1470,24 +1874,13 @@ const signDataMessage = computed(() => {
 // Midnight's own signData branch already uses for its unsupported wallet
 // types (see below).
 
-const btcPsbtInfo = ref<{ inputs: number; outputs: number } | null>(null);
-watch(
-  () => currentRequest.value?.method === 'btcSignPsbt' ? (currentRequest.value?.payload as { psbtHex?: string })?.psbtHex : undefined,
-  async (psbtHex) => {
-    btcPsbtInfo.value = null;
-    if (!psbtHex) return;
-    try {
-      const bitcoin = await import('bitcoinjs-lib');
-      let psbt;
-      try { psbt = bitcoin.Psbt.fromHex(psbtHex); }
-      catch { psbt = bitcoin.Psbt.fromBase64(psbtHex); }
-      btcPsbtInfo.value = { inputs: psbt.data.inputs.length, outputs: psbt.data.outputs.length };
-    } catch (e) {
-      console.error('[DApp] Failed to decode Bitcoin PSBT for preview:', e);
-    }
-  },
-  { immediate: true },
-);
+// Decoded from the same payload the sign handlers below send, by the same
+// review the background signer enforces.
+const { review: btcPsbtReview, blocked: btcPsbtBlocked } = useBitcoinPsbtReview(() => {
+  if (currentRequest.value?.method !== 'btcSignPsbt') return null;
+  const { psbtHex, options } = currentRequest.value.payload as { psbtHex?: string; options?: unknown };
+  return { psbtHex, options, wallet: WalletStore.state.loggedWallet, utxos: WalletStore.state.utxos };
+});
 
 const btcMessageText = computed(() => {
   if (currentRequest.value?.method !== 'btcSignMessage') return '';
@@ -1499,39 +1892,48 @@ const btcMessageSigningType = computed<'ecdsa' | 'bip322-simple'>(() => {
 });
 
 async function signBtcPsbtNormal() {
-  if (!currentRequest.value || !spendingPassword.value) return;
+  return approval.run(async () => {
+  const approvalCurrent = approval.capture();
+  if (!approvalCurrent()) throw new StaleApprovalError();
+  if (!currentRequest.value || !spendingPassword.value || btcPsbtBlocked.value) return;
   signing.value = true;
   signError.value = '';
   try {
     const { psbtHex, options } = currentRequest.value.payload as { psbtHex: string; options?: unknown };
-    const response = await Messaging.sendToBackgroundFromOptions({
+    const response = await awaitFreshApproval(async () => (Messaging.sendToBackgroundFromOptions({
       method: MessageTypes.BITCOIN_DAPP_SIGN_PSBT,
       data: { psbtHex, options, password: spendingPassword.value },
-    }) as { data: { success: boolean; signedHex?: string; error?: string } };
+    })), approvalCurrent) as { data: { success: boolean; signedHex?: string; error?: string } };
     if (!response?.data?.success) throw new Error(response?.data?.error || 'Signing failed');
     approve(response.data.signedHex);
     spendingPassword.value = '';
   } catch (e) {
+    if (e instanceof StaleApprovalError) return;
     console.error('[DApp] Bitcoin PSBT sign error:', e);
     signError.value = e instanceof Error ? e.message : 'Signing failed';
   } finally {
     signing.value = false;
   }
+
+  });
 }
 
-async function signBtcPsbtPrf(pkBytes: Uint8Array) {
-  if (!currentRequest.value) return;
+async function signBtcPsbtPrf(prfBytes: Uint8Array) {
+  const approvalCurrent = approval.capture();
+  if (!approvalCurrent()) throw new StaleApprovalError();
+  if (!currentRequest.value || btcPsbtBlocked.value) return;
   signing.value = true;
   signError.value = '';
   try {
     const { psbtHex, options } = currentRequest.value.payload as { psbtHex: string; options?: unknown };
-    const response = await Messaging.sendToBackgroundFromOptions({
+    const response = await awaitFreshApproval(async () => (Messaging.sendToBackgroundFromOptions({
       method: MessageTypes.BITCOIN_DAPP_SIGN_PSBT,
-      data: { psbtHex, options, privateKeyBytes: Array.from(pkBytes) },
-    }) as { data: { success: boolean; signedHex?: string; error?: string } };
+      data: { psbtHex, options, privateKeyBytes: Array.from(prfBytes) },
+    })), approvalCurrent) as { data: { success: boolean; signedHex?: string; error?: string } };
     if (!response?.data?.success) throw new Error(response?.data?.error || 'Signing failed');
     approve(response.data.signedHex);
   } catch (e) {
+    if (e instanceof StaleApprovalError) throw e;
     console.error('[DApp] Bitcoin PSBT PRF sign error:', e);
     signError.value = e instanceof Error ? e.message : 'PassKey signing failed';
   } finally {
@@ -1540,37 +1942,46 @@ async function signBtcPsbtPrf(pkBytes: Uint8Array) {
 }
 
 async function signBtcMessageNormal() {
+  return approval.run(async () => {
+  const approvalCurrent = approval.capture();
+  if (!approvalCurrent()) throw new StaleApprovalError();
   if (!currentRequest.value || !spendingPassword.value) return;
   signing.value = true;
   signError.value = '';
   try {
-    const response = await Messaging.sendToBackgroundFromOptions({
+    const response = await awaitFreshApproval(async () => (Messaging.sendToBackgroundFromOptions({
       method: MessageTypes.BITCOIN_DAPP_SIGN_MESSAGE,
       data: { message: btcMessageText.value, type: btcMessageSigningType.value, password: spendingPassword.value },
-    }) as { data: { success: boolean; signature?: unknown; error?: string } };
+    })), approvalCurrent) as { data: { success: boolean; signature?: unknown; error?: string } };
     if (!response?.data?.success) throw new Error(response?.data?.error || 'Signing failed');
     approve(response.data.signature);
     spendingPassword.value = '';
   } catch (e) {
+    if (e instanceof StaleApprovalError) return;
     console.error('[DApp] Bitcoin message sign error:', e);
     signError.value = e instanceof Error ? e.message : 'Signing failed';
   } finally {
     signing.value = false;
   }
+
+  });
 }
 
-async function signBtcMessagePrf(pkBytes: Uint8Array) {
+async function signBtcMessagePrf(prfBytes: Uint8Array) {
+  const approvalCurrent = approval.capture();
+  if (!approvalCurrent()) throw new StaleApprovalError();
   if (!currentRequest.value) return;
   signing.value = true;
   signError.value = '';
   try {
-    const response = await Messaging.sendToBackgroundFromOptions({
+    const response = await awaitFreshApproval(async () => (Messaging.sendToBackgroundFromOptions({
       method: MessageTypes.BITCOIN_DAPP_SIGN_MESSAGE,
-      data: { message: btcMessageText.value, type: btcMessageSigningType.value, privateKeyBytes: Array.from(pkBytes) },
-    }) as { data: { success: boolean; signature?: unknown; error?: string } };
+      data: { message: btcMessageText.value, type: btcMessageSigningType.value, privateKeyBytes: Array.from(prfBytes) },
+    })), approvalCurrent) as { data: { success: boolean; signature?: unknown; error?: string } };
     if (!response?.data?.success) throw new Error(response?.data?.error || 'Signing failed');
     approve(response.data.signature);
   } catch (e) {
+    if (e instanceof StaleApprovalError) throw e;
     console.error('[DApp] Bitcoin message PRF sign error:', e);
     signError.value = e instanceof Error ? e.message : 'PassKey signing failed';
   } finally {
@@ -1579,22 +1990,29 @@ async function signBtcMessagePrf(pkBytes: Uint8Array) {
 }
 
 // PRF wallets need the WebAuthn ceremony (same cross-window pattern as
-// signPrf/signDataPrf above) before either Bitcoin signer can run.
-async function runBtcPrf(onSuccess: (pkBytes: Uint8Array) => Promise<void>) {
+// signPrf/signDataPrf above) before either Bitcoin signer can run. It asks for
+// the RAW PRF output (mode=rawPrf), as the Midnight paths below do: the Bitcoin
+// signer decrypts the recovery phrase with it (walletBg.signBitcoinDappPsbt /
+// signBitcoinDappMessage), and mode=privateKey's PRF-decrypted key cannot open it.
+// `privateKeyBytes` is only the wire name the background reads it under.
+async function runBtcPrf(onSuccess: (prfBytes: Uint8Array) => Promise<void>) {
+  return approval.run(async () => {
+  const approvalCurrent = approval.capture();
+  if (!approvalCurrent()) throw new StaleApprovalError();
   if (!currentRequest.value) return;
   signing.value = true;
   signError.value = '';
   try {
-    const popupUrl = chrome.runtime.getURL('index.html?mode=privateKey#/passkey-auth');
+    const popupUrl = chrome.runtime.getURL('index.html?mode=rawPrf#/passkey-auth');
     window.open(popupUrl, 'PassKeyAuth', 'width=400,height=500,popup=1');
-    const pkBytes = await new Promise<Uint8Array>((resolve, rejectPromise) => {
+    const prfBytes = await awaitFreshApproval(async () => (new Promise<Uint8Array>((resolve, rejectPromise) => {
       const extensionOrigin = new URL(chrome.runtime.getURL('')).origin;
       const handler = (event: MessageEvent) => {
         if (event.origin !== extensionOrigin) return;
         if (event.data.type === 'PASSKEY_AUTH_RESULT') {
           window.removeEventListener('message', handler);
-          const { success, privateKeyBytes: bytes, error } = event.data.payload;
-          if (success && bytes) resolve(new Uint8Array(bytes));
+          const { success, prfOutput, error } = event.data.payload;
+          if (success && prfOutput) resolve(new Uint8Array(prfOutput));
           else rejectPromise(new Error(error || 'PassKey authentication failed'));
         }
       };
@@ -1603,13 +2021,20 @@ async function runBtcPrf(onSuccess: (pkBytes: Uint8Array) => Promise<void>) {
         window.removeEventListener('message', handler);
         rejectPromise(new Error('PassKey authentication timed out'));
       }, 60000);
-    });
-    await onSuccess(pkBytes);
+    })), approvalCurrent);
+    try {
+      await awaitFreshApproval(async () => (onSuccess(prfBytes)), approvalCurrent);
+    } finally {
+      prfBytes.fill(0);
+    }
   } catch (e) {
+    if (e instanceof StaleApprovalError) return;
     console.error('[DApp] Bitcoin PRF auth error:', e);
     signError.value = e instanceof Error ? e.message : 'PassKey authentication failed';
     signing.value = false;
   }
+
+  });
 }
 
 // ── Midnight DApp Connector: signData preview ──────────────────────────────
@@ -1880,21 +2305,55 @@ const txCborForSummary = computed<string | null>(() => {
   return (currentRequest.value.payload?.tx as string | undefined) || null;
 });
 
-// The full approval summary, from the same CBOR the signer hashes. Shared
-// builder (txApprovalSummary.ts) so the popup fallback shows the same effects.
-const approvalSummary = computed<TxApprovalSummary | null>(() => {
+// The transaction of the current sign request, decoded once from the same CBOR
+// the signer hashes.
+const approvalTx = computed<Cardano.Tx | null>(() => {
   const txCbor = txCborForSummary.value;
   if (!txCbor) return null;
   try {
     const tx: Cardano.Tx = deserializeCardanoJsSdkTx(txCbor);
-    if (!tx?.body) return null;
+    return tx?.body ? tx : null;
+  } catch (e) {
+    console.error('[DAppOverlay] Failed to decode signTx CBOR:', e);
+    return null;
+  }
+});
+
+// The wallet UTxOs "You pay" counts, checked against the transactions that created
+// them; a misstated one is replaced and Sign waits for an acknowledgement.
+const claimedOwnUtxos = computed<readonly Cardano.Utxo[]>(() => {
+  const collateral = WalletStore.state.collateral;
+  return [...utxos.value, ...(collateral ? [collateral] : [])];
+});
+const { ownUtxos: provenOwnUtxos, misreported: inputsMisreported } = useProvenApprovalUtxos(
+  approvalTx,
+  claimedOwnUtxos,
+  computed(() => loggedWallet.value?.network),
+  () => WalletStore.state.transactions as unknown[],
+);
+
+// The full approval summary. Shared builder (txApprovalSummary.ts) so the popup
+// fallback shows the same effects.
+const approvalSummary = computed<TxApprovalSummary | null>(() => {
+  const tx = approvalTx.value;
+  if (!tx) return null;
+  try {
     const wallet = loggedWallet.value;
     const walletNetworkId = wallet
       ? (wallet.network === Network.MAINNET ? Cardano.NetworkId.Mainnet : Cardano.NetworkId.Testnet)
       : null;
-    return buildTxApprovalSummary(tx, approvalContextFromKeys(WalletStore.state.keys, walletNetworkId, resolveAssetInfo));
+    return buildTxApprovalSummary(tx, approvalContextFromKeys(WalletStore.state.keys, walletNetworkId, resolveAssetInfo, {
+      ownUtxos: provenOwnUtxos.value,
+      deposits: approvalDepositsFrom(networkStore.epochParams),
+      // The wallet's own Gero listings and the listing scripts, so a transaction that spends
+      // one or creates one is called out (never gated on the isNftMarketEnabled flag).
+      market: approvalMarketContext(
+        WalletStore.state.listedListings,
+        wallet ? networks.resolveNftMarketDeployments(wallet.chain, wallet.network) : [],
+      ),
+    }));
   } catch (e) {
-    console.error('[DAppOverlay] Failed to decode signTx CBOR:', e);
+    console.error('[DAppOverlay] Failed to summarize signTx:', e);
     return null;
   }
 });
@@ -1952,6 +2411,19 @@ const signTxNetworkMismatch = computed(() => {
 });
 const networkMismatchAck = ref(false);
 
+// A deposit refunded to someone else, or the wallet's collateral returned to
+// another address (blocking, acknowledged in TxApprovalIntents).
+const foreignValueAck = ref(false);
+
+// A Gero listing this transaction creates that pays someone else (or whose terms are unreadable
+// or off), or a spent listing whose NFT does not come back to the wallet (blocking, acknowledged
+// in TxApprovalIntents). A dApp can list the user's NFT with itself as owner and seller.
+const marketAck = ref(false);
+
+// The UTxO list misstated an input this transaction spends (blocking,
+// acknowledged in TxApprovalIntents; amounts already use the proven values).
+const inputsMisreportedAck = ref(false);
+
 // Proportional risk friction: the Cardano Shield badge was purely
 // decorative (rendered in TransactionDetailsCard's header, never gated
 // anything). Quiet when safe — low/medium/unverified show only the existing
@@ -1999,6 +2471,9 @@ const signTxBlocked = computed(() =>
   ttlDisplay.value.expired
   || (signTxDecodeFailed.value && !decodeFailedAck.value)
   || (signTxNetworkMismatch.value && !networkMismatchAck.value)
+  || (!!approvalSummary.value?.requiresForeignValueAck && !foreignValueAck.value)
+  || (!!approvalSummary.value?.requiresMarketAck && !marketAck.value)
+  || (inputsMisreported.value && !inputsMisreportedAck.value)
   || (txRiskBadge.value?.label === 'high' && !highRiskAck.value)
   || (cip113NeedsAcknowledgement(cip113Summary.value) && !cip113OutgoingAck.value)
   || cip113AwaitingVerification.value
@@ -2018,6 +2493,7 @@ watch(loggedWallet, (newWallet, oldWallet) => {
   else if (currentRequest.value.method === 'midnight_signData') rejectMidnightSignData();
   else if (currentRequest.value.method === 'midnight_makeTransfer') rejectMidnightMakeTransfer();
   else if (currentRequest.value.method === 'midnight_balanceUnsealedTransaction') rejectMidnightBalance();
+  else if (currentRequest.value.method === 'midnight_makeIntent') rejectMidnightIntent();
   else reject('wallet_changed');
 });
 
@@ -2073,7 +2549,8 @@ watch(
       || WalletStore.state.loggedWallet?.baseAddress
       || '';
     const fromAddress = WalletStore.state.loggedWallet?.baseAddress || '';
-    const url = req.payload?.website || '';
+    // A WalletConnect peer's attested origin, not just the domain it claims.
+    const url = wcRiskUrl(req.payload?.website || '', readWcVerification(req.payload?.wcVerify));
 
     // Neutral fallback used when the scan times out, errors, or returns an empty body.
     // The badge maps this to the "Unverified" state instead of hiding entirely so the
@@ -2109,10 +2586,14 @@ watch(
 
 // Keystone state
 const showKeystoneDialog = ref(false);
+let keystoneRequestId = '';
+// The hash a tx-hash request asked the Keystone to sign (null for a full-transaction request).
+let keystoneTxHash: string | null = null;
+let keystoneApprovalCurrent: (() => boolean) | null = null;
 const keystoneType = ref('');
 const keystoneCbor = ref('');
 const keystoneUseHash = ref(false);
-let keystoneSigningRequest: DAppRequest | null = null;
+let keystoneSigningRequest: RenderedRequest | null = null;
 // CIP-8 data signing reuses the same dialog, but the device answers with a
 // different UR type and the COSE structures have to be finished off the
 // builder created when the request was generated.
@@ -2127,6 +2608,12 @@ const keystoneUrTypes = computed(() => (
 // declared EARLY (right after signDataDomain) — a `watch(loggedWallet)` and
 // several computeds above reference them, so declaring them here (late) is a
 // temporal-dead-zone crash in setup(). Do not move them back down.
+
+const approval = useApprovalFreshness(
+  () => [currentRequest.value, loggedWallet.value?.id, loggedWallet.value?.chain, loggedWallet.value?.network, loggedWallet.value?.webAuthnCredentialId],
+  () => !!currentRequest.value && !!loggedWallet.value && !WalletStore.state.isLocked,
+  () => { showKeystoneDialog.value = false; keystoneApprovalCurrent = null; keystoneSigningRequest = null; spendingPassword.value = ''; },
+);
 
 // Reset state when request changes
 watch(currentRequest, () => {
@@ -2143,6 +2630,9 @@ watch(currentRequest, () => {
   faviconAttempt.value = 0;
   decodeFailedAck.value = false;
   networkMismatchAck.value = false;
+  foreignValueAck.value = false;
+  marketAck.value = false;
+  inputsMisreportedAck.value = false;
   highRiskAck.value = false;
   cip113OutgoingAck.value = false;
   cip113Phase.value = 'locked';
@@ -2150,6 +2640,7 @@ watch(currentRequest, () => {
 });
 
 function rejectSign() {
+  approval.invalidate();
   spendingPassword.value = '';
   signError.value = '';
   reject('user_rejected');
@@ -2176,7 +2667,14 @@ function signCip113Held() {
 // MPC (Google) wallets reach here too — they carry no spending password (the
 // background resolves the session-cached key), so only require one for non-MPC.
 async function signNormal() {
+  // A relaxed CIP-113 request answers with its hold id only; signCip113Held checks signTxBlocked first itself.
   if (cip113Summary.value) return signCip113Held();
+  // The Sign button is disabled while the gate holds, but Enter in the password field and every
+  // other entry into this function are not the button: check it here, before anything is awaited.
+  if (signTxBlocked.value) return;
+  return approval.run(async () => {
+  const approvalCurrent = approval.capture();
+  if (!approvalCurrent()) throw new StaleApprovalError();
   const signingRequest = currentRequest.value;
   if (!currentRequest.value) return;
   if (!isMpcWallet.value && !spendingPassword.value) return;
@@ -2184,16 +2682,15 @@ async function signNormal() {
   signError.value = '';
 
   try {
-    await validateCip45Signing(signingRequest?.payload);
+    await awaitFreshApproval(async () => (validateCip45Signing(signingRequest?.payload)), approvalCurrent);
     const payload = signingRequest.payload;
-    const witnessResult = await Messaging.sendToBackgroundFromOptions({
+    const witnessResult = await awaitFreshApproval(async () => (Messaging.sendToBackgroundFromOptions({
       method: MessageTypes.SIGN_TX,
       data: {
         cip45Authorization: signingRequest?.payload?.cip45Authorization,
         txCbor: payload.tx,
         partialSign: payload.partialSign,
         password: spendingPassword.value,
-        accountIndex: 0,
         utxos: utxos.value,
         addresses: keys.value,
         mergeWitnesses: payload.mergeWitnesses || false,
@@ -2202,34 +2699,43 @@ async function signNormal() {
         requestOrigin: payload.website,
         cip113ApprovalId: payload.cip113ApprovalId,
       }
-    }) as { data: { witnesses?: string; error?: string } };
+    })), approvalCurrent) as { data: { witnesses?: string; error?: string } };
 
     if (witnessResult.data.error) throw new Error(witnessResult.data.error);
-    await validateCip45Signing(signingRequest?.payload);
+    await awaitFreshApproval(async () => (validateCip45Signing(signingRequest?.payload)), approvalCurrent);
     if (currentRequest.value !== signingRequest) return;
     approve(witnessResult.data.witnesses);
     spendingPassword.value = '';
   } catch (e: unknown) {
+    if (e instanceof StaleApprovalError) return;
     console.error('[DApp] Normal sign error:', e);
-    signError.value = (e instanceof Error ? friendlyTxError(e) : '') || 'Signing failed';
+    signError.value = (e instanceof Error ? friendlyDappTxError(e) : '') || 'Signing failed';
   } finally {
     signing.value = false;
   }
+
+  });
 }
 
 // ── PRF wallet: PassKey signing ──
 async function signPrf() {
+  // The Sign button is disabled while the gate holds, but Enter in the password field and every
+  // other entry into this function are not the button: check it here, before anything is awaited.
+  if (signTxBlocked.value) return;
+  return approval.run(async () => {
+  const approvalCurrent = approval.capture();
+  if (!approvalCurrent()) throw new StaleApprovalError();
   const signingRequest = currentRequest.value;
   if (!currentRequest.value) return;
   signing.value = true;
   signError.value = '';
 
   try {
-    await validateCip45Signing(signingRequest?.payload);
+    await awaitFreshApproval(async () => (validateCip45Signing(signingRequest?.payload)), approvalCurrent);
     const popupUrl = chrome.runtime.getURL('index.html?mode=privateKey#/passkey-auth');
     window.open(popupUrl, 'PassKeyAuth', 'width=400,height=500,popup=1');
 
-    const pkBytes = await new Promise<Uint8Array>((resolve, rejectPromise) => {
+    const pkBytes = await awaitFreshApproval(async () => (new Promise<Uint8Array>((resolve, rejectPromise) => {
       const extensionOrigin = new URL(chrome.runtime.getURL('')).origin;
       const handler = (event: MessageEvent) => {
         if (event.origin !== extensionOrigin) return;
@@ -2245,34 +2751,36 @@ async function signPrf() {
         window.removeEventListener('message', handler);
         rejectPromise(new Error('PassKey authentication timed out'));
       }, 60000);
-    });
+    })), approvalCurrent);
 
     const payload = signingRequest.payload;
-    const witnessResult = await Messaging.sendToBackgroundFromOptions({
+    const witnessResult = await awaitFreshApproval(async () => (Messaging.sendToBackgroundFromOptions({
       method: MessageTypes.SIGN_TX,
       data: {
         cip45Authorization: signingRequest?.payload?.cip45Authorization,
         txCbor: payload.tx,
         partialSign: payload.partialSign,
         password: '',
-        accountIndex: 0,
         utxos: utxos.value,
         addresses: keys.value,
         mergeWitnesses: payload.mergeWitnesses || false,
         privateKeyBytes: Array.from(pkBytes),
       }
-    }) as { data: { witnesses?: string; error?: string } };
+    })), approvalCurrent) as { data: { witnesses?: string; error?: string } };
 
     if (witnessResult.data.error) throw new Error(witnessResult.data.error);
-    await validateCip45Signing(signingRequest?.payload);
+    await awaitFreshApproval(async () => (validateCip45Signing(signingRequest?.payload)), approvalCurrent);
     if (currentRequest.value !== signingRequest) return;
     approve(witnessResult.data.witnesses);
   } catch (e: unknown) {
+    if (e instanceof StaleApprovalError) return;
     console.error('[DApp] PRF sign error:', e);
-    signError.value = (e instanceof Error ? friendlyTxError(e) : '') || 'PassKey signing failed';
+    signError.value = (e instanceof Error ? friendlyDappTxError(e) : '') || 'PassKey signing failed';
   } finally {
     signing.value = false;
   }
+
+  });
 }
 
 /**
@@ -2299,14 +2807,16 @@ async function signPrf() {
  * page) and from this exact tab.
  */
 async function signLedgerViaBleWindow(txCbor: string, cip45Authorization?: Cip45Authorization): Promise<string> {
+  const approvalCurrent = approval.capture();
+  if (!approvalCurrent()) throw new StaleApprovalError();
   const url = chrome.runtime.getURL('index.html#/ledger-ble-sign');
-  const win = await chrome.windows.create({
+  const win = await awaitFreshApproval(async () => (chrome.windows.create({
     url,
     type: 'normal', // MUST stay 'normal': 'popup' has no toolbar for the chooser to anchor to
     width: 460,
     height: 680,
     focused: true,
-  });
+  })), approvalCurrent);
   const tabId = win?.tabs?.[0]?.id;
   if (tabId === undefined) throw new Error(t('wallet.ledgerBleSignFailed'));
 
@@ -2368,18 +2878,24 @@ async function signLedgerViaBleWindow(txCbor: string, cip45Authorization?: Cip45
 
 // ── Ledger wallet signing ──
 async function signLedger() {
+  // The Sign button is disabled while the gate holds, but Enter in the password field and every
+  // other entry into this function are not the button: check it here, before anything is awaited.
+  if (signTxBlocked.value) return;
+  return approval.run(async () => {
+  const approvalCurrent = approval.capture();
+  if (!approvalCurrent()) throw new StaleApprovalError();
   const signingRequest = currentRequest.value;
   if (!currentRequest.value || !loggedWallet.value) return;
   signing.value = true;
   signError.value = '';
 
   try {
-    await validateCip45Signing(signingRequest?.payload);
+    await awaitFreshApproval(async () => (validateCip45Signing(signingRequest?.payload)), approvalCurrent);
     const txCbor = signingRequest.payload.tx;
 
     if (isBT.value) {
-      const bleWitnesses = await signLedgerViaBleWindow(txCbor, signingRequest.payload.cip45Authorization);
-      await validateCip45Signing(signingRequest?.payload);
+      const bleWitnesses = await awaitFreshApproval(async () => (signLedgerViaBleWindow(txCbor, signingRequest.payload.cip45Authorization)), approvalCurrent);
+      await awaitFreshApproval(async () => (validateCip45Signing(signingRequest?.payload)), approvalCurrent);
       if (currentRequest.value !== signingRequest) return;
       approve(bleWitnesses);
       return;
@@ -2390,31 +2906,40 @@ async function signLedger() {
     // Only on the WebUSB path — the BLE branch above returned already, and its
     // separate signing window carries its own device status.
     hardwareLoading.begin('Ledger', t('wallet.ledgerPreparingTransaction') as string);
-    const signatures: Cardano.Signatures = await ledgerUtils.txToLedger(
+    const signatures: Cardano.Signatures = await awaitFreshApproval(async () => (ledgerUtils.txToLedger(
       tx,
       keys.value,
       utxos.value,
       true, // WebUSB — the BLE path returned above via the popup
       networks.resolveNetwork(loggedWallet.value.chain, loggedWallet.value.network),
       txCbor,
-    );
+    )), approvalCurrent);
 
     const witnessSet = Serialization.TransactionWitnessSet.fromCore({ signatures });
-    await validateCip45Signing(signingRequest?.payload);
+    await awaitFreshApproval(async () => (validateCip45Signing(signingRequest?.payload)), approvalCurrent);
     if (currentRequest.value !== signingRequest) return;
     approve(witnessSet.toCbor());
   } catch (e: unknown) {
+    if (e instanceof StaleApprovalError) return;
     ledgerUtils.ledgerErrorHandling(e);
     console.error('[DApp] Ledger sign error:', e);
-    signError.value = (e instanceof Error ? friendlyTxError(e) : '') || 'Ledger signing failed';
+    signError.value = (e instanceof Error ? friendlyDappTxError(e) : '') || 'Ledger signing failed';
   } finally {
     signing.value = false;
     hardwareLoading.end();
   }
+
+  });
 }
 
 // ── Trezor wallet signing ──
 async function signTrezor() {
+  // The Sign button is disabled while the gate holds, but Enter in the password field and every
+  // other entry into this function are not the button: check it here, before anything is awaited.
+  if (signTxBlocked.value) return;
+  return approval.run(async () => {
+  const approvalCurrent = approval.capture();
+  if (!approvalCurrent()) throw new StaleApprovalError();
   const signingRequest = currentRequest.value;
   if (!currentRequest.value) return;
   signing.value = true;
@@ -2424,15 +2949,15 @@ async function signTrezor() {
   // call — connecting through the confirmation the device is waiting on.
   hardwareLoading.begin('Trezor', t('wallet.confirmOnTrezor') as string);
   try {
-    await validateCip45Signing(signingRequest?.payload);
+    await awaitFreshApproval(async () => (validateCip45Signing(signingRequest?.payload)), approvalCurrent);
     const txCbor = signingRequest.payload.tx;
     const data = { method: 'signTx', txCbor, cip45Authorization: signingRequest?.payload?.cip45Authorization };
     const response = (featureFlagsStore.state.flags.isTrezorWebUsbEnabled
-      ? await dispatchTrezor(data)
-      : await Messaging.sendToBackgroundFromOptions({
+      ? await awaitFreshApproval(async () => (dispatchTrezor(data)), approvalCurrent)
+      : await awaitFreshApproval(async () => (Messaging.sendToBackgroundFromOptions({
         method: MessageTypes.TREZOR,
         data,
-      })) as BackgroundResponse<SignTxResponse>;
+      })), approvalCurrent)) as BackgroundResponse<SignTxResponse>;
 
     if (!response.data.success) {
       throw new Error(response.data.error || 'Trezor signing failed');
@@ -2441,72 +2966,93 @@ async function signTrezor() {
     const signaturesArray = response.data.signatures as unknown as Array<[string, string]>;
     const signatures: Cardano.Signatures = new Map(signaturesArray);
     const witnessSet = Serialization.TransactionWitnessSet.fromCore({ signatures });
-    await validateCip45Signing(signingRequest?.payload);
+    await awaitFreshApproval(async () => (validateCip45Signing(signingRequest?.payload)), approvalCurrent);
     if (currentRequest.value !== signingRequest) return;
     approve(witnessSet.toCbor());
   } catch (e: unknown) {
+    if (e instanceof StaleApprovalError) return;
     console.error('[DApp] Trezor sign error:', e);
     const message = e instanceof Error ? e.message : '';
     if (message.includes('Failure_ActionCancelled') || message.includes('cancelled')) {
       signError.value = 'Transaction cancelled on Trezor';
     } else {
-      signError.value = (e instanceof Error ? friendlyTxError(e) : '') || 'Trezor signing failed';
+      signError.value = (e instanceof Error ? friendlyDappTxError(e) : '') || 'Trezor signing failed';
     }
   } finally {
     signing.value = false;
     hardwareLoading.end();
   }
+
+  });
 }
 
 // ── Keystone wallet signing ──
 async function signKeystone() {
+  // The Sign button is disabled while the gate holds, but Enter in the password field and every
+  // other entry into this function are not the button: check it here, before anything is awaited.
+  if (signTxBlocked.value) return;
+  return approval.run(async () => {
+  const approvalCurrent = approval.capture();
+  if (!approvalCurrent()) throw new StaleApprovalError();
   const signingRequest = currentRequest.value;
   if (!currentRequest.value || !loggedWallet.value) return;
   signError.value = '';
 
   try {
-    await validateCip45Signing(signingRequest?.payload);
+    await awaitFreshApproval(async () => (validateCip45Signing(signingRequest?.payload)), approvalCurrent);
     const txCbor = signingRequest.payload.tx;
     const txSerialized = Serialization.Transaction.fromCbor(HexBlob(txCbor));
-    const signRequestResponse: KeystoneSignRequestResponse = createKeystoneSignRequest(
+    const signRequestResponse: KeystoneSignRequestResponse = await awaitFreshApproval(() => createKeystoneSignRequest(
       txSerialized, loggedWallet.value, utxos.value, keys.value
-    );
+    ), approvalCurrent);
     keystoneType.value = signRequestResponse.ur.type;
     keystoneCbor.value = signRequestResponse.ur.cbor.toString('hex');
     keystoneUseHash.value = signRequestResponse.useHash;
+    keystoneRequestId = signRequestResponse.requestId;
+    keystoneTxHash = signRequestResponse.txHash;
     keystoneSigningRequest = signingRequest;
+    keystoneApprovalCurrent = approvalCurrent;
     showKeystoneDialog.value = true;
   } catch (e: unknown) {
+    if (e instanceof StaleApprovalError) return;
     console.error('[DApp] Keystone sign error:', e);
-    signError.value = (e instanceof Error ? friendlyTxError(e) : '') || 'Failed to create Keystone sign request';
+    signError.value = (e instanceof Error ? friendlyDappTxError(e) : '') || 'Failed to create Keystone sign request';
   }
+
+  });
 }
 
 async function onKeystoneScan(ur: UR) {
+  return approval.run(async () => {
+  const approvalCurrent = keystoneApprovalCurrent;
+  if (!approvalCurrent?.() || !showKeystoneDialog.value) return;
+  keystoneApprovalCurrent = null;
   const signingRequest = keystoneSigningRequest;
   if (!signingRequest || signingRequest !== currentRequest.value) return;
   if (keystoneDataMode.value) {
-    await onKeystoneDataScan(ur, signingRequest);
+    await awaitFreshApproval(async () => (onKeystoneDataScan(ur, signingRequest, approvalCurrent)), approvalCurrent);
     return;
   }
   try {
-    await validateCip45Signing(signingRequest?.payload);
-    const signature = parseSignature(ur);
-    if (!signature?.witnessSet || typeof signature.witnessSet !== 'string') {
-      throw new Error('Invalid Keystone signature');
-    }
+    await awaitFreshApproval(async () => (validateCip45Signing(signingRequest?.payload)), approvalCurrent);
+    if (!keystoneRequestId) throw new Error('Invalid Keystone signature');
+    // A hash-route answer carries no request id; its signatures must cover keystoneTxHash instead.
+    const witnessSet = await keystoneTxWitnessSet(ur, { requestId: keystoneRequestId, txHash: keystoneTxHash });
     showKeystoneDialog.value = false;
-    await validateCip45Signing(signingRequest?.payload);
+    await awaitFreshApproval(async () => (validateCip45Signing(signingRequest?.payload)), approvalCurrent);
     if (currentRequest.value !== signingRequest) return;
-    approve(signature.witnessSet);
+    approve(witnessSet);
   } catch (e: unknown) {
+    if (e instanceof StaleApprovalError) throw e;
     console.error('[DApp] Keystone scan error:', e);
     signError.value = (e instanceof Error ? e.message : '') || 'Keystone QR scan error';
     showKeystoneDialog.value = false;
   }
+  });
 }
 
 function onKeystoneClose() {
+  approval.invalidate();
   showKeystoneDialog.value = false;
   keystoneDataMode.value = false;
   keystoneDataBuilder = null;
@@ -2523,12 +3069,15 @@ function onKeystoneError(error: string) {
 // wallet fell through to signDataNormal(), which returns immediately on an
 // empty spending password — the Sign button did nothing at all.
 async function signDataKeystone() {
+  return approval.run(async () => {
+  const approvalCurrent = approval.capture();
+  if (!approvalCurrent()) throw new StaleApprovalError();
   const signingRequest = currentRequest.value;
   if (!signingRequest || !loggedWallet.value) return;
   signError.value = '';
 
   try {
-    await validateCip45Signing(signingRequest?.payload);
+    await awaitFreshApproval(async () => (validateCip45Signing(signingRequest?.payload)), approvalCurrent);
     const { address, payload } = signingRequest.payload as { address: string; payload: string };
 
     // The dApp may hand us either bech32 or a hex-encoded address; the key
@@ -2552,7 +3101,7 @@ async function signDataKeystone() {
     const role = parseInt(pathParts[4].replace(/'/g, ''), 10);
     const keyIndex = parseInt(pathParts[5].replace(/'/g, ''), 10);
 
-    const { getPaymentKeyExternal, getPaymentKeyInternal, getStakeKey } = await import('@/chrome/serialization');
+    const { getPaymentKeyExternal, getPaymentKeyInternal, getStakeKey } = await awaitFreshApproval(async () => (import('@/chrome/serialization')), approvalCurrent);
     let derivedKey;
     if (role === 0) {
       derivedKey = getPaymentKeyExternal(xpubBech32, keyIndex);
@@ -2564,40 +3113,47 @@ async function signDataKeystone() {
       throw new Error(`Unknown derivation role: ${role}`);
     }
 
-    const { ur, builder, addressBytes } = createKeystoneDataSignRequest(
+    const { ur, builder, addressBytes, requestId } = createKeystoneDataSignRequest(
       address, payload, xfp, derivedKey.hex(), foundKey.path
     );
 
+    keystoneRequestId = requestId;
     keystoneDataBuilder = builder;
     keystoneDataAddressBytes = addressBytes;
     keystoneDataMode.value = true;
     keystoneType.value = ur.type;
     keystoneCbor.value = ur.cbor.toString('hex');
     keystoneSigningRequest = signingRequest;
+    keystoneApprovalCurrent = approvalCurrent;
     showKeystoneDialog.value = true;
   } catch (e: unknown) {
+    if (e instanceof StaleApprovalError) return;
     console.error('[DApp] Keystone sign data error:', e);
-    signError.value = (e instanceof Error ? friendlyTxError(e) : '') || t('wallet.keystoneSigningFailed');
+    signError.value = (e instanceof Error ? friendlyDappTxError(e) : '') || t('wallet.keystoneSigningFailed');
   }
+
+  });
 }
 
-async function onKeystoneDataScan(ur: UR, signingRequest: DAppRequest) {
+async function onKeystoneDataScan(ur: UR, signingRequest: RenderedRequest, approvalCurrent: () => boolean) {
+  if (!approvalCurrent()) throw new StaleApprovalError();
   try {
-    await validateCip45Signing(signingRequest?.payload);
+    await awaitFreshApproval(async () => (validateCip45Signing(signingRequest?.payload)), approvalCurrent);
     if (!keystoneDataBuilder || !keystoneDataAddressBytes) {
       throw new Error('Missing builder or address bytes');
     }
-    const signatureData = parseDataSignature(ur, keystoneDataBuilder, keystoneDataAddressBytes);
+    const signatureData = parseDataSignature(ur, keystoneDataBuilder, keystoneDataAddressBytes, keystoneRequestId);
     // parseDataSignature frees the builder internally — never reuse it.
     keystoneDataBuilder = null;
     keystoneDataAddressBytes = null;
 
     showKeystoneDialog.value = false;
     keystoneDataMode.value = false;
-    await validateCip45Signing(signingRequest?.payload);
+    await awaitFreshApproval(async () => (validateCip45Signing(signingRequest?.payload)), approvalCurrent);
     if (currentRequest.value !== signingRequest) return;
     approve({ signature: signatureData.signature, key: signatureData.key });
   } catch (e: unknown) {
+    if (e instanceof StaleApprovalError) throw e;
     console.error('[DApp] Keystone sign data scan error:', e);
     signError.value = (e instanceof Error ? e.message : '') || t('wallet.keystoneQRScanError');
     showKeystoneDialog.value = false;
@@ -2607,6 +3163,9 @@ async function onKeystoneDataScan(ur: UR, signingRequest: DAppRequest) {
 
 // ── Sign Data: Normal wallet (password) ──
 async function signDataNormal() {
+  return approval.run(async () => {
+  const approvalCurrent = approval.capture();
+  if (!approvalCurrent()) throw new StaleApprovalError();
   const signingRequest = currentRequest.value;
   // MPC (Google) wallets reach here with no spending password (session-cached key).
   if (!currentRequest.value) return;
@@ -2615,19 +3174,18 @@ async function signDataNormal() {
   signError.value = '';
 
   try {
-    await validateCip45Signing(signingRequest?.payload);
+    await awaitFreshApproval(async () => (validateCip45Signing(signingRequest?.payload)), approvalCurrent);
     const { address, payload } = signingRequest.payload;
-    const res = await Messaging.sendToBackgroundFromOptions({
+    const res = await awaitFreshApproval(async () => (Messaging.sendToBackgroundFromOptions({
       method: MessageTypes.SIGN_DATA,
       data: {
         cip45Authorization: signingRequest?.payload?.cip45Authorization,
         address,
         payload,
         password: spendingPassword.value,
-        accountIndex: 0,
         isUsb: true,
       },
-    }) as { data: { key?: string; signature?: string; error?: string } };
+    })), approvalCurrent) as { data: { key?: string; signature?: string; error?: string } };
 
     // The background resolves (does not reject) on failure, returning
     // { error }. Without this guard the error object was handed to the dApp as
@@ -2638,33 +3196,39 @@ async function signDataNormal() {
       throw new Error('Wallet returned an empty signature payload');
     }
 
-    await validateCip45Signing(signingRequest?.payload);
+    await awaitFreshApproval(async () => (validateCip45Signing(signingRequest?.payload)), approvalCurrent);
 
     if (currentRequest.value !== signingRequest) return;
 
     approve(res.data);
     spendingPassword.value = '';
   } catch (e: unknown) {
+    if (e instanceof StaleApprovalError) return;
     console.error('[DApp] Sign data error:', e);
-    signError.value = (e instanceof Error ? friendlyTxError(e) : '') || 'Signing failed';
+    signError.value = (e instanceof Error ? friendlyDappTxError(e) : '') || 'Signing failed';
   } finally {
     signing.value = false;
   }
+
+  });
 }
 
 // ── Sign Data: PRF wallet (PassKey) ──
 async function signDataPrf() {
+  return approval.run(async () => {
+  const approvalCurrent = approval.capture();
+  if (!approvalCurrent()) throw new StaleApprovalError();
   const signingRequest = currentRequest.value;
   if (!currentRequest.value) return;
   signing.value = true;
   signError.value = '';
 
   try {
-    await validateCip45Signing(signingRequest?.payload);
+    await awaitFreshApproval(async () => (validateCip45Signing(signingRequest?.payload)), approvalCurrent);
     const popupUrl = chrome.runtime.getURL('index.html?mode=privateKey#/passkey-auth');
     window.open(popupUrl, 'PassKeyAuth', 'width=400,height=500,popup=1');
 
-    const pkBytes = await new Promise<Uint8Array>((resolve, rejectPromise) => {
+    const pkBytes = await awaitFreshApproval(async () => (new Promise<Uint8Array>((resolve, rejectPromise) => {
       const extensionOrigin = new URL(chrome.runtime.getURL('')).origin;
       const handler = (event: MessageEvent) => {
         if (event.origin !== extensionOrigin) return;
@@ -2680,11 +3244,11 @@ async function signDataPrf() {
         window.removeEventListener('message', handler);
         rejectPromise(new Error('PassKey authentication timed out'));
       }, 60000);
-    });
+    })), approvalCurrent);
 
     const { address, payload } = signingRequest.payload;
-    const { buildSignatureAndCoseKey } = await import('@/shared/utils/converter');
-    const { Bip32PrivateKey } = await import('@cardano-sdk/crypto');
+    const { buildSignatureAndCoseKey } = await awaitFreshApproval(async () => (import('@/shared/utils/converter')), approvalCurrent);
+    const { Bip32PrivateKey } = await awaitFreshApproval(async () => (import('@cardano-sdk/crypto')), approvalCurrent);
 
     const rootKey = Bip32PrivateKey.fromBytes(pkBytes);
 
@@ -2705,7 +3269,7 @@ async function signDataPrf() {
     const role = parseInt(pathParts[4].replace(/'/g, ""), 10);
     const index = parseInt(pathParts[5].replace(/'/g, ""), 10);
 
-    const accountKey = rootKey.derive([2147485500, 2147485463, 2147483648]);
+    const accountKey = deriveSigningAccountKey(rootKey, resolveAccountIndex(loggedWallet.value), loggedWallet.value?.publicKey);
     const signingKey = accountKey.derive([role, index]).toRawKey();
 
     // Get address bytes for COSE_Key. Address.toBytes() returns a HexBlob
@@ -2715,29 +3279,33 @@ async function signDataPrf() {
       ? Buffer.from(Cardano.Address.fromBech32(address).toBytes(), 'hex')
       : Buffer.from(address, 'hex');
 
-    await validateCip45Signing(signingRequest?.payload);
+    await awaitFreshApproval(async () => (validateCip45Signing(signingRequest?.payload)), approvalCurrent);
     const signatureData = buildSignatureAndCoseKey(addressBytes, payload, signingKey);
-    await validateCip45Signing(signingRequest?.payload);
+    await awaitFreshApproval(async () => (validateCip45Signing(signingRequest?.payload)), approvalCurrent);
     if (currentRequest.value !== signingRequest) return;
     approve(signatureData);
   } catch (e: unknown) {
+    if (e instanceof StaleApprovalError) return;
     console.error('[DApp] PRF sign data error:', e);
-    signError.value = (e instanceof Error ? friendlyTxError(e) : '') || 'PassKey signing failed';
+    signError.value = (e instanceof Error ? friendlyDappTxError(e) : '') || 'PassKey signing failed';
   } finally {
     signing.value = false;
   }
+
+  });
 }
 
-// ── Sign Data: Hardware wallet (Ledger/Trezor via background) ──
+// ── Sign Data: Hardware wallet (Ledger in this page, Trezor via its handler) ──
 async function signDataHw() {
+  return approval.run(async () => {
+  const approvalCurrent = approval.capture();
+  if (!approvalCurrent()) throw new StaleApprovalError();
   const signingRequest = currentRequest.value;
   if (!currentRequest.value) return;
   signing.value = true;
   signError.value = '';
 
-  // The Ledger branch below runs in the background service worker, so the step
-  // labels ledger.ts publishes there never reach this panel — carry a static
-  // one here instead. Either way the device is what the request is waiting on.
+  // Either way the device is what the request is waiting on.
   const isTrezor = walletType.value === WalletType.Trezor;
   hardwareLoading.begin(
     isTrezor ? 'Trezor' : 'Ledger',
@@ -2745,27 +3313,27 @@ async function signDataHw() {
   );
 
   try {
-    await validateCip45Signing(signingRequest?.payload);
+    await awaitFreshApproval(async () => (validateCip45Signing(signingRequest?.payload)), approvalCurrent);
     const { address, payload } = signingRequest.payload;
 
     // Trezor: route through the Trezor handler (WebUSB when isTrezorWebUsbEnabled
     // is on, else the SW bridge), exactly like the popup DappSignData view. The
-    // generic SIGN_DATA path only implements Ledger and otherwise falls through to
-    // a spending-password sign — which is why Trezor signData failed with
-    // "Wrong password". Maps the Trezor response's signatureData -> { signature, key }.
+    // background SIGN_DATA path signs with the root key and a spending password, so a
+    // hardware wallet sent there fails with "Wrong password". Maps the Trezor
+    // response's signatureData -> { signature, key }.
     if (walletType.value === WalletType.Trezor) {
-      const data = { method: 'signData', address, payload, accountIndex: 0, cip45Authorization: signingRequest?.payload?.cip45Authorization };
+      const data = { method: 'signData', address, payload, cip45Authorization: signingRequest?.payload?.cip45Authorization };
       const response = (featureFlagsStore.state.flags.isTrezorWebUsbEnabled
-        ? await dispatchTrezor(data)
-        : await Messaging.sendToBackgroundFromOptions({
+        ? await awaitFreshApproval(async () => (dispatchTrezor(data)), approvalCurrent)
+        : await awaitFreshApproval(async () => (Messaging.sendToBackgroundFromOptions({
           method: MessageTypes.TREZOR,
           data,
-        })) as BackgroundResponse<{ signatureData?: { signatureHex: string; signingPublicKeyHex: string }; error?: string }>;
+        })), approvalCurrent)) as BackgroundResponse<{ success: boolean; signatureData?: { signatureHex: string; signingPublicKeyHex: string }; error?: string }>;
 
       if (!response.data.success || !response.data.signatureData) {
         throw new Error(response.data.error || 'Trezor signing failed');
       }
-      await validateCip45Signing(signingRequest?.payload);
+      await awaitFreshApproval(async () => (validateCip45Signing(signingRequest?.payload)), approvalCurrent);
       if (currentRequest.value !== signingRequest) return;
       approve({
         signature: response.data.signatureData.signatureHex,
@@ -2774,36 +3342,36 @@ async function signDataHw() {
       return;
     }
 
-    // Ledger (and any other USB HW handled by the SW SIGN_DATA path)
-    const res = await Messaging.sendToBackgroundFromOptions({
-      method: MessageTypes.SIGN_DATA,
-      data: {
-        cip45Authorization: signingRequest?.payload?.cip45Authorization,
-        address,
-        payload,
-        password: '',
-        accountIndex: 0,
-        isUsb: true,
-      },
-    }) as { data: { key?: string; signature?: string; error?: string } };
+    // Ledger: sign on the device from this page, as the popup's DappSignData does,
+    // never through the background's password path (issue 1329). The account is the
+    // one the key set's paths are at. WebUSB: this sheet offers no Bluetooth for data.
+    if (!loggedWallet.value) return;
+    const network = networks.resolveNetwork(loggedWallet.value.chain, loggedWallet.value.network);
+    const signed = await awaitFreshApproval(async () => (ledgerUtils.signData(
+      address,
+      payload,
+      network,
+      accountIndexFromKeys(keys.value),
+      true,
+      ledgerUtils.createKnownAddressesFromKeys(keys.value, network),
+    )), approvalCurrent);
 
-    if (res?.data?.error) throw new Error(res.data.error);
-    if (!res?.data?.signature || !res?.data?.key) {
-      throw new Error('Wallet returned an empty signature payload');
-    }
-
-    await validateCip45Signing(signingRequest?.payload);
+    await awaitFreshApproval(async () => (validateCip45Signing(signingRequest?.payload)), approvalCurrent);
 
     if (currentRequest.value !== signingRequest) return;
 
-    approve(res.data);
+    approve({ signature: signed.signatureHex, key: signed.signingPublicKeyHex });
   } catch (e: unknown) {
+    if (e instanceof StaleApprovalError) return;
+    if (!isTrezor) ledgerUtils.ledgerErrorHandling(e);
     console.error('[DApp] HW sign data error:', e);
-    signError.value = (e instanceof Error ? friendlyTxError(e) : '') || 'Signing failed';
+    signError.value = (e instanceof Error ? friendlyDappTxError(e) : '') || 'Signing failed';
   } finally {
     signing.value = false;
     hardwareLoading.end();
   }
+
+  });
 }
 
 // ── Midnight DApp Connector ────────────────────────────────────────────────
@@ -2817,20 +3385,281 @@ function midnightError(code: string, reason: string): string {
   return JSON.stringify({ type: 'DAppConnectorAPIError', code, reason, message: reason });
 }
 
+// ── Solana (Wallet Standard connect and signMessage) ──────────────────────
+// The worker owns the connection write and the account switch (as for `enable`); the panel
+// only answers. A decline is a JSON-encoded Solana error (the port carries a string).
+const solanaDeclined = () => encodeSolanaPanelError(SolanaDappErrorCode.UserRejected, 'User rejected the request.');
+const isSolanaSignIn = computed(() => currentRequest.value?.method === 'solana_signIn');
+
+// Ledger, Trezor and Keystone sign Solana prompts in this panel (Ledger over USB: Bluetooth
+// pairing needs a window of its own here). The worker checks each signature against the
+// account before the dApp gets anything (isSignedByWalletOnly, verifySolanaSignature).
+const solanaHw = useSolanaHardwareSigner();
+const solanaIsHardware = computed(() => isSolanaHardware(walletType.value));
+watch(() => currentRequest.value?.requestId, () => {
+  if (solanaHw.keystone.keystoneShow.value) solanaHw.keystone.cancelKeystone();
+});
+
+/** Runs a device signature for the open Solana prompt; a cancelled Keystone scan shows nothing. */
+async function signSolanaOnDevice(sign: () => Promise<number[] | null>, failedKey: string): Promise<void> {
+  return approval.run(async () => {
+    const approvalCurrent = approval.capture();
+    signing.value = true;
+    signError.value = '';
+    try {
+      const answer = await sign();
+      if (!answer || !approvalCurrent()) return;
+      approve(answer);
+    } catch (e: unknown) {
+      if (e instanceof SolanaHardwareSignError && e.cancelled) return;
+      debugLog('Solana device signing failed', e);
+      signError.value = t(failedKey);
+    } finally {
+      signing.value = false;
+    }
+  });
+}
+
+/** Keystone signs the message's raw bytes; the worker verifies the signature. */
+function signSolanaMessageHardware() {
+  return signSolanaOnDevice(async () => {
+    const bytes = solanaMessageBytes.value;
+    if (!currentRequest.value || !bytes) return null;
+    if (isSolanaSignIn.value && solanaMessage.value?.kind !== 'text') return null;
+    return Array.from(await solanaHw.sign(bytes, 'message'));
+  }, 'solana.hardware.signFailed');
+}
+
+/** The device signs the transaction's message; the panel puts the signature in the wallet's slot. */
+function signSolanaTransactionHardware() {
+  return signSolanaOnDevice(async () => {
+    const bytes = solanaTxBytes.value;
+    const address = loggedWallet.value?.publicKey;
+    if (!currentRequest.value || !bytes || !address || !solanaTxCanSign.value) return null;
+    const tx = decodeSolanaTransaction(bytes);
+    const signerIndex = tx.message.staticKeys.indexOf(address);
+    if (signerIndex < 0 || signerIndex >= tx.message.numRequiredSignatures) throw new Error('This account does not sign this transaction');
+    const signature = await solanaHw.sign(tx.messageBytes, 'transaction');
+    return Array.from(withSolanaSignature(bytes, tx, signerIndex, signature));
+  }, 'solana.hardware.signFailed');
+}
+
+function approveSolanaConnect() {
+  approve(connectApproval());
+}
+
+function rejectSolanaConnect() {
+  approval.invalidate();
+  reject(solanaDeclined());
+}
+
+/** The message as the worker will sign it: its text, or hex for bytes that are not text. */
+const solanaMessageBytes = computed(() => {
+  const bytes = bytesFromWire(currentRequest.value?.payload?.solanaMessage, SOLANA_SIGN_MESSAGE_MAX_BYTES);
+  return bytes && !solanaSignMessageRefusal(bytes) ? bytes : null;
+});
+const solanaMessage = computed(() => (solanaMessageBytes.value ? describeSolanaMessage(solanaMessageBytes.value) : null));
+
+function rejectSolanaSignMessage() {
+  approval.invalidate();
+  spendingPassword.value = '';
+  signError.value = '';
+  reject(solanaDeclined());
+}
+
+async function signSolanaMessageWith(credentials: { password?: string; prfSecret?: number[] }): Promise<void> {
+  const approvalCurrent = approval.capture();
+  if (!approvalCurrent()) throw new StaleApprovalError();
+  const bytes = solanaMessageBytes.value;
+  if (!currentRequest.value || !bytes) return;
+  const res = await awaitFreshApproval(async () => (Messaging.sendToBackgroundFromOptions({
+    method: MessageTypes.SIGN_SOLANA_MESSAGE,
+    data: { message: Array.from(bytes), ...credentials },
+  })), approvalCurrent) as { data?: { success: boolean; signature?: number[]; error?: string } };
+  if (!res?.data?.success || !res.data.signature) throw new Error(res?.data?.error || 'Failed to sign the message');
+  approve(res.data.signature);
+}
+
+async function signSolanaMessageNormal() {
+  return approval.run(async () => {
+    if (!spendingPassword.value) return;
+    signing.value = true;
+    signError.value = '';
+    try {
+      await signSolanaMessageWith({ password: spendingPassword.value });
+      spendingPassword.value = '';
+    } catch (e: unknown) {
+      if (e instanceof StaleApprovalError) return;
+      signError.value = (e instanceof Error ? friendlyDappTxError(e) : '') || t('solana.dapp.signingFailed');
+    } finally {
+      signing.value = false;
+    }
+  });
+}
+
+async function signSolanaMessagePrf() {
+  return approval.run(async () => {
+    signing.value = true;
+    signError.value = '';
+    try {
+      // Raw PRF output, as the Solana send decrypts its phrase with it (walletBg.withSolanaKeypair).
+      window.open(chrome.runtime.getURL('index.html?mode=rawPrf#/passkey-auth'), 'PassKeyAuth', 'width=400,height=500,popup=1');
+      const prfBytes = await new Promise<Uint8Array>((resolve, rejectPromise) => {
+        const extensionOrigin = new URL(chrome.runtime.getURL('')).origin;
+        const handler = (event: MessageEvent) => {
+          if (event.origin !== extensionOrigin || event.data?.type !== 'PASSKEY_AUTH_RESULT') return;
+          window.removeEventListener('message', handler);
+          const { success, prfOutput, error } = event.data.payload;
+          if (success && prfOutput) resolve(new Uint8Array(prfOutput));
+          else rejectPromise(new Error(error || 'PassKey authentication failed'));
+        };
+        window.addEventListener('message', handler);
+        setTimeout(() => {
+          window.removeEventListener('message', handler);
+          rejectPromise(new Error('PassKey authentication timed out'));
+        }, 60000);
+      });
+      try {
+        await signSolanaMessageWith({ prfSecret: Array.from(prfBytes) });
+      } finally {
+        prfBytes.fill(0);
+      }
+    } catch (e: unknown) {
+      if (e instanceof StaleApprovalError) return;
+      signError.value = (e instanceof Error ? friendlyDappTxError(e) : '') || t('solana.dapp.signingFailed');
+    } finally {
+      signing.value = false;
+    }
+  });
+}
+
+// ── Solana dApp transaction (signTransaction / signAndSendTransaction) ──────────
+// The preview is the worker's (payload.preview); the panel only shows it, asks for the password
+// or PassKey, and has the worker sign the exact bytes (SIGN_SOLANA_TRANSACTION, which needs the
+// allowance the worker granted for that message). A critical warning must be acknowledged.
+const solanaTxPreview = computed(() => {
+  if (currentRequest.value?.method !== 'solana_signTransaction') return null;
+  const preview = currentRequest.value.payload?.preview as SolanaTxPreview | undefined;
+  return preview && Array.isArray(preview.warnings) && Array.isArray(preview.tokenChanges) ? preview : null;
+});
+const solanaTxMode = computed(() => (currentRequest.value?.payload?.mode === 'signAndSend' ? 'signAndSend' : 'sign'));
+const solanaTxBytes = computed(() => bytesFromWire(currentRequest.value?.payload?.transaction, SOLANA_MAX_TRANSACTION_BYTES));
+const solanaTxWarnings = computed(() => (solanaTxPreview.value ? solanaWarningRows(solanaTxPreview.value) : []));
+const solanaTxChanges = computed(() => (solanaTxPreview.value ? solanaChangeRows(solanaTxPreview.value) : []));
+const solanaTxFee = computed(() => {
+  const fee = solanaTxPreview.value?.feeLamports;
+  return fee && /^\d+$/.test(fee) ? `${formatSol(fee)} SOL` : '';
+});
+const solanaTxPrograms = computed(() => (solanaTxPreview.value?.programs ?? [])
+  .map((p) => p.name ?? `${t('solana.dapp.unknownProgram')} ${shortSolanaId(p.address)}`)
+  .join(', '));
+const solanaTxAcknowledged = ref(false);
+watch(() => currentRequest.value?.requestId, () => { solanaTxAcknowledged.value = false; });
+const solanaTxCanSign = computed(() => !!solanaTxPreview.value && !!solanaTxBytes.value
+  && (!solanaTxPreview.value.requiresAcknowledgement || solanaTxAcknowledged.value));
+
+function shortSolanaId(id: string): string {
+  return id.length > 12 ? `${id.slice(0, 4)}…${id.slice(-4)}` : id;
+}
+
+function solanaMintUrl(mint: string): string {
+  return solscanUrl('account', mint, loggedWallet.value?.network ?? '');
+}
+
+function rejectSolanaTransaction() {
+  approval.invalidate();
+  spendingPassword.value = '';
+  signError.value = '';
+  reject(solanaDeclined());
+}
+
+async function signSolanaTransactionWith(credentials: { password?: string; prfSecret?: number[] }): Promise<void> {
+  const approvalCurrent = approval.capture();
+  if (!approvalCurrent()) throw new StaleApprovalError();
+  const bytes = solanaTxBytes.value;
+  if (!currentRequest.value || !bytes || !solanaTxCanSign.value) return;
+  const res = await awaitFreshApproval(async () => (Messaging.sendToBackgroundFromOptions({
+    method: MessageTypes.SIGN_SOLANA_TRANSACTION,
+    data: { transaction: Array.from(bytes), ...credentials },
+  })), approvalCurrent) as { data?: { success: boolean; signedTransaction?: number[]; error?: string } };
+  if (res?.data?.error === 'SOLANA_TX_EXPIRED') throw new Error(t('solana.dapp.txExpired'));
+  if (!res?.data?.success || !res.data.signedTransaction) throw new Error(res?.data?.error || 'Failed to sign the transaction');
+  approve(res.data.signedTransaction);
+}
+
+async function signSolanaTransactionNormal() {
+  return approval.run(async () => {
+    if (!spendingPassword.value) return;
+    signing.value = true;
+    signError.value = '';
+    try {
+      await signSolanaTransactionWith({ password: spendingPassword.value });
+      spendingPassword.value = '';
+    } catch (e: unknown) {
+      if (e instanceof StaleApprovalError) return;
+      signError.value = (e instanceof Error ? friendlyDappTxError(e) : '') || t('solana.dapp.txSigningFailed');
+    } finally {
+      signing.value = false;
+    }
+  });
+}
+
+async function signSolanaTransactionPrf() {
+  return approval.run(async () => {
+    signing.value = true;
+    signError.value = '';
+    try {
+      const prfBytes = await readRawPrf();
+      try {
+        await signSolanaTransactionWith({ prfSecret: Array.from(prfBytes) });
+      } finally {
+        prfBytes.fill(0);
+      }
+    } catch (e: unknown) {
+      if (e instanceof StaleApprovalError) return;
+      signError.value = (e instanceof Error ? friendlyDappTxError(e) : '') || t('solana.dapp.txSigningFailed');
+    } finally {
+      signing.value = false;
+    }
+  });
+}
+
+/** Raw PRF output from the PassKey popup (the side panel cannot run WebAuthn itself). */
+function readRawPrf(): Promise<Uint8Array> {
+  window.open(chrome.runtime.getURL('index.html?mode=rawPrf#/passkey-auth'), 'PassKeyAuth', 'width=400,height=500,popup=1');
+  return new Promise<Uint8Array>((resolve, rejectPromise) => {
+    const extensionOrigin = new URL(chrome.runtime.getURL('')).origin;
+    const handler = (event: MessageEvent) => {
+      if (event.origin !== extensionOrigin || event.data?.type !== 'PASSKEY_AUTH_RESULT') return;
+      window.removeEventListener('message', handler);
+      const { success, prfOutput, error } = event.data.payload;
+      if (success && prfOutput) resolve(new Uint8Array(prfOutput));
+      else rejectPromise(new Error(error || 'PassKey authentication failed'));
+    };
+    window.addEventListener('message', handler);
+    setTimeout(() => {
+      window.removeEventListener('message', handler);
+      rejectPromise(new Error('PassKey authentication timed out'));
+    }, 60000);
+  });
+}
+
 function approveMidnightConnect() {
   // Whitelisting the origin (WalletStore.addConnectedDapp) happens in
-  // background.ts's MIDNIGHT_METHOD.connect handler once it sees
-  // `response.data === true` — mirrors exactly how the CIP-30 `enable` mini-
-  // gero path is split (background owns the whitelist write, the panel only
-  // signals approve/reject).
-  approve(true);
+  // background.ts's MIDNIGHT_METHOD.connect handler once it reads the
+  // approval — mirrors exactly how the CIP-30 `enable` mini-gero path is split
+  // (background owns the whitelist write and any switch to the chosen account,
+  // the panel only signals approve/reject).
+  approve(connectApproval());
 }
 
 function rejectMidnightConnect() {
+  approval.invalidate();
   reject(midnightError(MidnightErrorCode.Rejected, 'User declined the connection request'));
 }
 
 function rejectMidnightSignData() {
+  approval.invalidate();
   spendingPassword.value = '';
   signError.value = '';
   reject(midnightError(MidnightErrorCode.Rejected, 'User declined the signing request'));
@@ -2841,7 +3670,19 @@ function rejectMidnightSignData() {
 // useDAppOverlay's default plain string, so route through those instead of
 // calling reject() bare for those two methods.
 function onEscapeReject() {
-  if (currentRequest.value?.method === 'midnight_connect') {
+  approval.invalidate();
+  if (midnightWritesPaused.value && MIDNIGHT_PAUSABLE_METHODS.has(currentRequest.value?.method ?? '')) {
+    // Same answer as Close: the dapp learns why, not that the user declined.
+    declineMidnightWhilePaused();
+  } else if (currentRequest.value?.method === 'solana_connect') {
+    rejectSolanaConnect();
+  } else if (currentRequest.value?.method === 'solana_signMessage') {
+    rejectSolanaSignMessage();
+  } else if (currentRequest.value?.method === 'solana_signTransaction') {
+    rejectSolanaTransaction();
+  } else if (currentRequest.value?.method === 'solana_signIn') {
+    rejectSolanaSignMessage();
+  } else if (currentRequest.value?.method === 'midnight_connect') {
     rejectMidnightConnect();
   } else if (currentRequest.value?.method === 'midnight_signData') {
     rejectMidnightSignData();
@@ -2849,6 +3690,8 @@ function onEscapeReject() {
     rejectMidnightMakeTransfer();
   } else if (currentRequest.value?.method === 'midnight_balanceUnsealedTransaction') {
     rejectMidnightBalance();
+  } else if (currentRequest.value?.method === 'midnight_makeIntent') {
+    rejectMidnightIntent();
   } else if (currentRequest.value?.method === 'midnight_privateBalanceAccess') {
     rejectMidnightPrivateBalance();
   } else if (currentRequest.value?.method === 'midnight_provingServer') {
@@ -2859,29 +3702,38 @@ function onEscapeReject() {
 }
 
 async function signMidnightDataNormal() {
+  return approval.run(async () => {
+  const approvalCurrent = approval.capture();
+  if (!approvalCurrent()) throw new StaleApprovalError();
   if (!currentRequest.value || !spendingPassword.value) return;
   signing.value = true;
   signError.value = '';
 
   try {
     const { data, options } = currentRequest.value.payload.data;
-    const res = await Messaging.sendToBackgroundFromOptions({
+    const res = await awaitFreshApproval(async () => (Messaging.sendToBackgroundFromOptions({
       method: MessageTypes.SIGN_MIDNIGHT_CONNECTOR_DATA,
       data: { data, options, password: spendingPassword.value },
-    }) as { data: { success: boolean; signature?: unknown; error?: string } };
+    })), approvalCurrent) as { data: { success: boolean; signature?: unknown; error?: string } };
 
     if (!res?.data?.success) throw new Error(res?.data?.error || 'Failed to sign data');
     approve(res.data.signature);
     spendingPassword.value = '';
   } catch (e: unknown) {
+    if (e instanceof StaleApprovalError) return;
     console.error('[DApp] Midnight sign data error:', e);
-    signError.value = (e instanceof Error ? friendlyTxError(e) : '') || 'Signing failed';
+    signError.value = (e instanceof Error ? friendlyDappTxError(e) : '') || 'Signing failed';
   } finally {
     signing.value = false;
   }
+
+  });
 }
 
 async function signMidnightDataPrf() {
+  return approval.run(async () => {
+  const approvalCurrent = approval.capture();
+  if (!approvalCurrent()) throw new StaleApprovalError();
   if (!currentRequest.value) return;
   signing.value = true;
   signError.value = '';
@@ -2895,7 +3747,7 @@ async function signMidnightDataPrf() {
     const popupUrl = chrome.runtime.getURL('index.html?mode=rawPrf#/passkey-auth');
     window.open(popupUrl, 'PassKeyAuth', 'width=400,height=500,popup=1');
 
-    const prfBytes = await new Promise<Uint8Array>((resolve, rejectPromise) => {
+    const prfBytes = await awaitFreshApproval(async () => (new Promise<Uint8Array>((resolve, rejectPromise) => {
       const extensionOrigin = new URL(chrome.runtime.getURL('')).origin;
       const handler = (event: MessageEvent) => {
         if (event.origin !== extensionOrigin) return;
@@ -2911,22 +3763,25 @@ async function signMidnightDataPrf() {
         window.removeEventListener('message', handler);
         rejectPromise(new Error('PassKey authentication timed out'));
       }, 60000);
-    });
+    })), approvalCurrent);
 
     const { data, options } = currentRequest.value.payload.data;
-    const res = await Messaging.sendToBackgroundFromOptions({
+    const res = await awaitFreshApproval(async () => (Messaging.sendToBackgroundFromOptions({
       method: MessageTypes.SIGN_MIDNIGHT_CONNECTOR_DATA,
       data: { data, options, prfSecret: Array.from(prfBytes) },
-    }) as { data: { success: boolean; signature?: unknown; error?: string } };
+    })), approvalCurrent) as { data: { success: boolean; signature?: unknown; error?: string } };
 
     if (!res?.data?.success) throw new Error(res?.data?.error || 'Failed to sign data');
     approve(res.data.signature);
   } catch (e: unknown) {
+    if (e instanceof StaleApprovalError) return;
     console.error('[DApp] Midnight PRF sign data error:', e);
-    signError.value = (e instanceof Error ? friendlyTxError(e) : '') || 'PassKey signing failed';
+    signError.value = (e instanceof Error ? friendlyDappTxError(e) : '') || 'PassKey signing failed';
   } finally {
     signing.value = false;
   }
+
+  });
 }
 
 // ── Midnight makeTransfer (DApp Connector) ─────────────────────────────────
@@ -2937,15 +3792,27 @@ async function signMidnightDataPrf() {
 // tx is built identically to a normal send. The mnemonic is decrypted only in
 // the background; the panel passes credentials and never sees keys.
 function rejectMidnightMakeTransfer() {
+  approval.invalidate();
   spendingPassword.value = '';
   signError.value = '';
-  reject(midnightError(MidnightErrorCode.Rejected, 'User declined the transfer request'));
+  reject(midnightDecline('this transfer', 'User declined the transfer request'));
+}
+
+// Why closing a prompt after a failed build is not a plain decline: see useConnectorBuildFailure.
+const buildFailure = useConnectorBuildFailure(() => currentRequest.value?.requestId);
+
+/** The answer to a declined build request: why the build failed, or a plain Rejected. */
+function midnightDecline(subject: string, declined: string): string {
+  const { code, reason } = buildFailure.decline(subject, declined);
+  return midnightError(code, reason);
 }
 
 async function buildMidnightTransferTx(
   credentials: { password?: string; prfSecret?: Uint8Array },
-  approvedProver: 'local' | 'cloud' | 'zkpaas',
+  approvedProver: WalletProver,
 ): Promise<{ tx: string }> {
+  const approvalCurrent = approval.capture();
+  if (!approvalCurrent()) throw new StaleApprovalError();
   const wallet = loggedWallet.value;
   if (!wallet) throw new Error('No wallet logged in');
   const outputs = makeTransferOutputs.value.map((o) => ({
@@ -2955,41 +3822,49 @@ async function buildMidnightTransferTx(
     // native token for a request that named a different one.
     token: outputToken(o),
   }));
-  const { buildAndSignUnshieldedTransfer } = await import('@/services/midnight-tx.service');
+  const { buildAndSignUnshieldedTransfer } = await awaitFreshApproval(async () => (import('@/services/midnight-tx.service')), approvalCurrent);
   // The service re-checks that this is still the prover in use, and that it
   // has consent, after authentication: the setting can change while a
   // PassKey prompt is open (PRIV-01 review).
-  return buildAndSignUnshieldedTransfer(
+  return buildFailure.record(() => buildAndSignUnshieldedTransfer(
     wallet.network,
     { fromAddress: wallet.baseAddress, outputs, ttlMs: Date.now() + 5 * 60_000 },
     credentials,
     approvedProver,
-  );
+    approvalCurrent,
+  ));
 }
 
-// The transfer is proved by the user's chosen prover (buildAndSignUnshieldedTransfer).
-// A remote prover receives the DUST-fee proof inputs, so it needs the same
-// consent the wallet's own sends require. The consent dialog records it
-// asynchronously, so the user approves the transfer again afterwards (a PassKey
-// popup must open inside that click).
+// The transfer is proved by the user's chosen prover (buildAndSignUnshieldedTransfer):
+// in Gero Cloud mode its DUST fee is proven on this device. A remote prover
+// (zkPaaS) receives
+// the DUST-fee proof inputs, so it needs the same consent the wallet's own
+// sends require. The consent dialog records it asynchronously, so the user
+// approves the transfer again afterwards (a PassKey popup must open inside
+// that click).
 const transferConsentOpen = ref(false);
-const transferProver = computed<'local' | 'cloud' | 'zkpaas'>(() => {
-  const mode = midnightStore.proofServer.mode;
-  return mode === 'local' ? 'local' : mode === 'zkpaas' ? 'zkpaas' : 'cloud';
-});
+const transferProver = computed<WalletProver>(() =>
+  walletProverFor(loggedWallet.value?.network ?? '', midnightStore.proofServer, 'unshielded', localProvingOffersHere()));
 const transferProverLabel = computed(() => t(
-  transferProver.value === 'local' ? 'midnight.proofServer.localLabel'
-    : transferProver.value === 'zkpaas' ? 'midnight.proofServer.zkpaasLabel' : 'midnight.proofServer.remoteLabel',
+  transferProver.value === 'device' ? 'midnight.proofServer.deviceLabel'
+    : transferProver.value === 'helper' ? 'midnight.prover.name'
+    : transferProver.value === 'local' ? 'midnight.proofServer.localLabel'
+      : transferProver.value === 'zkpaas' ? 'midnight.proofServer.zkpaasLabel' : 'midnight.proofServer.remoteLabel',
 ));
 /** True (and the consent dialog opens) when the chosen remote prover has no recorded consent yet. */
 function transferNeedsProvingConsent(): boolean {
   const prover = transferProver.value;
-  if (prover === 'local' || hasMidnightProvingConsent(midnightStore.shieldedProvingConsent, prover)) return false;
+  if (prover === 'local' || prover === 'device' || prover === 'helper'
+    || hasMidnightProvingConsent(midnightStore.shieldedProvingConsent, prover)) return false;
   transferConsentOpen.value = true;
   return true;
 }
 
 async function signMidnightTransferNormal() {
+  return approval.run(async () => {
+  const approvalCurrent = approval.capture();
+  if (!approvalCurrent()) throw new StaleApprovalError();
+  if (midnightWritesPaused.value) return;
   if (!currentRequest.value || !spendingPassword.value) return;
   if (transferNeedsProvingConsent()) return;
   // The prover the user is approving this transfer for, fixed at the click.
@@ -3003,11 +3878,12 @@ async function signMidnightTransferNormal() {
   signError.value = '';
 
   try {
-    const { tx } = await buildMidnightTransferTx({ password: spendingPassword.value }, approvedProver);
+    const { tx } = await awaitFreshApproval(async () => (buildMidnightTransferTx({ password: spendingPassword.value }, approvedProver)), approvalCurrent);
     if (currentRequest.value?.requestId !== reqId) return; // request superseded — drop
     approve({ tx });
     spendingPassword.value = '';
   } catch (e) {
+    if (e instanceof StaleApprovalError) return;
     console.error('[DApp] Midnight makeTransfer error:', e);
     // A remote prover without consent (setting changed during authentication): ask for it.
     if ((e as Error)?.name === 'ProvingConsentRequiredError') transferConsentOpen.value = true;
@@ -3015,9 +3891,15 @@ async function signMidnightTransferNormal() {
   } finally {
     signing.value = false;
   }
+
+  });
 }
 
 async function signMidnightTransferPrf() {
+  return approval.run(async () => {
+  const approvalCurrent = approval.capture();
+  if (!approvalCurrent()) throw new StaleApprovalError();
+  if (midnightWritesPaused.value) return;
   if (!currentRequest.value) return;
   if (transferNeedsProvingConsent()) return;
   // The prover the user is approving this transfer for, fixed at the click.
@@ -3034,7 +3916,7 @@ async function signMidnightTransferPrf() {
     const popupUrl = chrome.runtime.getURL('index.html?mode=rawPrf#/passkey-auth');
     window.open(popupUrl, 'PassKeyAuth', 'width=400,height=500,popup=1');
 
-    const prfBytes = await new Promise<Uint8Array>((resolve, rejectPromise) => {
+    const prfBytes = await awaitFreshApproval(async () => (new Promise<Uint8Array>((resolve, rejectPromise) => {
       const extensionOrigin = new URL(chrome.runtime.getURL('')).origin;
       const handler = (event: MessageEvent) => {
         if (event.origin !== extensionOrigin) return;
@@ -3050,12 +3932,13 @@ async function signMidnightTransferPrf() {
         window.removeEventListener('message', handler);
         rejectPromise(new Error('PassKey authentication timed out'));
       }, 60000);
-    });
+    })), approvalCurrent);
 
-    const { tx } = await buildMidnightTransferTx({ prfSecret: prfBytes }, approvedProver);
+    const { tx } = await awaitFreshApproval(async () => (buildMidnightTransferTx({ prfSecret: prfBytes }, approvedProver)), approvalCurrent);
     if (currentRequest.value?.requestId !== reqId) return; // request superseded — drop
     approve({ tx });
   } catch (e) {
+    if (e instanceof StaleApprovalError) return;
     console.error('[DApp] Midnight PRF makeTransfer error:', e);
     // A remote prover without consent (setting changed during authentication): ask for it.
     if ((e as Error)?.name === 'ProvingConsentRequiredError') transferConsentOpen.value = true;
@@ -3063,6 +3946,8 @@ async function signMidnightTransferPrf() {
   } finally {
     signing.value = false;
   }
+
+  });
 }
 
 // ── Midnight DApp Connector: balanceUnsealedTransaction ───────────────────
@@ -3072,6 +3957,19 @@ async function signMidnightTransferPrf() {
 const balanceContributions = computed<ConnectorContribution[]>(() => {
   const data = currentRequest.value?.payload?.data as { contributions?: ConnectorContribution[] } | undefined;
   return Array.isArray(data?.contributions) ? (data!.contributions as ConnectorContribution[]) : [];
+});
+// Whom the dapp's own transaction pays (outputs not to this wallet), so the
+// approval shows where value goes and not only what the wallet adds.
+const balancePayments = computed<ConnectorPayment[]>(() => {
+  const data = currentRequest.value?.payload?.data as { payments?: ConnectorPayment[] } | undefined;
+  return Array.isArray(data?.payments) ? (data!.payments as ConnectorPayment[]) : [];
+});
+// `balanceSealedTransaction` arrives through the same approval: the wallet completes
+// another party's sealed transaction, so it also RECEIVES what that party offers.
+const balanceIsSealed = computed(() => (currentRequest.value?.payload?.data as { sealed?: unknown } | undefined)?.sealed === true);
+const balanceReceives = computed<ConnectorContribution[]>(() => {
+  const data = currentRequest.value?.payload?.data as { receives?: ConnectorContribution[] } | undefined;
+  return Array.isArray(data?.receives) ? (data!.receives as ConnectorContribution[]) : [];
 });
 
 /** A contribution rendered through the same colour-aware helpers as transfer outputs. */
@@ -3086,21 +3984,56 @@ function contributionTicker(c: ConnectorContribution): string {
 }
 
 function rejectMidnightBalance() {
+  approval.invalidate();
   spendingPassword.value = '';
   signError.value = '';
-  reject(midnightError(MidnightErrorCode.Rejected, 'User declined the balancing request'));
+  reject(midnightDecline('this transaction', 'User declined the balancing request'));
+}
+
+// ── Midnight network upgrade or update required (midnightWriteGate.ts) ──────
+// While sends on the wallet's network are paused, or closed to this build until
+// it updates (which takes precedence), makeTransfer,
+// balanceUnsealedTransaction and makeIntent show the reason instead of
+// Approve, and the dapp gets InternalError with the same sentence (on Close
+// and on Escape): a server-side state, not a request the dapp got wrong.
+const MIDNIGHT_PAUSABLE_METHODS: ReadonlySet<string> = new Set([
+  'midnight_makeTransfer', 'midnight_balanceUnsealedTransaction', 'midnight_makeIntent',
+]);
+const midnightWriteBlock = useMidnightWriteBlock(() => (
+  loggedWallet.value?.chain === Blockchain.MIDNIGHT ? loggedWallet.value?.network : ''
+));
+const midnightWritesPaused = computed(() => midnightWriteBlock.value !== null);
+const midnightWritesPausedReason = computed(() => {
+  const network = midnightNetworkDisplayName(loggedWallet.value?.network);
+  if (midnightWriteBlock.value === 'readOnly') return t('midnight.readOnly.sendHeld', { network });
+  return midnightWriteBlock.value === 'updateRequired'
+    ? t('midnight.errors.updateRequired')
+    : t('midnight.errors.networkUpgrading', { network });
+});
+function declineMidnightWhilePaused() {
+  approval.invalidate();
+  spendingPassword.value = '';
+  signError.value = '';
+  reject(midnightError(MidnightErrorCode.InternalError, midnightWritesPausedReason.value));
 }
 
 async function buildMidnightBalanceTx(
   credentials: { password?: string; prfSecret?: Uint8Array },
 ): Promise<{ tx: string }> {
-  const data = currentRequest.value?.payload?.data as { tx?: string } | undefined;
+  const approvalCurrent = approval.capture();
+  if (!approvalCurrent()) throw new StaleApprovalError();
+  const data = currentRequest.value?.payload?.data as { tx?: string; sealed?: unknown } | undefined;
   if (typeof data?.tx !== 'string' || !data.tx) throw new Error('No transaction to balance');
-  const { balanceConnectorTransaction } = await import('@/services/midnight-tx.service');
-  return balanceConnectorTransaction(data.tx, credentials);
+  const sealed = data.sealed === true;
+  const { balanceConnectorTransaction } = await awaitFreshApproval(async () => (import('@/services/midnight-tx.service')), approvalCurrent);
+  return buildFailure.record(() => balanceConnectorTransaction(loggedWallet.value?.network ?? '', data.tx, credentials, approvalCurrent, sealed));
 }
 
 async function signMidnightBalanceNormal() {
+  return approval.run(async () => {
+  const approvalCurrent = approval.capture();
+  if (!approvalCurrent()) throw new StaleApprovalError();
+  if (midnightWritesPaused.value) return;
   if (!currentRequest.value || !spendingPassword.value) return;
   // Capture the request identity BEFORE the multi-second balance round-trip
   // (see signMidnightTransferNormal): never deliver this tx to a superseded request.
@@ -3108,19 +4041,26 @@ async function signMidnightBalanceNormal() {
   signing.value = true;
   signError.value = '';
   try {
-    const { tx } = await buildMidnightBalanceTx({ password: spendingPassword.value });
+    const { tx } = await awaitFreshApproval(async () => (buildMidnightBalanceTx({ password: spendingPassword.value })), approvalCurrent);
     if (currentRequest.value?.requestId !== reqId) return;
     approve({ tx });
     spendingPassword.value = '';
   } catch (e) {
+    if (e instanceof StaleApprovalError) return;
     console.error('[DApp] Midnight balanceUnsealedTransaction error:', e);
     signError.value = (e as Error)?.message || 'Balancing failed';
   } finally {
     signing.value = false;
   }
+
+  });
 }
 
 async function signMidnightBalancePrf() {
+  return approval.run(async () => {
+  const approvalCurrent = approval.capture();
+  if (!approvalCurrent()) throw new StaleApprovalError();
+  if (midnightWritesPaused.value) return;
   if (!currentRequest.value) return;
   const reqId = currentRequest.value.requestId;
   signing.value = true;
@@ -3130,7 +4070,7 @@ async function signMidnightBalancePrf() {
     // doesn't reliably work from inside the side panel's own window.
     const popupUrl = chrome.runtime.getURL('index.html?mode=rawPrf#/passkey-auth');
     window.open(popupUrl, 'PassKeyAuth', 'width=400,height=500,popup=1');
-    const prfBytes = await new Promise<Uint8Array>((resolve, rejectPromise) => {
+    const prfBytes = await awaitFreshApproval(async () => (new Promise<Uint8Array>((resolve, rejectPromise) => {
       const extensionOrigin = new URL(chrome.runtime.getURL('')).origin;
       const handler = (event: MessageEvent) => {
         if (event.origin !== extensionOrigin) return;
@@ -3146,16 +4086,146 @@ async function signMidnightBalancePrf() {
         window.removeEventListener('message', handler);
         rejectPromise(new Error('PassKey authentication timed out'));
       }, 60000);
-    });
-    const { tx } = await buildMidnightBalanceTx({ prfSecret: prfBytes });
+    })), approvalCurrent);
+    const { tx } = await awaitFreshApproval(async () => (buildMidnightBalanceTx({ prfSecret: prfBytes })), approvalCurrent);
     if (currentRequest.value?.requestId !== reqId) return;
     approve({ tx });
   } catch (e) {
+    if (e instanceof StaleApprovalError) return;
     console.error('[DApp] Midnight PRF balanceUnsealedTransaction error:', e);
     signError.value = (e as Error)?.message || 'PassKey signing failed';
   } finally {
     signing.value = false;
   }
+
+  });
+}
+
+// ── Midnight DApp Connector: makeIntent ───────────────────────────────────
+// A swap offer: the wallet gives `desiredInputs` and asks for
+// `desiredOutputs`, sealed but left imbalanced for a counterparty. The
+// background validated the request before prompting and validates it again
+// when it builds; the panel only passes it back with the credential.
+type IntentWant = ConnectorDesiredOutput & { toSelf?: boolean };
+type IntentPayload = {
+  desiredInputs?: Array<{ kind: string; type: string; value: string }>;
+  desiredOutputs?: IntentWant[];
+  options?: { intentId?: number | 'random'; payFees?: boolean };
+  ttlMinutes?: number;
+};
+const intentPayload = computed<IntentPayload>(() => (currentRequest.value?.payload?.data as IntentPayload | undefined) ?? {});
+// Inputs render through the same colour-aware helpers as transfer outputs.
+const intentGives = computed<ConnectorDesiredOutput[]>(() => (
+  Array.isArray(intentPayload.value.desiredInputs)
+    ? intentPayload.value.desiredInputs.map((input) => ({ kind: input.kind, type: input.type, value: input.value, recipient: '' }))
+    : []
+));
+// `toSelf` is undefined when the worker did not know the wallet's address yet
+// (just after it restarted); decide it from this page's store, and when that
+// is unknown too, warn (a wrongly shown warning is the safe side).
+const intentWants = computed<IntentWant[]>(() => {
+  const wants = Array.isArray(intentPayload.value.desiredOutputs) ? intentPayload.value.desiredOutputs : [];
+  const own = (midnightStore.addresses?.unshielded ?? '').toLowerCase();
+  return wants.map((want) => (typeof want.toSelf === 'boolean'
+    ? want
+    : { ...want, toSelf: !!own && want.recipient.toLowerCase() === own }));
+});
+const intentGivesNight = computed(() => intentGives.value.some((o) => !o.type || /^0+$/.test(o.type)));
+const intentPaysFees = computed(() => intentPayload.value.options?.payFees === true);
+// The worker sends CONNECTOR_INTENT_TTL_MS in minutes; 55 is its value, for a payload without it.
+const intentTtlMinutes = computed(() => intentPayload.value.ttlMinutes ?? 55);
+function rejectMidnightIntent() {
+  approval.invalidate();
+  spendingPassword.value = '';
+  signError.value = '';
+  reject(midnightDecline('this intent', 'User declined the intent request'));
+}
+
+async function buildMidnightIntentTx(
+  credentials: { password?: string; prfSecret?: Uint8Array },
+): Promise<{ tx: string }> {
+  const approvalCurrent = approval.capture();
+  if (!approvalCurrent()) throw new StaleApprovalError();
+  const { desiredInputs, desiredOutputs, options } = intentPayload.value;
+  const { buildConnectorIntent } = await awaitFreshApproval(async () => (import('@/services/midnight-tx.service')), approvalCurrent);
+  return buildFailure.record(() => buildConnectorIntent(loggedWallet.value?.network ?? '', { desiredInputs, desiredOutputs, options }, credentials, approvalCurrent));
+}
+
+/** Shows the failure; the decline after it is decided by useConnectorBuildFailure. */
+function showIntentError(e: unknown, fallback: string) {
+  signError.value = (e as { buildFailure?: unknown })?.buildFailure === MidnightErrorCode.InsufficientFunds
+    ? t('errors.insufficientBalance')
+    : (e as Error)?.message || fallback;
+}
+
+async function signMidnightIntentNormal() {
+  return approval.run(async () => {
+  const approvalCurrent = approval.capture();
+  if (!approvalCurrent()) throw new StaleApprovalError();
+  if (midnightWritesPaused.value) return;
+  if (!currentRequest.value || !spendingPassword.value) return;
+  // Never deliver this tx to a superseded request (see signMidnightTransferNormal).
+  const reqId = currentRequest.value.requestId;
+  signing.value = true;
+  signError.value = '';
+  try {
+    const { tx } = await awaitFreshApproval(async () => (buildMidnightIntentTx({ password: spendingPassword.value })), approvalCurrent);
+    if (currentRequest.value?.requestId !== reqId) return;
+    approve({ tx });
+    spendingPassword.value = '';
+  } catch (e) {
+    if (e instanceof StaleApprovalError) return;
+    console.error('[DApp] Midnight makeIntent error:', e);
+    showIntentError(e, 'Building the intent failed');
+  } finally {
+    signing.value = false;
+  }
+
+  });
+}
+
+async function signMidnightIntentPrf() {
+  return approval.run(async () => {
+  const approvalCurrent = approval.capture();
+  if (!approvalCurrent()) throw new StaleApprovalError();
+  if (midnightWritesPaused.value) return;
+  if (!currentRequest.value) return;
+  const reqId = currentRequest.value.requestId;
+  signing.value = true;
+  signError.value = '';
+  try {
+    // Same cross-window PassKey popup as signMidnightBalancePrf.
+    const popupUrl = chrome.runtime.getURL('index.html?mode=rawPrf#/passkey-auth');
+    window.open(popupUrl, 'PassKeyAuth', 'width=400,height=500,popup=1');
+    const prfBytes = await awaitFreshApproval(async () => (new Promise<Uint8Array>((resolve, rejectPromise) => {
+      const extensionOrigin = new URL(chrome.runtime.getURL('')).origin;
+      const handler = (event: MessageEvent) => {
+        if (event.origin !== extensionOrigin) return;
+        if (event.data.type === 'PASSKEY_AUTH_RESULT') {
+          window.removeEventListener('message', handler);
+          const { success, prfOutput, error } = event.data.payload;
+          if (success && prfOutput) resolve(new Uint8Array(prfOutput));
+          else rejectPromise(new Error(error || 'PassKey authentication failed'));
+        }
+      };
+      window.addEventListener('message', handler);
+      setTimeout(() => {
+        window.removeEventListener('message', handler);
+        rejectPromise(new Error('PassKey authentication timed out'));
+      }, 60000);
+    })), approvalCurrent);
+    const { tx } = await awaitFreshApproval(async () => (buildMidnightIntentTx({ prfSecret: prfBytes })), approvalCurrent);
+    if (currentRequest.value?.requestId !== reqId) return;
+    approve({ tx });
+  } catch (e) {
+    if (e instanceof StaleApprovalError) return;
+    console.error('[DApp] Midnight PRF makeIntent error:', e);
+    showIntentError(e, 'PassKey signing failed');
+  } finally {
+    signing.value = false;
+  }
+
+  });
 }
 
 // ── Midnight DApp Connector: private balance access ───────────────────────
@@ -3184,6 +4254,7 @@ watch([privateSyncStatus, () => currentRequest.value?.method], ([status, method]
 });
 
 function rejectMidnightPrivateBalance() {
+  approval.invalidate();
   spendingPassword.value = '';
   signError.value = '';
   privateScanStarted.value = false;
@@ -3218,52 +4289,66 @@ function awaitRawPrfFromPopup(): Promise<Uint8Array> {
 }
 
 async function startPrivateSyncFromPanel(credentials: { password?: string; prfSecret?: Uint8Array }): Promise<void> {
-  const response = await Messaging.sendToBackgroundFromOptions({
+  const approvalCurrent = approval.capture();
+  if (!approvalCurrent()) throw new StaleApprovalError();
+  const response = await awaitFreshApproval(async () => (Messaging.sendToBackgroundFromOptions({
     method: MessageTypes.START_MIDNIGHT_PRIVATE_SYNC,
     data: {
       password: credentials.password,
       prfSecret: credentials.prfSecret ? Array.from(credentials.prfSecret) : undefined,
     },
-  }) as { data?: { success?: boolean; error?: string } };
+  })), approvalCurrent) as { data?: { success?: boolean; error?: string } };
   if (!response?.data?.success) throw new Error(response?.data?.error || 'Unable to unlock private token synchronization');
 }
 
 async function unlockMidnightPrivateBalanceNormal() {
+  return approval.run(async () => {
+  const approvalCurrent = approval.capture();
+  if (!approvalCurrent()) throw new StaleApprovalError();
   if (!currentRequest.value || !spendingPassword.value) return;
   const reqId = currentRequest.value.requestId;
   signing.value = true;
   signError.value = '';
   try {
-    await startPrivateSyncFromPanel({ password: spendingPassword.value });
+    await awaitFreshApproval(async () => (startPrivateSyncFromPanel({ password: spendingPassword.value })), approvalCurrent);
     if (currentRequest.value?.requestId !== reqId) return;
     // Stay open in the progress view (design: "Scanning… / Share when done");
     // the background already answers the dApp when the scan completes.
     privateScanStarted.value = true;
     spendingPassword.value = '';
   } catch (e) {
+    if (e instanceof StaleApprovalError) return;
     console.error('[DApp] Midnight private balance unlock error:', e);
     signError.value = (e as Error)?.message || 'Unlock failed';
   } finally {
     signing.value = false;
   }
+
+  });
 }
 
 async function unlockMidnightPrivateBalancePrf() {
+  return approval.run(async () => {
+  const approvalCurrent = approval.capture();
+  if (!approvalCurrent()) throw new StaleApprovalError();
   if (!currentRequest.value) return;
   const reqId = currentRequest.value.requestId;
   signing.value = true;
   signError.value = '';
   try {
-    const prfBytes = await awaitRawPrfFromPopup();
-    await startPrivateSyncFromPanel({ prfSecret: prfBytes });
+    const prfBytes = await awaitFreshApproval(async () => (awaitRawPrfFromPopup()), approvalCurrent);
+    await awaitFreshApproval(async () => (startPrivateSyncFromPanel({ prfSecret: prfBytes })), approvalCurrent);
     if (currentRequest.value?.requestId !== reqId) return;
     privateScanStarted.value = true;
   } catch (e) {
+    if (e instanceof StaleApprovalError) return;
     console.error('[DApp] Midnight PRF private balance unlock error:', e);
     signError.value = (e as Error)?.message || 'PassKey authentication failed';
   } finally {
     signing.value = false;
   }
+
+  });
 }
 
 // ── Midnight DApp Connector: proof server needed ──────────────────────────
@@ -3289,6 +4374,7 @@ function retryMidnightProving() {
 }
 
 function cancelMidnightProving() {
+  approval.invalidate();
   reject(midnightError(MidnightErrorCode.Rejected, 'User cancelled proving because no proof server was available'));
 }
 
@@ -3730,6 +4816,38 @@ function approveWcSession() {
   flex-direction: column;
 }
 
+.btc-scheme-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border: 1px solid var(--g-hairline-3);
+  border-radius: var(--g-r-chip);
+  color: var(--g-text-2);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+/* Solana transaction preview: one row per balance change / fact; warnings as callouts. */
+.solana-tx-row {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--g-s-3);
+}
+
+.solana-tx-warning {
+  display: flex;
+  align-items: flex-start;
+  padding: var(--g-s-2) var(--g-s-3);
+  border: 1px solid var(--g-hairline-2);
+  border-radius: var(--g-r-control);
+}
+
+.solana-tx-warning--critical {
+  border-color: var(--g-error);
+  background: var(--g-error-fill);
+}
+
 .sign-data-message {
   padding: 12px;
   background: rgba(255, 255, 255, 0.03);
@@ -3802,14 +4920,14 @@ function approveWcSession() {
 }
 /* Longer labels (Spanish "Desbloquear y compartir") wrap inside the button
    instead of running into the one next to it. Doubled class to beat Vuetify's
-   (0,3,0) size rule; ::v-deep because .v-btn__content is Vuetify's own markup
+   (0,3,0) size rule; :deep() because .v-btn__content is Vuetify's own markup
    (same recipe as MyGovernance's change row). */
 .action-buttons .v-btn.v-btn {
   height: auto;
   min-height: 36px;
   white-space: normal;
 }
-.action-buttons ::v-deep .v-btn__content {
+.action-buttons :deep(.v-btn__content) {
   min-width: 0;
   white-space: normal;
   line-height: 1.25;

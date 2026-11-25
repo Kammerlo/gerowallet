@@ -110,7 +110,9 @@ describe('every exit wipes through the controller', () => {
   });
 
   it('LOCK wipes', () => {
-    expect(between('app.addToOptions(MessageTypes.LOCK,', '\n});')).toContain('cip113RelaxedSign.wipeOnLock()');
+    // Upstream moved locking into lockWallet(); the wipe runs there, before the wallet locks.
+    expect(between('async function lockWallet(', '\n}')).toMatch(/cip113RelaxedSign\.wipeOnLock\(\);[\s\S]*?await walletManager\.lock\(\)/);
+    expect(between('app.addToOptions(MessageTypes.LOCK,', '\n});')).toContain('await lockWallet()');
   });
 
   it('a lock from anywhere (auto-lock included), a wallet switch and an origin disconnect wipe', () => {
@@ -135,9 +137,11 @@ describe('every exit wipes through the controller', () => {
 });
 
 describe('the generic SIGN_TX path', () => {
-  it('genericSignTxHandlerByteIdentical: the SIGN_TX handler text is exactly what it was at base', () => {
+  it('genericSignTxHandlerByteIdentical: the SIGN_TX handler text is exactly the reviewed one', () => {
+    // Re-pinned after the upstream merge (2026-11-25): upstream's handler plus exactly the approval consumer, the
+    // chained own-signed inputs and the recording of the signed body. Any other edit must be reviewed and re-pinned.
     const handler = between('app.addToOptions(MessageTypes.SIGN_TX,', 'app.addToOptions(');
-    expect(createHash('sha256').update(handler).digest('hex')).toBe('cf30a858118a5540f22847c7fe3835221676a29ae5c51c48823541021b426158');
+    expect(createHash('sha256').update(handler).digest('hex')).toBe('015f438c09e84c6d6e4d429ae1f5607f5f0a687ecb29fe8249bcee5e2598504f');
   });
 
   it('backgroundInjectsHeldTxGuard: WalletBg refuses a generic signature of a held or hold-approved tx', () => {

@@ -11,18 +11,18 @@
 
       <v-btn
         v-if="canSetUp"
-        text
-        x-small
+        variant="text"
+        size="x-small"
         class="dust-line-cta"
         @click.stop="$emit('setup')"
       >
         {{ ctaLabel }}
-        <v-icon x-small right>mdi-chevron-right</v-icon>
+        <v-icon size="x-small" end>mdi-chevron-right</v-icon>
       </v-btn>
     </div>
 
-    <v-btn icon x-small class="dust-line-close" :title="t('common.remove')" @click.stop="$emit('dismiss')">
-      <v-icon x-small>mdi-close</v-icon>
+    <v-btn icon variant="text" size="x-small" class="dust-line-close" :title="t('common.remove')" @click.stop="$emit('dismiss')">
+      <v-icon size="x-small">mdi-close</v-icon>
     </v-btn>
   </div>
 </template>
@@ -33,6 +33,7 @@ import DustParticleCanvas from '@/shared/components/DustParticleCanvas.vue';
 import { walletStore } from '@/stores/walletStore';
 import { useTranslation } from '@/shared/composables/useTranslation';
 import { useCnightDustRegistration } from '@/shared/composables/useCnightDustRegistration';
+import { useFetchedMidnightTip, useMidnightDataFreshness } from '@/shared/composables/useMidnightDataFreshness';
 import { getDustPending, dustPendingRevision } from '@/shared/composables/useDustPending';
 import { MIDNIGHT_DECIMALS } from '@/chains/midnight/midnightTypes';
 import { debugLog } from '@/utils/debug';
@@ -150,10 +151,19 @@ const fillPct = computed(() => {
 });
 const animate = computed(() => true);
 
+// While Midnight data is paused the relay cannot show the registration, so
+// the line does not promise "a few hours".
+const pendingTip = useFetchedMidnightTip(
+  () => walletStore.loggedWallet?.network ?? '',
+  () => effectiveStatus.value === 'Pending',
+);
+const { paused: midnightDataPaused } = useMidnightDataFreshness(() => pendingTip.value);
+const pendingWhilePaused = computed(() => effectiveStatus.value === 'Pending' && midnightDataPaused.value);
+
 const label = computed(() => {
   switch (effectiveStatus.value) {
     case 'Registered': return t('midnight.dustLineGenerating');
-    case 'Pending': return t('midnight.dustLinePending');
+    case 'Pending': return pendingWhilePaused.value ? t('midnight.dataPaused.dustLinePending') : t('midnight.dustLinePending');
     case 'Duplicated': return t('midnight.dustLineDuplicated');
     case 'Invalid': return t('midnight.dustLineInvalid');
     default: return t('midnight.dustLinePromo');

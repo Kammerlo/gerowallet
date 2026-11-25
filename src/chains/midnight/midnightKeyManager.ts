@@ -24,14 +24,13 @@
 
 import * as bip39 from 'bip39';
 import { HDWallet, Roles } from '@midnightntwrk/wallet-sdk-hd';
-import { midnightKeystore, midnightLedgerVersion, schnorrHex } from './midnightLedger';
+import { midnightKeystore, schnorrHex } from './midnightLedger';
 import {
   DustAddress,
   MidnightBech32m,
   ShieldedAddress,
   ShieldedCoinPublicKey,
   ShieldedEncryptionPublicKey,
-  ShieldedEncryptionSecretKey,
 } from '@midnightntwrk/wallet-sdk-address-format';
 import { bech32, bech32m } from 'bech32';
 import {
@@ -50,24 +49,20 @@ import {
 } from '@/models/types';
 import { cardanoTwinNetwork } from '@/chains/midnight/midnightConfig';
 import type { MidnightAddresses } from '@/chains/midnight/midnightTypes';
+import { withoutViewingKey } from '@/chains/midnight/midnightRecordScrub';
 
+/**
+ * Keys and their encodings are the same on both ledgers, so derivation uses
+ * ledger 9 for every network and needs no chain read.
+ */
 async function encodeViewingKey(network: string, seed: Uint8Array): Promise<string> {
-  if (midnightLedgerVersion(network) === 9) {
-    const [ledger, format] = await Promise.all([
-      import('@midnightntwrk/ledger-v9'), import('midnight-v9-address-format'),
-    ]);
-    const keys = ledger.ZswapSecretKeys.fromSeed(seed);
-    try {
-      return format.ShieldedEncryptionSecretKey.codec.encode(
-        network, new format.ShieldedEncryptionSecretKey(keys.encryptionSecretKey),
-      ).toString();
-    } finally { keys.clear(); }
-  }
-  const ledger = await import('@midnight-ntwrk/ledger-v8');
+  const [ledger, format] = await Promise.all([
+    import('@midnightntwrk/ledger-v9'), import('midnight-v9-address-format'),
+  ]);
   const keys = ledger.ZswapSecretKeys.fromSeed(seed);
   try {
-    return ShieldedEncryptionSecretKey.codec.encode(
-      network, new ShieldedEncryptionSecretKey(keys.encryptionSecretKey),
+    return format.ShieldedEncryptionSecretKey.codec.encode(
+      network, new format.ShieldedEncryptionSecretKey(keys.encryptionSecretKey),
     ).toString();
   } finally { keys.clear(); }
 }
@@ -78,15 +73,16 @@ async function encodeViewingKey(network: string, seed: Uint8Array): Promise<stri
  * is `'mainnet' | 'testnet' | 'devnet' | 'qanet' | 'undeployed' | 'preview' |
  * 'preprod'`, and any other string passes through as the bech32m network
  * segment (see `@midnightntwrk/wallet-sdk-abstractions/dist/NetworkId.d.ts`
- * and `wallet-sdk-address-format`'s `Bech32mCodec.createContext`). That
- * pass-through is what carries `'stagenet'`, which predates neither list.
+ * and `wallet-sdk-address-format`'s `Bech32mCodec.createContext`).
+ * Stagenet is retired: its wallets were moved to Preview (GeroWalletDatabase
+ * v18, midnightPreviewMove.ts), so it is refused like any unknown network.
  */
 function midnightNetworkId(network: string): string {
   switch (network) {
     case Network.MAINNET:
       return 'mainnet';
-    case Network.STAGENET:
-      return 'stagenet';
+    case Network.PREVIEW:
+      return 'preview';
     case Network.PREPROD:
       return 'preprod';
     case Network.TESTNET:
@@ -179,9 +175,10 @@ async function deriveCardanoMaterial(
   const cardanoXpub = bech32.encode('xpub', words, 120);
 
   // The Cardano helpers resolve a NETWORK ID out of the Cardano network table,
-  // so they need a Cardano network name — `Network.STAGENET` has none. Both
-  // stagenet and preprod resolve to testnet (id 0), so the derived addresses
-  // are byte-identical to what preview produced before the rename.
+  // so they need a Cardano network name: the Midnight network's Cardano twin.
+  // Every testnet twin resolves to network id 0, so a wallet moved from
+  // Stagenet (twin preprod) to Preview (twin preview) keeps byte-identical
+  // Cardano addresses.
   const cardanoNetwork = cardanoTwinNetwork(network);
   const cardanoBaseAddress = getAddress(cardanoXpub, Blockchain.CARDANO, cardanoNetwork, 0).toBech32();
   const cardanoStakeAddress = getRewardAddress(cardanoXpub, Blockchain.CARDANO, cardanoNetwork).toBech32();
@@ -204,7 +201,7 @@ async function deriveCardanoMaterial(
  *   - unknown network passed in → "Unsupported Midnight network: ..."
  *
  * @param mnemonic BIP39 phrase (24 words for new wallets; 12/15/24 supported)
- * @param network  One of `Network.STAGENET | PREPROD | MAINNET | TESTNET`
+ * @param network  One of `Network.PREVIEW | PREPROD | MAINNET | TESTNET`
  * @param account  HD account index (defaults to 0)
  */
 export async function deriveMidnightKeys(
@@ -256,9 +253,7 @@ export async function deriveMidnightKeys(
 
   const networkId = midnightNetworkId(network);
   const keystore = await midnightKeystore(unshieldedSecretKey, networkId);
-  const { DustSecretKey, ZswapSecretKeys } = midnightLedgerVersion(networkId) === 9
-    ? await import('@midnightntwrk/ledger-v9')
-    : await import('@midnight-ntwrk/ledger-v8');
+  const { DustSecretKey, ZswapSecretKeys } = await import('@midnightntwrk/ledger-v9');
   const unshieldedAddress = keystore.getBech32Address().toString();
   // These two are needed by the Nexus sidecar for seedless wallet construction.
   const publicKeyHex = schnorrHex(keystore.getPublicKey());
@@ -366,6 +361,15 @@ export async function deriveMidnightAddresses(
   derived.dustSecretKey.fill(0);
   derived.zswapSecretKey.fill(0);
   return derived.addresses;
+}
+
+/**
+ * The `publicKey` a wallet record of Midnight account `account` stores: its
+ * addresses, serialized as `createNewWallet` stores account #0's
+ * (`deriveWalletPublicKey`), never with the viewing key (PRIV-01).
+ */
+export async function deriveMidnightAccountPublicKey(mnemonic: string, network: string, account: number): Promise<string> {
+  return JSON.stringify(withoutViewingKey(await deriveMidnightAddresses(mnemonic, network, account)));
 }
 
 /**

@@ -3,9 +3,9 @@
     :color="color"
     :dot="dot"
     :content="content"
-    :overlap="overlap"
+    :floating="!overlap"
     :bordered="bordered"
-    :value="show"
+    :model-value="show"
     class="notification-badge"
     :class="{ 'notification-badge--pulse': pulse }"
   >
@@ -36,7 +36,7 @@ withDefaults(defineProps<Props>(), {
 
 <style scoped lang="scss">
 .notification-badge--pulse {
-  ::v-deep .v-badge__badge {
+  :deep(.v-badge__badge) {
     animation: pulse 2s ease-in-out infinite;
   }
 }

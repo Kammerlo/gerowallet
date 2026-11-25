@@ -7,11 +7,11 @@
         <p class="mt-4">{{ $t('wallet.accessingCamera') }}</p>
       </div>
       <div v-else-if="cameraStatus === CameraStatus.NO_WEBCAM" class="status-message error">
-        <v-icon large color="error">mdi-camera-off</v-icon>
+        <v-icon size="large" color="error">mdi-camera-off</v-icon>
         <p class="mt-4">{{ $t('wallet.noWebcamFound') }}</p>
       </div>
       <div v-else-if="cameraStatus === CameraStatus.PERMISSION_NEEDED" class="status-message permission-needed">
-        <v-icon large color="primary">mdi-camera-lock</v-icon>
+        <v-icon size="large" color="primary">mdi-camera-lock</v-icon>
         <p class="mt-4 permission-text">{{ $t('wallet.cameraPermissionNeeded') }}</p>
         <p v-if="permissionDenied" class="mt-1 permission-hint">{{ $t('wallet.cameraPermissionDeniedHint') }}</p>
         <p v-else class="mt-1 permission-hint">{{ $t('wallet.cameraPermissionHint') }}</p>
@@ -20,7 +20,7 @@
         </v-btn>
       </div>
       <div v-else-if="cameraStatus === CameraStatus.UNKNOWN_ERROR" class="status-message error">
-        <v-icon large color="error">mdi-alert-circle</v-icon>
+        <v-icon size="large" color="error">mdi-alert-circle</v-icon>
         <p class="mt-4">{{ $t('wallet.unknownCameraError') }}</p>
       </div>
     </div>
@@ -42,7 +42,7 @@
     <!-- Progress Indicator -->
     <div v-if="progress > 0 && progress < 100" class="progress-container">
       <v-progress-linear
-        :value="progress"
+        :model-value="progress"
         height="25"
         color="primary"
       >
@@ -83,6 +83,13 @@ const props = defineProps({
   blur: {
     type: Boolean,
     default: false,
+  },
+  // Keystone mode only: a plain-text QR whose text starts with this prefix
+  // (case-insensitive) is emitted as text, beside animated UR codes. A Midnight
+  // swap offer is one QR when it fits and an animated UR when it does not.
+  textPrefix: {
+    type: String,
+    default: '',
   },
 });
 
@@ -267,6 +274,12 @@ async function startScanning() {
 
         if (result) {
           const qrText = result.getText();
+          if (props.textPrefix && qrText.toLowerCase().startsWith(props.textPrefix.toLowerCase())) {
+            isDone.value = true;
+            emit('scan', qrText);
+            cleanup();
+            return;
+          }
           handleScanSuccess(qrText);
         }
         if (error && error.name !== 'NotFoundException') {
