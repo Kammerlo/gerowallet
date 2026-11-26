@@ -1,6 +1,6 @@
 // src/chrome/cip113RelaxedSignTripwire.spec.ts
 //
-// Source tripwires for the relaxed CIP-113 hold/release wiring in background.ts (WP-3).
+// Source tripwires for the relaxed CIP-113 hold/release wiring in background.ts.
 // background.ts cannot be imported in a unit test (it registers chrome listeners at module
 // load), so these pin the wiring in its text, like cip113SignRelaxation.spec.ts does:
 //  - CIP113_SIGN_HOLD is an extension-page-only options message;
@@ -126,7 +126,7 @@ describe('every exit wipes through the controller', () => {
     const deps = between('const cip113RelaxedSign = new Cip113RelaxedSign({', '\n});');
     expect(deps).toMatch(/reply: \(pendingId, payload\) => \{[\s\S]*?pendingDAppRequests\.delete\(pendingId\);[\s\S]*?entry\.resolve\(payload\);/);
     expect(deps).toMatch(/pending: \(pendingId\) => pendingDAppRequests\.get\(pendingId\)/);
-    // Until WP-4 lands the real verifier, nothing verifies, so nothing is held.
+    // The verifier is the real one (cip113VerifiedSummary.ts), so a hold exists only after verification.
     expect(deps).toMatch(/verifier: cip113Verifier/);
   });
 

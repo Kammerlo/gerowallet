@@ -8,8 +8,9 @@
  * injected, so the specs drive the real rules.
  *
  * Error contract (the CIP's Errors table): `Refused` (-3) for a denied, absent or revoked grant, a declined prompt,
- * wallets that cannot derive role 6, a purpose or algorithm this wallet does not offer, an account other than 0, and
- * anything but Preprod or Preview (a hard-coded gate; the key is derived for the wallet's own networkId);
+ * wallets that cannot derive role 6, a purpose or algorithm this wallet does not offer, an account other than 0,
+ * anything but Preprod or Preview (a hard-coded gate; the key is derived for the wallet's own networkId), and an origin
+ * over its budget of scoped refs (`deps.scopeBudget`, scopeBudget.ts; taken before the scope, with a fixed `info`);
  * `InvalidRequest` (-1) for a malformed selector, a profile the purpose does not allow, a malformed request, `ref` or
  * `Epk`, or an empty or oversized batch, failing the whole batch; `AccountChange` (-4) when the active wallet changed
  * during the call; `InternalError` (-2) otherwise, including a failure to count the outputs against the grant
@@ -19,7 +20,7 @@
  * deps do not supply is not available (Refused). Each ecdh request carries a purpose-defined `ref`; a malformed one is
  * InvalidRequest. A purpose with a scope (the notes' `viewing`, services/cip9002/viewingPurpose.ts) decides, before the
  * grant lookup, the prompt or any password, which refs it may answer at all; its refusal is InvalidRequest with the
- * scope's `info`. Two optional hooks follow (dApp plan cip-113-private-rwa-tokens docs/plans/2026-11-12-gero-issuer-scope.md):
+ * scope's `info`. Two optional hooks follow (used by the notes `viewing` purpose):
  *  - `consentRevision(requests)`, read after the scope and before the grant lookup: a grant whose recorded consent
  *    revision is lower (absent = 1) needs the consent screen again, and both consent re-checks require it too. A throw
  *    is InternalError before the grant lookup.
@@ -27,7 +28,7 @@
  *    counted or released: the purpose checks the answers themselves (the `viewing` purpose opens every note with its
  *    answer). Any `info !== null` is InvalidRequest with that info; a throw is InternalError. Either way no grant is
  *    added or upgraded, no output is counted and no answer leaves the background.
- * A purpose with neither hook runs exactly as before. `getPublicKey` is unscoped (inv. 21), needs revision 1 and is
+ * A purpose with neither hook runs exactly as before. `getPublicKey` is unscoped, needs revision 1 and is
  * never confirmed; with a grant it is answered from the public-key cache without a prompt, once the key has been
  * derived once.
  */
@@ -51,13 +52,43 @@ import {
 } from '@/services/cip9001/encryptionKeys';
 import type { ConfidentialViewingGrant, ConfidentialViewingGrantScope } from '@/services/cip9001/encryptionKeyGrants';
 import { GRANT_OUTPUT_LIMIT } from '@/services/cip9001/encryptionKeyGrants';
+import { SCOPE_BUDGET_EXCEEDED, type ScopeBudget } from '@/services/cip9001/scopeBudget';
 
 export type ConfidentialViewingOp = 'getPublicKey' | 'ecdh' | 'ecdhBatch';
 
 type CardanoApiError = (typeof APIError)[keyof typeof APIError];
 
+/** The CIP's `Capabilities`: what this wallet does for a purpose, sent with its public key. */
+export interface EncryptionKeyCapabilities {
+  schemes: string[];
+  scoping: boolean;
+  confirming: boolean;
+  secondReader: boolean;
+  maxBatch: number;
+}
+
+/** `getPublicKey`'s answer: the key (as cached) and the purpose's capabilities. */
+export type PublicKeyAnswer = EncryptionKeyInfo & { capabilities: EncryptionKeyCapabilities };
+
+/**
+ * The capabilities of a purpose, from the purpose itself: it scopes with a `scope` hook, confirms with `confirm` as well,
+ * and serves a second reader only when it confirms (the CIP: secondReader implies confirming, confirming implies
+ * scoping, and a wallet that does not scope reports no scheme).
+ */
+export function capabilitiesFor(known: PurposeDefinition): EncryptionKeyCapabilities {
+  const scoping = typeof known.scope === 'function';
+  const confirming = scoping && typeof known.confirm === 'function';
+  return {
+    schemes: scoping ? [...(known.schemes ?? [])] : [],
+    scoping,
+    confirming,
+    secondReader: confirming && known.secondReader === true,
+    maxBatch: MAX_ECDH_BATCH,
+  };
+}
+
 export type ConfidentialViewingReply =
-  | { data: EncryptionKeyInfo | string | string[] }
+  | { data: PublicKeyAnswer | string | string[] }
   | { error: CardanoApiError }
   | { error: { code: number; info: string } };
 
@@ -84,6 +115,8 @@ export interface ActiveWallet {
   encryptionMethod?: string;
   /** The wallet's network (`Network.*`). */
   network?: string;
+  /** The record's CIP-1852 account (absent = 0). Confidential paths run on account 0 only. */
+  accountIndex?: number;
 }
 
 export { ALLOWED_NETWORK_MAGICS };
@@ -107,6 +140,8 @@ export interface ConfidentialViewingDeps {
   withRootKey<T>(password: string, use: (rootKey: Bip32PrivateKey) => T): Promise<T>;
   /** The purpose this wallet answers under `name` (the background's purpose table), or null: not available. */
   purpose(name: string): PurposeDefinition | null;
+  /** The per-origin budget of scoped refs (scopeBudget.ts), taken before the scope runs. Absent: nothing is limited. */
+  scopeBudget?: ScopeBudget;
 }
 
 /** The side panel's wallet-switch guard rejects with this message (background.ts). */
@@ -116,14 +151,16 @@ export const WALLET_CHANGED_DURING_REQUEST = 'wallet_changed_during_request';
  * Software wallets with a password-encrypted root key only. Hardware wallets, MPC
  * (Sign in with Google) and watch wallets cannot derive role 6 in the background, and
  * must say so rather than derive from another key. PassKey (PRF) wallets are not wired up
- * yet and are refused as well.
+ * yet and are refused as well. Account 0 only: the viewing and pool keys derive from account 0,
+ * so a wallet record on another account refuses rather than answer with account 0's keys.
  */
 export function canDeriveConfidentialViewingKey(wallet: ActiveWallet | null): boolean {
   if (!wallet) return false;
   return wallet.chain === 'Cardano'
     && wallet.type === 'Normal'
     && wallet.encryptionMethod !== 'prf'
-    && wallet.encryptionMethod !== 'mpc';
+    && wallet.encryptionMethod !== 'mpc'
+    && (wallet.accountIndex ?? 0) === 0;
 }
 
 function errorReply(e: unknown): ConfidentialViewingReply {
@@ -196,7 +233,7 @@ export async function runConfidentialViewingRequest(
 
   const wallet = deps.activeWallet();
   if (!canDeriveConfidentialViewingKey(wallet)) return { error: APIError.Refused };
-  // Hard-coded testnet gate (inv. 24), independent of any deployment list: only Preprod and Preview are answered, and
+  // Hard-coded testnet gate, independent of any deployment list: only Preprod and Preview are answered, and
   // the key is derived for their networkId, 0. An unknown network fails closed.
   const networkMagic = deps.networkMagic();
   if (networkMagic === null || !ALLOWED_NETWORK_MAGICS.has(networkMagic)) return { error: APIError.Refused };
@@ -216,8 +253,18 @@ export async function runConfidentialViewingRequest(
   }
   const { purpose, known, algorithm, generation } = selector;
 
-  // Scoping, before any grant lookup, prompt or password (inv. 20).
+  // Scoping, before any grant lookup, prompt or password.
   if (op !== 'getPublicKey' && known.scope) {
+    // The scope resolves every ref from the chain: an origin's refs are budgeted first. A budget that throws refuses.
+    if (deps.scopeBudget) {
+      let withinBudget = false;
+      try {
+        withinBudget = deps.scopeBudget.take(origin, requests.length) === true;
+      } catch {
+        return { error: APIError.Refused };
+      }
+      if (!withinBudget) return { error: { code: APIError.Refused.code, info: SCOPE_BUDGET_EXCEEDED } };
+    }
     let info: string | null;
     try {
       info = await known.scope(requests);
@@ -247,7 +294,7 @@ export async function runConfidentialViewingRequest(
   // A site holding a grant gets the public key without a prompt once it has been derived (the key is public).
   if (op === 'getPublicKey' && !consent) {
     const cached = await deps.cachedKey(wallet!.id, keyScope).catch(() => null);
-    if (cached) return { data: cached };
+    if (cached) return { data: { ...cached, capabilities: capabilitiesFor(known) } };
   }
 
   let approval: unknown;
@@ -318,8 +365,9 @@ export async function runConfidentialViewingRequest(
     return { error: (await stillGranted()) ? APIError.InternalError : APIError.Refused };
   }
   if (op === 'getPublicKey') {
+    // The cache keeps the bare key; the capabilities are the purpose's, added to every answer.
     await deps.cacheKey(wallet!.id, keyScope, result as EncryptionKeyInfo).catch(() => undefined);
-    return { data: result };
+    return { data: { ...(result as EncryptionKeyInfo), capabilities: capabilitiesFor(known) } };
   }
-  return { data: op === 'ecdh' ? (result as string[])[0] : result };
+  return { data: op === 'ecdh' ? (result as string[])[0] : (result as string[]) };
 }

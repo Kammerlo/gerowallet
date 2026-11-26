@@ -8,7 +8,7 @@
 //    transfer moves nothing else and the change output holds exactly one token;
 //  - as few UTxOs as cover the amount (largest first), at most
 //    CIP113_MAX_PROGRAMMABLE_INPUTS, the most Nexus accepts.
-// A balance spread across owners is not consolidated first (decision 3): the user is told
+// A balance spread across owners is not consolidated first: the user is told
 // the most one transfer can send.
 
 import { Cardano } from '@cardano-sdk/core';

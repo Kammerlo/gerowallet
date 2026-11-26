@@ -1,11 +1,13 @@
 /**
- * The dashboard's Reveal (plan docs/plans/2026-10-28-gero-dashboard-reveal.md in the dApp repo): which of the wallet's
+ * The dashboard's Reveal (the dashboard reveals the wallet's own notes): which of the wallet's
  * programmable holdings are confidential notes, and what they add up to under its own viewing key.
  *
- * A unit is a NOTE UNIT only through a countable note: a UTxO whose datum is a note (`classifyNote`) and that holds
- * exactly one unit of exactly one asset — the rule the signing summary counts by (`cip113VerifiedSummary.ts`). Every
- * other UTxO carrying a note unit (two assets, a quantity of 2, no datum, a datum that is not a note) is counted
- * unreadable and adds nothing, so a third party cannot plant an amount, nor turn a plain holding into a hidden one.
+ * A unit is a NOTE UNIT through a UTxO that holds exactly one unit of exactly one asset and whose datum is a note
+ * (`classifyNote`) or has a note's shape in a format Gero cannot read (`noteShape`; notes CIP §2: an unknown format is
+ * unreadable, never "not a note"). Only a classified note on such a UTxO is countable — the rule the signing summary
+ * counts by (`cip113VerifiedSummary.ts`). Every other UTxO carrying a note unit (two assets, a quantity of 2, no datum,
+ * a datum that is not a note, a note of an unknown format) is counted unreadable and adds nothing, so a third party
+ * cannot plant an amount.
  * A format-1 note (with an issuer box, `classifyNote`'s v4) counts like a format-0 one: it opens with the wallet's own
  * key, and the box plays no part in the sum.
  *
@@ -15,7 +17,7 @@
 import { Cardano, Serialization } from '@cardano-sdk/core';
 import { blake2b } from '@noble/hashes/blake2.js';
 import { bytesToHex, hexToBytes, utf8ToBytes } from '@noble/hashes/utils.js';
-import { classifyNote, openNote, type ClassifiedNote } from '@/services/cip9002/cip113NoteOpening';
+import { classifyNote, noteShape, openNote, type ClassifiedNote } from '@/services/cip9002/cip113NoteOpening';
 import { inlineDatumCbor } from '@/shared/utils/utxoCbor';
 
 interface Holding {
@@ -81,11 +83,26 @@ export function noteHoldings(utxos: readonly Cardano.Utxo[]): NoteHoldings {
     } catch {
       note = null;
     }
-    const countable = note !== null && assets.length === 1 && assets[0][1] === 1n;
-    return { ref: `${txIn.txId}#${txIn.index}`, units: assets.map(([unit]) => unit), note: countable ? note : null };
+    const single = assets.length === 1 && assets[0][1] === 1n;
+    const countable = note !== null && single;
+    // A note of a format Gero cannot read still makes its unit a note unit (counted unreadable, never a plain token).
+    let unknownFormat = false;
+    if (note === null && single && bytes) {
+      try {
+        unknownFormat = noteShape(bytes) !== null;
+      } catch {
+        unknownFormat = false;
+      }
+    }
+    return {
+      ref: `${txIn.txId}#${txIn.index}`,
+      units: assets.map(([unit]) => unit),
+      note: countable ? note : null,
+      marksNoteUnit: countable || unknownFormat,
+    };
   });
 
-  const noteUnits = new Set(read.filter((h) => h.note).map((h) => h.units[0]));
+  const noteUnits = new Set(read.filter((h) => h.marksNoteUnit).map((h) => h.units[0]));
   const holdings: NoteHoldings = new Map();
   for (const h of read) {
     for (const unit of h.units) {

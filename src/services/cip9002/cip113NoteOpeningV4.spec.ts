@@ -1,8 +1,8 @@
 // src/services/cip9002/cip113NoteOpeningV4.spec.ts
 //
-// Format 1 notes (the dApp's v4; plan cip-113-private-rwa-tokens docs/plans/2026-11-11-issuer-field.md, WP-48) open in
+// Format 1 notes (the reference implementation's v4; notes CIP §5.5) open in
 // Gero exactly as the dApp seals them, against the dApp's own vectors (`cip113NoteCipherV4.vectors.json`, a copy of the
-// dApp's `frontend/src/lib/__fixtures__/note-cipher-v4.json`, written by `zk/scripts/vectors_v4.mjs`):
+// notes CIP's reference implementation's v4 fixture):
 //  - the holder opens a format-1 note with its key, exactly as a v3 note (the box changes nothing for the holder);
 //  - the issuer's key agreement y(sk_I·Epk) removes the box's pad and gives the holder's S.y, which opens the note
 //    (`openNoteAsIssuer`): that, and nothing weaker, is what the issuer scope of key use rests on;

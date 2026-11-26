@@ -1,7 +1,7 @@
 // src/chrome/cip9002SignTxWiring.spec.ts
 //
-// One signTx handler, registered twice (dApp plan cip-113-private-rwa-tokens
-// docs/plans/2026-11-04-gero-numbered-extensions.md, test B; invariants 2, 4 and 7). background.ts cannot be imported
+// One signTx handler, registered twice (the base `signTx` and `cip9002_signTx`; the CIP-113 confidential notes CIP
+// §7.5: a note spend is witnessed only through the numbered extension, never through `api.signTx`). background.ts cannot be imported
 // in a unit test (it registers chrome listeners at load), so its text is pinned, as cip113RelaxedSignTripwire.spec.ts
 // does:
 //  - the base `signTx` and `cip9002_signTx` both run handleCip30SignTx, with a literal flag each;

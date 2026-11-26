@@ -40,7 +40,7 @@ Two consequences that catch people:
 - **`isBitcoinEnabled`** (default **false**) is the master visibility gate for Bitcoin, enforced in exactly three kinds of place: the onboarding family tile, six router guards, and the matching NavigationDrawer items. It is ANDed with the per-network capability in the six router guards and the six NavigationDrawer items. The onboarding family tile is the exception - `NetworkSelector.vue` checks the flag against the chain name alone.
 - **`isBitcoinGeroSyncEnabled`** defaults to **true** and is a kill-switch, not an enablement flag: false switches to the 60s Esplora poller.
 - **There is no `isMidnightEnabled`.** Midnight Mainnet is already selectable by ordinary users. Only Bitcoin is release-gated.
-- **CIP-113 has two build-time gates**: `CIP113_ALLOWED_NETWORKS` (mainnet, preprod and preview, checked first) and the per-network script-hash list, both in `cip113Deployments.ts`. It is live on all three networks.
+- **CIP-113 has two build-time gates**: `CIP113_ALLOWED_NETWORKS` (mainnet, preprod and preview, checked first) and the per-network script-hash list, both in `cip113Deployments.ts`. It is live on all three networks. The confidential-notes extensions (`api.cip9001`, `api.cip9002`) have their own gates: `CIP113_POOL_NETWORKS` (Preprod) for the shielded pool, `ALLOWED_NETWORK_MAGICS` (Preprod, Preview) for the Encryption Keys extension, mainnet refused (`cip9002.signTx` by the hard-coded `Network.MAINNET` check in `cip113RelaxationRefusal`, although `CIP113_ALLOWED_NETWORKS` includes mainnet), account 0 of password-encrypted software wallets only (not PassKey, Google-MPC, hardware or watch-only).
 
 ## Adding chain-specific behaviour to an existing screen
 

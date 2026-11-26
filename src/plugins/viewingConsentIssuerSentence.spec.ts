@@ -5,8 +5,8 @@ import de from './i18n/de';
 import es from './i18n/es';
 
 /**
- * The viewing consent's issuer sentence (dApp plan cip-113-private-rwa-tokens docs/plans/2026-11-12-gero-issuer-scope.md
- * §6, D2, acceptance 10). A grant given from now on records consent revision 2 whatever the locale, so every ready
+ * The viewing consent's issuer sentence (the CIP-113 confidential notes CIP §7.3 "Consequences"; the Encryption Keys CIP,
+ * Purpose `viewing`, consent wording). A grant given from now on records consent revision 2 whatever the locale, so every ready
  * locale's consent must carry the sentence: once, inside `confidentialViewing.consentLead`, as its third sentence,
  * with the placeholders `{label}` and `{origin}` unchanged.
  *

@@ -6982,6 +6982,7 @@ export default {
   'cip113Sign.blocked.requestUnreadable': 'Gero konnte diese Transaktion nicht lesen.',
   'cip113Sign.blocked.contextUnavailable': 'Gero konnte diese Transaktion für dieses Wallet nicht prüfen.',
   'cip113Sign.blocked.noViewingKey': 'Gero konnte deine Schlüssel für diese Prüfung nicht ableiten.',
+  'cip113Sign.blocked.paymentKeyOwner': 'Eine ausgegebene Note liegt unter einem deiner Zahlungsschlüssel. Gero signiert nur für Notes unter deinem Stake-Schlüssel.',
   'cip113Sign.blocked.generic': 'Gero konnte diese Transaktion nicht verifizieren.',
   'cip113Sign.blocked.poolEntryUnverified': 'Diese Transaktion bewegt deine Notiz in einen abgeschirmten Pool, aber Gero konnte nicht bestätigen, dass die entstehende Pool-Notiz dir gehört und denselben Betrag enthält.',
   'cip113Sign.dismiss': 'Schließen',

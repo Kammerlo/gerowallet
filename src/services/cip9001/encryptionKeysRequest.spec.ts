@@ -134,11 +134,13 @@ const batch = (requests: unknown[], key: unknown = KEY) => ({ requests, key });
 const PUBLIC_KEY = {
   purpose: 'viewing', algorithm: 'jubjub', publicKeyHex: VECTOR.publicKeyHex, accountIndex: 0, generation: 0, path: VECTOR.path,
 };
+/** The `viewing` purpose's capabilities, sent with its public key (encryptionKeysCapabilities.spec.ts). */
+const CAPABILITIES = { schemes: ['cip113-confidential-notes'], scoping: true, confirming: true, secondReader: true, maxBatch: 512 };
 
 describe('network: the wallet\'s own', () => {
   it('derives for the wallet networkId and ignores a network field in the request', async () => {
     const h = harness();
-    expect(await h.call('getPublicKey', { key: KEY, network: 764824073 })).toEqual({ data: PUBLIC_KEY });
+    expect(await h.call('getPublicKey', { key: KEY, network: 764824073 })).toEqual({ data: { ...PUBLIC_KEY, capabilities: CAPABILITIES } });
   });
 
   it.each([[null], [764824073], [42]])('refuses network magic %s before any prompt', async (magic) => {
@@ -266,7 +268,7 @@ describe('public-key cache', () => {
     const second = await h.call('getPublicKey', { key: KEY });
     expect(h.prompts).toHaveLength(1);
     expect(second).toEqual(first);
-    expect(first).toEqual({ data: PUBLIC_KEY });
+    expect(first).toEqual({ data: { ...PUBLIC_KEY, capabilities: CAPABILITIES } });
   });
 
   it('without a grant, a cached key still needs consent', async () => {

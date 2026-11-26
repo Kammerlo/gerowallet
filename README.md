@@ -57,7 +57,7 @@ Mini-Gero is a focused subset of the dashboard. Anything not in the side panel i
 - **Governance**: CIP-1694 DRep voting and delegation
 - **NFTs**: view, manage, and trade Cardano NFTs
 - **Native Tokens**: full support for Cardano native assets
-- **CIP-113 programmable tokens**: shown in the portfolio and badged; Stage 1 is display only, transfers of these tokens are not supported yet
+- **CIP-113 programmable tokens**: shown in the portfolio and badged; Gero's own Send transfers them on Preprod and Preview; dApps cannot spend them through the standard `signTx`. The confidential note profile (`api.cip9001` Encryption Keys, `api.cip9002` signTx under the notes rules) runs on Preprod and Preview for account 0 of password-encrypted software wallets (not PassKey, Google-MPC, hardware or watch-only), the optional shielded pool on Preprod only; mainnet is refused
 
 **🔄 DeFi and Trading**
 - DEX aggregation for best swap rates (routed via Nexus)

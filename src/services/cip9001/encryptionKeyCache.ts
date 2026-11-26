@@ -1,7 +1,6 @@
 /**
  * Public encryption keys this wallet has derived, so `getPublicKey` can answer a site that holds a grant
- * without asking for the password again (plan cip-113-private-rwa-tokens
- * docs/plans/2026-11-02-cip-aligned-encryption-keys.md).
+ * without asking for the password again (the Encryption Keys CIP, `getPublicKey`).
  *
  * Only public keys live here, keyed by wallet, purpose, algorithm, generation and networkId, under a storage key of
  * their own: the earlier prototype's cache (another tag, so other keys) is deleted at startup with its grants

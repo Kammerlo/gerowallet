@@ -1,7 +1,6 @@
 // src/chrome/cip113NoteFormats.spec.ts
 //
-// The note datum's constructor index is its format (notes CIP §2; dApp plan cip-113-private-rwa-tokens
-// docs/plans/2026-11-04-neutral-viewing-purpose-and-gero-gaps.md): `Constr k [C, Epk.y, ct]`, `k = 0` the format Gero
+// The note datum's constructor index is its format (notes CIP §2): `Constr k [C, Epk.y, ct]`, `k = 0` the format Gero
 // knows, later formats `k = 1, 2, …`. noteShape answers for every `k`, in each of Plutus's encodings of a constructor
 // (tags 121–127 for 0–6, 1280–1400 for 7–127, tag 102 `[k, fields]` for any), because scoping and the signing checks
 // must recognise a note they cannot read. classifyNote opens only `k = 0`: anything else is unreadable, never a note

@@ -37,7 +37,7 @@ const hasGrant = async (scope: Parameters<typeof getGrant>[0], storage: GrantSto
 const y32 = (y: bigint) => Buffer.from(bigintToBe32(y)).toString('hex');
 /** A real ephemeral key: the y of e·G. */
 const good = y32(publicKeyY(ephemeralForTest(3)));
-// D5 inputs: ECDH is ref-scoped (WP-5a). A key is requested with a ref; these requests fail
+// ECDH is ref-scoped (the notes CIP §7.3). A key is requested with a ref; these requests fail
 // on the key before any ref is resolved, so the resolver deps never answer.
 const REF = `${'ab'.repeat(32)}#0`;
 const refDeps = {
@@ -153,7 +153,9 @@ describe('consent re-checked after the key is derived', () => {
   it('otherwise the result is released and the consent recorded', async () => {
     const state = { whitelisted: true, locked: false, walletId: '7' };
     const { d, addGrant } = deps(state, () => undefined);
-    expect(await runConfidentialViewingRequest('getPublicKey', 'https://cnote.example', { key: KEY_REQUEST }, undefined, d)).toEqual({ data: { publicKey: 'aa' } });
+    expect(await runConfidentialViewingRequest('getPublicKey', 'https://cnote.example', { key: KEY_REQUEST }, undefined, d)).toEqual({
+      data: { publicKey: 'aa', capabilities: { schemes: ['cip113-confidential-notes'], scoping: true, confirming: true, secondReader: true, maxBatch: 512 } },
+    });
     expect(addGrant).toHaveBeenCalledTimes(1);
   });
 });

@@ -42,6 +42,7 @@ import { encryptionKeyPurposes, purposeFrom } from '@/chrome/encryptionKeyPurpos
 import { runRevealRequest, type RevealReply } from '@/services/cip9002/cip113RevealRequest';
 import { addGrant as addConfidentialViewingGrant, getGrant as getConfidentialViewingGrant, listGrants as listConfidentialViewingGrants, recordOutputs as recordConfidentialViewingOutputs, dropLegacyEncryptionKeyState } from '@/services/cip9001/encryptionKeyGrants';
 import { cacheEncryptionKey, cachedEncryptionKey } from '@/services/cip9001/encryptionKeyCache';
+import { workerScopeBudget } from '@/services/cip9001/scopeBudget';
 import { unlockAfterStartup } from '@/chrome/unlockStartup';
 import { UnlockThrottledError, mustLockAfterLogin, preLoginGrants, setUnlockThrottleMessage, verifySecondFactor, withUnlockThrottle } from '@/chrome/unlockGuards';
 import { createDexieDeviceShareStore, upgradeMpcDeviceShare } from '@/chrome/mpcDeviceShareUpgrade';
@@ -1732,9 +1733,9 @@ function confidentialViewingDeps(tabId: number | undefined, panelOpenAttempted: 
     isLocked: () => walletStore.isLocked,
     activeWallet: () => {
       const wallet = WalletStore.state.loggedWallet as
-        { id?: string | number; chain?: string; type?: string; encryptionMethod?: string; network?: string } | null;
+        { id?: string | number; chain?: string; type?: string; encryptionMethod?: string; network?: string; accountIndex?: number } | null;
       if (!wallet || wallet.id === undefined || wallet.id === null) return null;
-      return { id: String(wallet.id), chain: wallet.chain, type: wallet.type, encryptionMethod: wallet.encryptionMethod, network: wallet.network };
+      return { id: String(wallet.id), chain: wallet.chain, type: wallet.type, encryptionMethod: wallet.encryptionMethod, network: wallet.network, accountIndex: wallet.accountIndex };
     },
     // Ref-scoped ECDH (the `viewing` purpose, services/cip9002/viewingPurpose.ts): refs resolve from this wallet's
     // own signed bodies first, then from hash-checked chain CBOR; ownership is the sign gate's.
@@ -1796,6 +1797,7 @@ function confidentialViewingDeps(tabId: number | undefined, panelOpenAttempted: 
     },
     // The purposes this wallet answers, with their scope reading the three fields above.
     purpose: (name) => purposeFrom(encryptionKeyPurposes(deps), name),
+    scopeBudget: workerScopeBudget,
   };
   return deps;
 }
@@ -1844,7 +1846,7 @@ addEncryptionKeysMethod(METHOD.encryptionKeysEcdh, 'ecdh');
 addEncryptionKeysMethod(METHOD.encryptionKeysEcdhBatch, 'ecdhBatch');
 
 // ── Shielded pool (experimental, Preprod only) ──────────────────────────────
-// api.cip9001.getPoolProvingKey and api.cip9002.signPoolSpend (services/cip9002/poolRequest.ts): the pool keys come
+// api.cip9002.getPoolProvingKey and api.cip9002.signPoolSpend (services/cip9002/poolRequest.ts): the pool keys come
 // from the viewing key's role-6 material under their own HKDF info; ask stays in the root-key closure. The proving key
 // needs the per-origin `pool` consent with the password; a spend needs that grant, the password, Gero's own checks of
 // the statement (recipients' Joins from Gero's own provider) and the user's confirmation of the verified summary.

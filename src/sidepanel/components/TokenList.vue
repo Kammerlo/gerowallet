@@ -137,7 +137,7 @@
               </template>
               <template v-else>
                 <v-icon size="x-small" class="grey--text">mdi-eye-off-outline</v-icon>
-                <span>{{ $t('confidentialReveal.hidden', { count: token.confidentialNotes }) }}</span>
+                <span>{{ $t('confidentialReveal.hidden', { count: token['confidentialNotes'] }) }}</span>
                 <a class="reveal-link primary--text" @click.stop="revealOpen = true">{{ $t('confidentialReveal.reveal') }}</a>
               </template>
             </div>

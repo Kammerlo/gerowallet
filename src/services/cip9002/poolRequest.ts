@@ -1,8 +1,7 @@
 /**
- * The shielded pool's two page calls, end to end in the background (experimental; dApp plan cip-113-private-rwa-tokens
- * docs/plans/2026-11-13-shielded-pool-experimental.md, WP-87/88/89):
+ * The shielded pool's two page calls, end to end in the background (experimental):
  *
- *  - `cip9001.getPoolProvingKey({accountIndex?, generation?})` → {akX, akY, nk, ivk, owner, pkEncX, pkEncY} (decimal):
+ *  - `cip9002.getPoolProvingKey({accountIndex?, generation?})` → {akX, akY, nk, ivk, owner, pkEncX, pkEncY} (decimal):
  *    the per-origin consent with the spending password, as the viewing key's ECDH grant (encryptionKeysRequest.ts):
  *    a consent screen while no `pool` grant exists for this wallet, origin, account and generation, the password
  *    otherwise, every time. `ask` never leaves the root-key closure.
@@ -129,7 +128,7 @@ function selector(data: unknown): { generation: number } {
   return { generation };
 }
 
-/** `cip9001.getPoolProvingKey`. */
+/** `cip9002.getPoolProvingKey`. */
 export async function runPoolProvingKeyRequest(
   origin: string | undefined,
   data: unknown,

@@ -128,7 +128,7 @@ describe('viewing request flow', () => {
   const hex = (b: Uint8Array) => Buffer.from(b).toString('hex');
   // A real Epk.y: the y (32 bytes big-endian) of the ephemeral key e·G.
   const E = hex(bigintToBe32(publicKeyY(ephemeralForTest(3))));
-  // D5 inputs: ECDH is ref-scoped (WP-5a), so E is requested together with the ref of an own
+  // ECDH is ref-scoped (the notes CIP §7.3), so E is requested together with the ref of an own
   // note carrying it, which the resolver dep below serves from a producing transaction.
   const PLB = '35622813d81ba2d6e068c7d52f6fdad5aa2a5d84b212ec3e28716c16';
   const OWN_STAKE = 'a1'.repeat(28);
@@ -248,7 +248,7 @@ describe('viewing request flow', () => {
   });
 
   it('refuses wallets that cannot derive role 6, without prompting', async () => {
-    // D5 inputs: each fixture is on Preview, so the not-mainnet gate passes and only the
+    // Each fixture is on Preview, so the not-mainnet gate passes and only the
     // role-6 capability check can refuse it.
     for (const wallet of [
       { id: '7', chain: 'Cardano', type: 'Ledger', network: 'Preview' },

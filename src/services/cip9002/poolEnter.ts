@@ -1,10 +1,9 @@
 /**
- * The shielded pool's Enter, checked before Gero signs it (experimental; dApp plan
- * docs/plans/2026-11-13-shielded-pool-experimental.md; review finding 2). pool_shield carries no owner signature, so
+ * The shielded pool's Enter, checked before Gero signs it (experimental). pool_shield carries no owner signature, so
  * a site could make the user's entry note someone else's pool note. A refusal rule only: by itself it names no pool
  * (any always-succeeds script could pass it, so the summary keeps its neutral wording for a script owner). The pool
  * label ("the pool of token X") is poolLabel.ts's, which requires this rule AND the token's own registry node and
- * GlobalState naming the core (production path, WP-119). Whenever a transaction has a PLB output
+ * GlobalState naming the core (poolLabel.ts). Whenever a transaction has a PLB output
  * owned by a script that withdraws in the same transaction, on a pool network, Gero signs only when:
  *  (i)   exactly one such script (the core) withdraws, and its OWN withdrawal redeemer, bound by the ledger's index rule
  *        (poolTx.ts), is `Enter` (Constr 2 []);
@@ -142,8 +141,7 @@ export function poolEntryRefusal(
   // (iv) exactly one entry note, and it is this wallet's.
   if (entries.length !== 1) return refused;
   const entry = entries[0];
-  const ownStake = entry.stake?.type === 'key'
-    && ((!!ctx.ownStakeKeyHash && entry.stake.hash === ctx.ownStakeKeyHash) || ctx.ownPaymentKeyHashes.has(entry.stake.hash));
+  const ownStake = entry.stake?.type === 'key' && !!ctx.ownStakeKeyHash && entry.stake.hash === ctx.ownStakeKeyHash;
   if (!ownStake || !entry.holding.datum) return refused;
   const note = classifyNote(entry.holding.datum);
   if (!note) return refused;

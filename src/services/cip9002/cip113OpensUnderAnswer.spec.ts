@@ -1,6 +1,6 @@
 // src/services/cip9002/cip113OpensUnderAnswer.spec.ts
 //
-// `opensUnderAnswer` on its own (dApp plan cip-113-private-rwa-tokens docs/plans/2026-11-12-gero-issuer-scope.md §3):
+// `opensUnderAnswer` on its own (the CIP-113 confidential notes CIP §7.3 and §5.4):
 //  - the range checks hold on their own: an opening that recommits to C only after reduction (r + n on a 40-byte v3
 //    note, v + 2^64 on a v2 note) is not an opening;
 //  - it agrees with `openNote` (holder) and `openNoteAsIssuer` (issuer) on every output of the dApp's v3 and v4

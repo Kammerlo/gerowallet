@@ -1,12 +1,13 @@
 // src/modules/cip9002/components/PoolPrompt.spec.ts
 //
-// The shielded pool's side-panel prompts (WP-87/88): the proving-key consent names the effect and asks for the password;
+// The shielded pool's side-panel prompts: the proving-key consent names the effect and asks for the password;
 // the spend's confirmation shows the amounts and recipients Gero verified (never page text), and Sign answers only
 // {confirmed: true}; the password is checked before it is handed back. Vuetify is replaced by plain elements;
 // translations come from the real locale files.
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { mount, type Wrapper } from '@vue/test-utils';
-import Vue from 'vue';
+import { mount, type VueWrapper } from '@vue/test-utils';
+import * as Vue from 'vue';
+import { mockGlobalProperties } from '@test/helpers/globalProperties';
 import us from '@/plugins/i18n/us';
 
 const interpolate = (text: string, params?: Record<string, unknown>) =>
@@ -29,24 +30,23 @@ import type { PoolPromptPayload } from '@/services/cip9002/poolRequest';
 const dict = us as Record<string, string>;
 const stubs = {
   'v-text-field': {
-    props: ['value', 'label', 'errorMessages'],
-    template: '<label><input class="pw" :value="value" @input="$emit(\'input\', $event.target.value)" /><span class="err">{{ errorMessages }}</span></label>',
+    props: ['modelValue', 'label', 'errorMessages'],
+    template: '<label><input class="pw" :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" /><span class="err">{{ errorMessages }}</span></label>',
   },
-  'v-btn': { props: ['disabled', 'loading'], template: '<button :disabled="disabled" @click="$emit(\'click\')"><slot /></button>' },
+  'v-btn': { props: ['disabled', 'loading'], emits: ['click'], template: '<button :disabled="disabled" @click="$emit(\'click\')"><slot /></button>' },
   'v-icon': true,
 };
 
-let wrapper: Wrapper<Vue> | null = null;
+let wrapper: VueWrapper | null = null;
 const mountWith = (payload: PoolPromptPayload) => {
   wrapper = mount(PoolPrompt, {
-    propsData: { payload },
-    mocks: { $t: (key: string, params?: Record<string, unknown>) => interpolate(dict[key] ?? key, params) },
-    stubs,
+    props: { payload },
+    global: { config: { globalProperties: mockGlobalProperties({ $t: (key: string, params?: Record<string, unknown>) => interpolate(dict[key] ?? key, params) }) }, stubs },
   });
   return wrapper;
 };
 afterEach(() => {
-  wrapper?.destroy();
+  wrapper?.unmount();
   wrapper = null;
   vi.mocked(Messaging.sendToBackgroundFromOptions).mockReset();
 });
@@ -74,7 +74,7 @@ describe('PoolPrompt', () => {
     const join = mountWith({ website: 'https://pool.example', op: 'spendConfirm', summary: { kind: 'join', poolId: POOL, expiry: '1900000000000', validUntil: '1800000000000' } });
     expect(join.text()).toContain(POOL);
     expect(join.text()).toContain(dict['pool.join'].split(' {pool}')[0]);
-    join.destroy();
+    join.unmount();
     const exit = mountWith({ website: 'https://pool.example', op: 'spendConfirm', summary: { kind: 'exit', poolId: POOL, validUntil: '1800000000000', v: '60', own: true, recipient: OWN } });
     expect(exit.text()).toContain(interpolate(dict['pool.exitOwn'], { amount: '60', recipient: OWN }));
     await exit.find('button.pool-decline').trigger('click');

@@ -1,5 +1,5 @@
 <template>
-  <v-dialog :value="value" max-width="420" dark @input="(open) => { if (!open) close(); }">
+  <v-dialog :model-value="modelValue" max-width="420" theme="dark" @update:model-value="(open) => { if (!open) close(); }">
     <div class="dapp-sign-data pa-4">
       <div class="d-flex align-center mb-4">
         <v-icon size="32" color="primary" class="mr-3">mdi-eye-lock-outline</v-icon>
@@ -10,15 +10,15 @@
         v-model="password"
         :type="showPassword ? 'text' : 'password'"
         :label="$t('miniGero.spendingPassword')"
-        :append-icon="showPassword ? 'mdi-eye' : 'mdi-eye-off'"
+        :append-inner-icon="showPassword ? 'mdi-eye' : 'mdi-eye-off'"
         :error-messages="error"
-        outlined dense dark autofocus
-        @click:append="showPassword = !showPassword"
+        variant="outlined" density="compact" theme="dark" autofocus
+        @click:append-inner="showPassword = !showPassword"
         @keyup.enter="submit"
       />
       <div class="d-flex justify-space-between">
-        <v-btn outlined rounded dark @click="close">{{ $t('confidentialReveal.cancel') }}</v-btn>
-        <v-btn class="geroButton" rounded depressed :loading="busy" :disabled="!password" @click="submit">
+        <v-btn variant="outlined" rounded theme="dark" @click="close">{{ $t('confidentialReveal.cancel') }}</v-btn>
+        <v-btn class="geroButton" rounded variant="flat" :loading="busy" :disabled="!password" @click="submit">
           {{ $t('confidentialReveal.submit') }}
         </v-btn>
       </div>
@@ -40,8 +40,8 @@ import { applyReveal, beginReveal } from '@/modules/cip9002/composables/useConfi
 import { walletStore } from '@/stores/walletStore';
 import type { RevealReply } from '@/services/cip9002/cip113RevealRequest';
 
-const props = defineProps<{ value: boolean }>();
-const emit = defineEmits<{ (e: 'input', open: boolean): void }>();
+const props = defineProps<{ modelValue: boolean }>();
+const emit = defineEmits<{ (e: 'update:modelValue', open: boolean): void }>();
 
 const { t } = useTranslation();
 
@@ -50,7 +50,7 @@ const showPassword = ref(false);
 const busy = ref(false);
 const error = ref('');
 
-watch(() => props.value, (open) => {
+watch(() => props.modelValue, (open) => {
   if (!open) return;
   password.value = '';
   error.value = '';
@@ -59,7 +59,7 @@ watch(() => props.value, (open) => {
 
 function close() {
   password.value = '';
-  emit('input', false);
+  emit('update:modelValue', false);
 }
 
 async function submit() {

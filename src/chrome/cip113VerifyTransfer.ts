@@ -372,7 +372,7 @@ function checkCollateral(
 }
 
 /**
- * Where the recipient's tokens go (decision 2, the same rules as Nexus's
+ * Where the recipient's tokens go (the same rules as Nexus's
  * RecipientOwnerResolver): a base address's stake key; an enterprise address's payment key;
  * a programmable address of this deployment as given. Anything else is refused.
  */

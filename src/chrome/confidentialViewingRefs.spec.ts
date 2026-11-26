@@ -1,6 +1,6 @@
 // src/chrome/confidentialViewingRefs.spec.ts
 //
-// Ref-scoped ECDH (WP-5a, user decision D4, plan invariants 20-22 and 24):
+// Ref-scoped ECDH (the CIP-113 confidential notes CIP §7.3):
 // `experimental.encryptionKeys.ecdhBatch([{ ephemeralPublicKeyHex, ref: "txId#ix" }], { purpose: 'viewing', algorithm: 'jubjub' })`
 // answers only for this wallet's own notes. Before any grant lookup, prompt or password,
 // every ref is resolved (own-signed cache by ref first, then hash-checked chain CBOR), and
@@ -146,11 +146,11 @@ const expectNoPrompt = (h: ReturnType<typeof harness>) => {
 const secretsFor = (...es: string[]) =>
   encryptionKeyEcdh(resolvePrivateKey(MNEMONIC), 0, { purpose: VIEWING_PURPOSE, algorithm: 'jubjub', generation: 0, networkId: TEST_NETWORK_ID }, es.map((e) => parseEphemeralPublicKey(e)));
 
-let own1: Cardano.Tx; // #0 own note E1 (stake key), #1 own note E2 (payment key in stake slot)
+let own1: Cardano.Tx; // #0 own note E1, #1 own note E2 (both under the stake key: only the stake key makes a note own)
 let foreign: Cardano.Tx; // #0 foreign owner, #1 own owner at another script, #2 own PLB but no datum, #3 own PLB non-note datum
 beforeAll(async () => {
   await ready();
-  own1 = producing([out(plb(OWN_STAKE), noteDatum(E1)), out(plb(OWN_PAYMENT), noteDatum(E2))]);
+  own1 = producing([out(plb(OWN_STAKE), noteDatum(E1)), out(plb(OWN_STAKE), noteDatum(E2))]);
   foreign = producing([
     out(plb(FOREIGN_STAKE), noteDatum(E3)),
     out(plb(OWN_STAKE, OTHER_SCRIPT), noteDatum(E3)),
@@ -331,7 +331,7 @@ describe('ref-scoped ecdh (viewing)', () => {
     }
   });
 
-  it('getViewingKeyUnscoped: getPublicKey needs no refs and resolves nothing (inv. 21)', async () => {
+  it('getViewingKeyUnscoped: getPublicKey needs no refs and resolves nothing', async () => {
     const h = harness({ fetch: chain() });
     const reply = await runConfidentialViewingRequest('getPublicKey', ORIGIN, { key: KEY_REQUEST }, undefined, h.deps);
     expect(reply).toEqual({ data: expect.objectContaining({ path: "m/1852'/1815'/0'/6/0'" }) });

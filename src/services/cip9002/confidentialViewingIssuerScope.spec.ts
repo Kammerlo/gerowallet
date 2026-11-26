@@ -1,7 +1,6 @@
 // src/services/cip9002/confidentialViewingIssuerScope.spec.ts
 //
-// The `viewing` purpose's scope and format-1 notes (the dApp's v4, with an issuer box; plan cip-113-private-rwa-tokens
-// docs/plans/2026-11-11-issuer-field.md, WP-48, risk 9: Gero must not become a key oracle).
+// The `viewing` purpose's scope and format-1 notes (the reference implementation's v4, with an issuer box; notes CIP §5.5 and §7.3; Gero must not become a key oracle).
 //  - The wallet's own format-1 note is answered, as a format-0 one.
 //  - Another holder's note is refused with today's `not-own-ref` whenever its issuer box does not open: in `scope`
 //    before any prompt when it is no candidate, in `confirm` after the password when it is one: a box sealed to
@@ -128,7 +127,7 @@ describe('the viewing scope on format-1 notes', () => {
     const own8 = v4Note(41, WALLET_PK_Y, OTHER_ISSUER_PK_Y);
     const own40 = v4Note(42, WALLET_PK_Y, OTHER_ISSUER_PK_Y);
     const ownV3 = sealV3ForTest(5n, WALLET_PK_Y, ephemeralForTest(43), null);
-    const tx = producing([out(plb(OWN_STAKE), own8.datum), out(plb(OWN_STAKE), own40.datum), out(plb(OWN_PAYMENT), ownV3.datum)]);
+    const tx = producing([out(plb(OWN_STAKE), own8.datum), out(plb(OWN_STAKE), own40.datum), out(plb(OWN_STAKE), ownV3.datum)]);
     const h = harness(chain(tx));
     const reply = await h.ecdh([request(own8.epkY, ref(tx, 0)), request(own40.epkY, ref(tx, 1)), request(ownV3.epkY, ref(tx, 2))]);
     expect(reply).toEqual({ data: await secretsFor(own8.epkY, own40.epkY, ownV3.epkY) });

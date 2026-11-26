@@ -6,8 +6,7 @@ import { METHOD } from './config';
 import * as webpage from './webpage';
 
 /**
- * Our two features as numbered CIP-30 extensions, wired like CIP-95/104/142 (dApp plan cip-113-private-rwa-tokens
- * docs/plans/2026-11-04-gero-numbered-extensions.md, test D): example number 9001 is the "Web-Wallet Bridge -
+ * The Encryption Keys and confidential notes features as numbered CIP-30 extensions, wired like CIP-95/104/142: example number 9001 is the "Web-Wallet Bridge -
  * Encryption Keys" CIP (`api.cip9001.getPublicKey/ecdh/ecdhBatch`), 9002 the CIP-113 confidential notes profile
  * (`api.cip9002.signTx`, which applies the notes' signing rules; the base `api.signTx` refuses note spends). Each is
  * attached and reported only when the dApp asks for it; there is no `api.experimental` any more. The harness is
@@ -42,7 +41,7 @@ describe('the numbered extensions 9001 and 9002', () => {
   it('attaches and reports 9001 only when asked, with the three encryption-keys calls', async () => {
     const api = await provider.enable({ extensions: [{ cip: 9001 }] });
     expect(await reported(api)).toEqual([9001]);
-    expect(Object.keys(ns(api, 9001) ?? {}).sort()).toEqual(['ecdh', 'ecdhBatch', 'getPoolProvingKey', 'getPublicKey']);
+    expect(Object.keys(ns(api, 9001) ?? {}).sort()).toEqual(['ecdh', 'ecdhBatch', 'getPublicKey']);
     expect(ns(api, 9002)).toBeUndefined();
     await ns(api, 9001)!['ecdhBatch']([{ ephemeralPublicKeyHex: 'aa', ref: 'r' }], { purpose: 'viewing', algorithm: 'jubjub' });
     expect(webpage.encryptionKeysEcdhBatch).toHaveBeenCalled();
@@ -51,7 +50,7 @@ describe('the numbered extensions 9001 and 9002', () => {
   it('attaches and reports 9002 only when asked; its signTx is its own method, not the base one', async () => {
     const api = await provider.enable({ extensions: [{ cip: 9002 }] });
     expect(await reported(api)).toEqual([9002]);
-    expect(Object.keys(ns(api, 9002) ?? {})).toEqual(['signTx', 'signPoolSpend']);
+    expect(Object.keys(ns(api, 9002) ?? {})).toEqual(['signTx', 'signPoolSpend', 'getPoolProvingKey']);
     expect(ns(api, 9001)).toBeUndefined();
     vi.mocked(webpage.signTx).mockClear();
     expect(await ns(api, 9002)!['signTx']('84a0', true)).toBe('notes-witnesses');

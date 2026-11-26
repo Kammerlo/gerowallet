@@ -1,7 +1,7 @@
 // src/services/cip9002/confidentialViewingIssuerConfirm.spec.ts
 //
-// The `viewing` purpose's `confirm` (dApp plan cip-113-private-rwa-tokens docs/plans/2026-11-12-gero-issuer-scope.md
-// §3, D1; acceptance 1, 2, 3 and 7): the wallet releases y(sk·Epk) for a ref only when the note there opens under that
+// The `viewing` purpose's `confirm` (the CIP-113 confidential notes CIP §7.3,
+// "The rule"): the wallet releases y(sk·Epk) for a ref only when the note there opens under that
 // very answer.
 //  - Its own note opens by the holder rule (the keystream gives a (v, r) that recommits to C); the box is ignored.
 //  - Another holder's format-1 note at a programmable-logic base address (any stake credential) is a candidate: it
@@ -228,7 +228,7 @@ describe('partial failure', () => {
   it('[own note that opens, planted own note that does not] refuses the planted index', async () => {
     const own = ownNote(317);
     const planted = plantedOwn(318);
-    const tx = producing([out(plb(OWN_STAKE), own.datum), out(plb(OWN_PAYMENT), planted.datum)]);
+    const tx = producing([out(plb(OWN_STAKE), own.datum), out(plb(OWN_STAKE), planted.datum)]);
     const h = harness(chain(tx));
     expect(await h.ecdh([request(own.epkY, ref(tx, 0)), request(planted.epkY, ref(tx, 1))])).toEqual(info('not-own-ref:[1]'));
     expectRefusedAfterPassword(h);
@@ -267,7 +267,7 @@ describe('own notes: the holder rule', () => {
     const v3a = sealV3ForTest(42n, WALLET_PK_Y, ephemeralForTest(332), null);
     const v3b = sealV3ForTest(43n, WALLET_PK_Y, ephemeralForTest(333), 77n);
     const v4 = v4Note(334, WALLET_PK_Y, OTHER_ISSUER_PK_Y);
-    const tx = producing([out(plb(OWN_STAKE), v2.datum), out(plb(OWN_STAKE), v3a.datum), out(plb(OWN_PAYMENT), v3b.datum), out(plb(OWN_STAKE), v4.datum)]);
+    const tx = producing([out(plb(OWN_STAKE), v2.datum), out(plb(OWN_STAKE), v3a.datum), out(plb(OWN_STAKE), v3b.datum), out(plb(OWN_STAKE), v4.datum)]);
     const h = harness(chain(tx));
     const epks = [v2.epkY, v3a.epkY, v3b.epkY, v4.epkY];
     expect(await h.ecdh(epks.map((e, i) => request(e, ref(tx, i))))).toEqual({ data: secretsFor(...epks) });

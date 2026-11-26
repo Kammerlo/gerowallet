@@ -1,6 +1,6 @@
 // src/chrome/walletBg.holdPath.spec.ts
 //
-// WalletBg's half of the relaxed CIP-113 hold path (WP-3, plan R3): the panel sends only
+// WalletBg's half of the relaxed CIP-113 hold path (the notes CIP §7.2): the panel sends only
 // {password, approvalId, pendingId}, so everything that decides which keys witness comes
 // from background-held state. The tx is the approved request's own CBOR; the UTxOs are the
 // wallet's synced set (applyUtxos) plus its own just-signed outputs (withOwnSignedOutputs,

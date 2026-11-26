@@ -69,10 +69,12 @@ describe('noteHoldings / tallyNotes', () => {
     expect(t[NOTE].total).toBe('7');
   });
 
-  it('does not take a note-shaped but unclassifiable datum (wrong ciphertext width) for a note', () => {
+  it('counts a unit whose only datum is note-shaped but unclassifiable (wrong ciphertext width) as unreadable, never as not a note', () => {
     const sealed = sealV3ForTest(5n, PK_Y, ephemeralForTest(1), null);
     const badWidth = noteDatumBytes(sealed.commitment, sealed.epkY, new Uint8Array(12));
-    expect(noteHoldings([utxo(1, [[NOTE, 1n]], { cbor: hexOf(badWidth) })]).size).toBe(0);
+    const holdings = noteHoldings([utxo(1, [[NOTE, 1n]], { cbor: hexOf(badWidth) })]);
+    expect(holdings.size).toBe(1);
+    expect(tallyNotes(holdings, SK)[NOTE]).toMatchObject({ total: '0', opened: 0, unreadable: 1 });
   });
 
   it('never attributes a note on a multi-asset or quantity-2 UTxO, and it does not turn a plain unit into a note unit', () => {

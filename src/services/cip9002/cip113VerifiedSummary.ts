@@ -1,23 +1,23 @@
 /**
- * The relaxed CIP-113 hold path's verifier (plan 2026-10-16, WP-4; invariants 7-12, 18,
- * 19), behind WP-3's `Verifier` interface (cip113RelaxedSign.ts).
+ * The relaxed CIP-113 hold path's verifier (the notes CIP §7.2 rules 5 to 10), behind the
+ * `Verifier` interface of cip113RelaxedSign.ts.
  *
- * From the evidence WP-3 retained at the CIP-30 entry and the viewing keys WP-3 derives
+ * From the evidence the controller retained at the CIP-30 entry and the viewing keys it derives
  * after the password, it opens the user's OWN notes and nothing else:
  *  - the request is decoded from `evidence.requestTxCbor`; own-output datums are read from
  *    those original bytes (cip113NoteOpening.extractInlineDatum, `kind: 'tx'`);
  *  - every input is resolved from `evidence.producing` only, after re-checking that the
  *    retained bytes hash to the input's transaction id; own-input datums come from those
  *    bytes (`kind: 'tx'` honouring `isValid`, or `kind: 'body'` for a body this wallet signed);
- *  - "own" is an output at a recognised PLB whose stake slot is this wallet's stake key or
- *    one of its payment keys (the sign gate's rule).
+ *  - "own" is an output at a recognised PLB whose stake slot is this wallet's stake key (the
+ *    sign gate's rule); an input at a recognised PLB under one of its payment keys blocks.
  *
  * Per (policy, recognised PLB) it reports how much the user's holdings drop or rise
- * (inv. 7). A note counts only with exactly one unit of exactly one asset; any own
+ * (rule 5). A note counts only with exactly one unit of exactly one asset; any own
  * holding of a policy that is not a countable note means no figure for that policy
- * (inv. 8, never a lower bound). An own note being spent that no key opens refuses
- * (inv. 11); own change that no key opens, or that opens to a value its commitment does
- * not bind, blocks (inv. 12). Policies are never summed together. Recipients' notes are
+ * (never a lower bound). An own note being spent that no key opens refuses
+ * (rule 5); own change that no key opens, or that opens to a value its commitment does
+ * not bind, blocks (rule 6). Policies are never summed together. Recipients' notes are
  * never opened and never reported. Own notes in format 1 (with an issuer box, `classifyNote`'s v4) are verified exactly
  * as format 0, with the wallet's own keys; the box plays no part in it, and Gero never opens through it here.
  *
@@ -26,7 +26,7 @@
  *
  * `blocked` is a fixed, secret-free vocabulary (CIP113_BLOCK_REASONS): no amount, no
  * blinding, no key and no error text ever reaches the panel through it. Synchronous and
- * pure; the caller (WP-3) owns the keys and wipes them.
+ * pure; the caller owns the keys and wipes them.
  *
  * The panel helpers at the end (parse the hold reply, pick message keys, build the only
  * data response the panel may send) are pure too, so the side panel and its tests share
@@ -35,7 +35,7 @@
 import { Cardano, Serialization } from '@cardano-sdk/core';
 import { HexBlob } from '@cardano-sdk/util';
 import { blake2bHex } from 'blakejs';
-import { addressCredentials, type Cip113SignContext, type Cip113SignEvidence, type ProducingTxBytes } from '@/services/cip9002/cip113SignGate';
+import { addressCredentials, paymentKeyOwnedPlb, type Cip113SignContext, type Cip113SignEvidence, type ProducingTxBytes } from '@/services/cip9002/cip113SignGate';
 import { classifyNote, extractInlineDatum, noteShape, openNote, type ClassifiedNote } from '@/services/cip9002/cip113NoteOpening';
 import type { SkView, Verifier, VerifierResult } from '@/services/cip9002/cip113RelaxedSign';
 import { poolEntryRefusal, type ResolvedHolding } from '@/services/cip9002/poolEnter';
@@ -50,6 +50,9 @@ export const CIP113_BLOCK_REASONS = [
   'change-unreadable',
   // The shielded pool (poolEnter.ts): an Enter whose pool note is not this wallet's own, of its entry note's value.
   'pool-entry-unverified',
+  // A PLB input whose stake slot holds one of this wallet's payment keys: not the user's note (only the stake key makes
+  // a note own), refused at the entry too.
+  'payment-key-owner',
 ] as const;
 export type Cip113BlockReason = (typeof CIP113_BLOCK_REASONS)[number];
 
@@ -58,7 +61,7 @@ export interface Cip113VerifiedLine {
   policyId: string;
   /** The recognised programmable_logic_base the holdings sit under. */
   plbHash: string;
-  /** Own outputs minus own inputs, as a signed decimal; null when it cannot be stated (inv. 8). */
+  /** Own outputs minus own inputs, as a signed decimal; null when it cannot be stated. */
   delta: string | null;
   /**
    * Present on a rise in a policy the user spent no own note of in this transaction: the
@@ -221,7 +224,7 @@ function ownPlb(address: string, ctx: Cip113SignContext): string | null {
   if (payment?.type !== Cardano.CredentialType.ScriptHash || !ctx.plbHashes.has(payment.hash)) return null;
   const stake = creds?.stake;
   if (!stake || stake.type !== Cardano.CredentialType.KeyHash) return null;
-  const own = (!!ctx.ownStakeKeyHash && stake.hash === ctx.ownStakeKeyHash) || ctx.ownPaymentKeyHashes.has(stake.hash);
+  const own = !!ctx.ownStakeKeyHash && stake.hash === ctx.ownStakeKeyHash;
   return own ? payment.hash : null;
 }
 
@@ -326,6 +329,7 @@ export function verifyCip113Transfer(
       const holding = fromProducing(producing.get(String(input.txId)) ?? producing.get(String(input.txId).toLowerCase()), input);
       if (!holding) return blocked('input-unverifiable');
       resolvedInputs.push(holding);
+      if (paymentKeyOwnedPlb(String(holding.output.address), ctx)) return blocked('payment-key-owner');
       const plb = ownPlb(String(holding.output.address), ctx);
       if (!plb) continue;
       for (const policy of account(holding, plb, -1n, keys, tally, 'own-input-unreadable', new Set())) spentNotePolicies.add(policy);
@@ -341,10 +345,10 @@ export function verifyCip113Transfer(
       account(holding, plb, 1n, keys, tally, 'change-unreadable', spentNotePolicies);
     });
 
-    // The shielded pool's Enter (review finding 2): the pool note must be this wallet's own, of the entry note's value.
+    // The shielded pool's Enter (the notes CIP §9): the pool note must be this wallet's own, of the entry note's value.
     const poolRefusal = poolEntryRefusal(request, resolvedInputs, ctx, keys);
     if (poolRefusal) return blocked(poolRefusal);
-    // The pool label (WP-119), from the reference inputs' hash-checked bytes; any doubt keeps the neutral wording.
+    // The pool label, from the reference inputs' hash-checked bytes; any doubt keeps the neutral wording.
     const references = evidence.references instanceof Map ? evidence.references : new Map<string, ProducingTxBytes>();
     const referenceHoldings = (request.body.referenceInputs ?? []).map((input) =>
       fromProducing(references.get(String(input.txId)) ?? references.get(String(input.txId).toLowerCase()), input));
@@ -450,6 +454,7 @@ const BLOCK_KEYS: Record<Cip113BlockReason | 'generic', string> = {
   'own-input-unreadable': 'cip113Sign.blocked.ownInputUnreadable',
   'change-unreadable': 'cip113Sign.blocked.changeUnreadable',
   'pool-entry-unverified': 'cip113Sign.blocked.poolEntryUnverified',
+  'payment-key-owner': 'cip113Sign.blocked.paymentKeyOwner',
   generic: 'cip113Sign.blocked.generic',
 };
 
@@ -458,7 +463,7 @@ export function cip113BlockedMessageKey(reason: unknown): string {
   return Object.prototype.hasOwnProperty.call(BLOCK_KEYS, reason as string) ? BLOCK_KEYS[reason as Cip113BlockReason] : BLOCK_KEYS.generic;
 }
 
-/** The sentence for one verified line (inv. 9): drop, rise, unchanged, or no figure. */
+/** The sentence for one verified line: drop, rise, unchanged, or no figure. */
 export function cip113VerifiedLineMessage(line: Cip113VerifiedLine): { key: string; amount: string | null } {
   if (line.delta === null || !DECIMAL.test(line.delta)) return { key: 'cip113Sign.verifiedUnknown', amount: null };
   if (line.delta === '0') return { key: 'cip113Sign.verifiedUnchanged', amount: null };

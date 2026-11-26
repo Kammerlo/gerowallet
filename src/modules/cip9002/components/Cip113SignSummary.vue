@@ -55,7 +55,7 @@
       </div>
     </template>
 
-    <!-- Verification (WP-4): the password unlocks verification of the user's own notes. The
+    <!-- Verification: the password unlocks verification of the user's own notes. The
          background verifies, signs and holds the witness set; this panel only ever gets a
          hold id and the verified figures, or a block, and never stores either. -->
     <div class="cip113-verification mt-3">
@@ -66,12 +66,12 @@
           :label="$t('cip113Sign.passwordUnlocksVerification')"
           :error-messages="passwordError"
           :disabled="phase === 'verifying'"
-          outlined dense dark
+          variant="outlined" density="compact" theme="dark"
           class="password-input"
           @keyup.enter="verify"
         />
         <v-btn
-          class="geroButton cip113-verify" rounded depressed block
+          class="geroButton cip113-verify" rounded variant="flat" block
           :loading="phase === 'verifying'"
           :disabled="!password || phase === 'verifying'"
           @click="verify"
@@ -80,7 +80,7 @@
 
       <template v-else-if="phase === 'verified' && verified">
         <h5 class="white--text text-body-2 font-weight-bold mb-1">{{ $t('cip113Sign.verifiedTitle') }}</h5>
-        <!-- The pool label (WP-119): only when the background tied the core to the token's own pool (poolLabel.ts),
+        <!-- The pool label: only when the background tied the core to the token's own pool (poolLabel.ts),
              with the full policy id, never a truncated one. Absent means today's neutral wording. -->
         <div v-if="poolText" class="white--text text-body-2 cip113-policy-text cip113-pool-label mb-1">{{ poolText }}</div>
         <div v-for="line in verified.lines" :key="'v' + line.policyId + line.plbHash" class="cip113-verified-line mb-1">
@@ -98,7 +98,7 @@
         <div class="tx-expired-text">
           <div class="tx-expired-title">{{ $t('cip113Sign.blockedTitle') }}</div>
           <div class="tx-expired-body">{{ $t(blockedKey) }}</div>
-          <v-btn outlined rounded dark small class="mt-2 cip113-dismiss" @click="dismiss">{{ $t('cip113Sign.dismiss') }}</v-btn>
+          <v-btn variant="outlined" rounded theme="dark" size="small" class="mt-2 cip113-dismiss" @click="dismiss">{{ $t('cip113Sign.dismiss') }}</v-btn>
         </div>
       </div>
 
@@ -107,7 +107,7 @@
         <div class="tx-expired-text">
           <div class="tx-expired-title">{{ $t('cip113Sign.endedTitle') }}</div>
           <div class="tx-expired-body">{{ $t('cip113Sign.endedBody') }}</div>
-          <v-btn outlined rounded dark small class="mt-2 cip113-dismiss" @click="dismiss">{{ $t('cip113Sign.dismiss') }}</v-btn>
+          <v-btn variant="outlined" rounded theme="dark" size="small" class="mt-2 cip113-dismiss" @click="dismiss">{{ $t('cip113Sign.dismiss') }}</v-btn>
         </div>
       </div>
     </div>
@@ -121,7 +121,7 @@
  * inputs; this component renders it. Outgoing-token warnings and their acknowledgement live
  * in DAppOverlay next to the other blocking banners.
  *
- * Verification (WP-4, plan inv. 6, 9, 18, 19): the spending password "unlocks
+ * Verification (the notes CIP §7.2 rules 5 to 9): the spending password "unlocks
  * verification". It is sent with the request's approval id and pending id in
  * CIP113_SIGN_HOLD and nothing else; the background verifies the user's own notes, signs
  * and holds the witness set (cip113RelaxedSign.ts). This component emits `phase`, the hold
@@ -194,7 +194,7 @@ async function verify() {
   } catch {
     reply = undefined;
   }
-  if (phase.value !== 'verifying') return; // ended while waiting
+  if ((phase.value as Cip113PanelPhase) !== 'verifying') return; // ended while waiting
   const view = parseCip113HoldReply(reply);
   if (view.kind === 'held') {
     verified.value = view.summary;
@@ -233,7 +233,7 @@ onBeforeUnmount(() => {
   verified.value = null;
 });
 
-/** The verified pool label's i18n key (production path, WP-119). */
+/** The verified pool label's i18n key (the notes CIP §9). */
 const POOL_LABEL_KEY = 'cip113Sign.poolOfToken';
 
 /**

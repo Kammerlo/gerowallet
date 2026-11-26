@@ -1,6 +1,6 @@
 // src/services/cip9002/poolLabel.spec.ts
 //
-// WP-119 (dApp plan cip-113-private-rwa-tokens docs/plans/2026-11-23-production-path.md): Gero says an Enter goes into
+// Gero says an Enter goes into
 // "the pool of token X" only when the chain itself ties the core to X, read from the transaction's own hash-checked
 // inputs and reference inputs:
 //  a. a reference input carries this network's registry-node NFT named X (the entry note's policy), at the registry
@@ -189,7 +189,7 @@ const expectNeutral = (r: ReturnType<typeof verify>) => {
   if (r.ok) expect(r.summary).not.toHaveProperty('pool');
 };
 
-describe('the pool label: shown only when the token\'s own registry node and GlobalState name the core (WP-119)', () => {
+describe('the pool label: shown only when the token\'s own registry node and GlobalState name the core', () => {
   it('labels a genuine Enter with the token and its core', () => {
     const r = verify();
     expect(r).toMatchObject({ ok: true, summary: { pool: LABEL } });
@@ -293,7 +293,7 @@ describe('the pool label: shown only when the token\'s own registry node and Glo
   });
 });
 
-describe('the label from the sign entry to the panel (WP-119)', () => {
+describe('the label from the sign entry to the panel', () => {
   it('the entry resolves the reference inputs from hash-checked rows, and the label follows', async () => {
     const e = enter();
     const calls: string[][] = [];

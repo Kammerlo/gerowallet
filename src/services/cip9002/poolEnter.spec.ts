@@ -1,6 +1,6 @@
 // src/services/cip9002/poolEnter.spec.ts
 //
-// Review finding 2: pool_shield has no owner signature, so before Gero signs a transaction that would read "into the
+// pool_shield has no owner signature, so before Gero signs a transaction that would read "into the
 // shielded pool" it checks, through the hold path's verifier (verifyCip113Transfer), that the pool note the Enter creates
 // is this wallet's own and holds exactly the entry note's value: the core's own redeemer is Enter (ledger index rule),
 // exactly one well-formed Enter redeemer names the core, the leaf opens with the wallet's ivk to its own owner, and the one
@@ -116,7 +116,7 @@ function enter(o: EnterOptions = {}) {
 const verify = (o: EnterOptions = {}, keys = views(), c = ctx()) => verifyCip113Transfer(enter(o), keys, c);
 const BLOCKED = { ok: false, blocked: 'pool-entry-unverified' };
 
-describe('the shielded pool\'s Enter is checked before signing (review finding 2)', () => {
+describe('the shielded pool\'s Enter is checked before signing', () => {
   it('opens a pool note the way pool.mjs openLeaf does (the vectors\' leaf cipher)', () => {
     const k = poolKeysFromSecrets(BigInt(vectors.keys.ask), BigInt(vectors.keys.nk));
     const c = vectors.cipher;

@@ -1,9 +1,8 @@
 /**
- * Reading a shielded-pool transaction's withdrawal redeemers the way the ledger binds them (experimental; dApp plan
- * docs/plans/2026-11-13-shielded-pool-experimental.md). A `Reward` redeemer's index points into the body's withdrawals
+ * Reading a shielded-pool transaction's withdrawal redeemers the way the ledger binds them (experimental). A `Reward` redeemer's index points into the body's withdrawals
  * in the LEDGER's canonical order: the map keyed by reward account, every script credential before every key credential
- * (cardano-ledger's derived `Ord` on `Credential`), then by hash bytes; the dApp's backend RedeemerIndexer
- * (`CREDENTIAL_ORDER`) builds exactly this layout. The SDK's iteration order is never used: a body need not be
+ * (cardano-ledger's derived `Ord` on `Credential`), then by hash bytes; the notes CIP's reference
+ * implementation builds exactly this layout. The SDK's iteration order is never used: a body need not be
  * serialised canonically.
  *
  * Pure: no chrome APIs.

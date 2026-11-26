@@ -1,9 +1,9 @@
 // src/services/cip9002/cip113RevealAmountsV4.spec.ts
 //
-// The dashboard's Reveal on format-1 notes (the dApp's v4, with an issuer box; plan cip-113-private-rwa-tokens
-// docs/plans/2026-11-11-issuer-field.md, WP-48): a format-1 note is a note unit and opens with the wallet's own key,
+// The dashboard's Reveal on format-1 notes (the reference implementation's v4, with an issuer box; notes CIP §2): a format-1 note is a note unit and opens with the wallet's own key,
 // exactly like a format-0 note beside it. The box plays no part in the holder's sum. What is note-shaped but not a
-// format-1 note Gero opens is never counted. The builders are the ones of cip113RevealAmounts.spec.ts.
+// format-1 note Gero opens is never added to a total; it counts as unreadable. The builders are the ones of
+// cip113RevealAmounts.spec.ts.
 import { describe, it, expect } from 'vitest';
 import { Cardano, Serialization } from '@cardano-sdk/core';
 import { confidentialSummary, noteHoldings, tallyNotes } from './cip113RevealAmounts';
@@ -71,13 +71,15 @@ describe('Reveal counts format-1 notes', () => {
     expect(tallyNotes(noteHoldings([utxo(1, [[NOTE, 1n]], core)]), SK)[NOTE]).toMatchObject({ total: '42', opened: 1 });
   });
 
-  it('does not take a format-1 datum it cannot open (64-byte ciphertext, box at p) for a note', () => {
+  it('counts a format-1 datum it cannot open (64-byte ciphertext, box at p) as an unreadable note, never as not a note', () => {
     const sealed = sealV4ForTest(5n, PK_Y, ephemeralForTest(1), null, ISSUER_PK_Y);
     for (const datum of [
       noteDatumV4Bytes(sealed.commitment, sealed.epkY, new Uint8Array(64), sealed.box),
       noteDatumV4Bytes(sealed.commitment, sealed.epkY, sealed.ciphertext, bigintToBe32(FIELD_P)),
     ]) {
-      expect(noteHoldings([utxo(1, [[NOTE, 1n]], { cbor: hexOf(datum) })]).size).toBe(0);
+      const holdings = noteHoldings([utxo(1, [[NOTE, 1n]], { cbor: hexOf(datum) })]);
+      expect(holdings.size).toBe(1);
+      expect(tallyNotes(holdings, SK)[NOTE]).toMatchObject({ total: '0', opened: 0, unreadable: 1 });
     }
   });
 });

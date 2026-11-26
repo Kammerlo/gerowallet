@@ -1,7 +1,7 @@
 // src/services/cip9001/encryptionKeyGrantsRevision.spec.ts
 //
-// The consent revision on grants (dApp plan cip-113-private-rwa-tokens docs/plans/2026-11-12-gero-issuer-scope.md §5,
-// D2, acceptance 9). A grant records the revision of the consent wording the user saw; absent means 1, a grant given
+// The consent revision on grants (the Encryption Keys CIP, Permission: each grant records which wording it showed; the CIP-113
+// confidential notes CIP §7.3 "Consequences"). A grant records the revision of the consent wording the user saw; absent means 1, a grant given
 // before the issuer sentence existed. Every consent from now on shows that sentence, so `addGrant` writes 2.
 //  - The store: `addGrant` writes `consentRevision: 2`; `isGrant` takes the field absent or an integer >= 1 and nothing
 //    else; `recordOutputs` keeps it; revoking removes the record and its revision with it.

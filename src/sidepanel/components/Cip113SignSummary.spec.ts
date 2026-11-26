@@ -1,7 +1,6 @@
 // src/sidepanel/components/Cip113SignSummary.spec.ts
 //
-// The CIP-113 part of the side panel's signTx approval after WP-4 (plan invariants 6, 9,
-// 18, 19): the password "unlocks verification"; the panel sends CIP113_SIGN_HOLD with
+// The CIP-113 part of the side panel's signTx approval (the notes CIP §7.2 rules 5 to 9): the password "unlocks verification"; the panel sends CIP113_SIGN_HOLD with
 // {password, approvalId, pendingId} and nothing else; it shows the verified per-policy
 // figures for the user's own notes, a block with its fixed reason and a Dismiss, or an
 // ended request; it never holds witnesses and never persists the summary.
@@ -9,12 +8,31 @@
 // Vuetify is not installed on this test's Vue instance: the few Vuetify tags the component
 // uses are replaced by plain elements. Translations come from the real locale files.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { mount, type Wrapper } from '@vue/test-utils';
-import Vue from 'vue';
+import { mount, type VueWrapper } from '@vue/test-utils';
+import * as Vue from 'vue';
+import { mockGlobalProperties } from '@test/helpers/globalProperties';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 vi.mock('@/chrome/messaging', () => ({ Messaging: { sendToBackgroundFromOptions: vi.fn() } }));
+// Upstream's useTranslation reads the global vue-i18n instance (locale us). Route it to the mounted component's
+// $t/$tc, as the component's own translation did before, so the de and es doubles below reach every rendered line.
+vi.mock('@/shared/composables/useTranslation', async (importOriginal) => {
+  const { getCurrentInstance } = await import('vue');
+  const original = await importOriginal<typeof import('@/shared/composables/useTranslation')>();
+  type Translate = { $t: (key: string, params?: Record<string, unknown>) => string; $tc: (key: string, choice?: number, params?: Record<string, unknown>) => string };
+  return {
+    useTranslation: () => {
+      const proxy = getCurrentInstance()?.proxy as unknown as Translate | undefined;
+      // Outside a component's setup there is no instance: keep upstream's global translation there.
+      if (!proxy) return original.useTranslation();
+      return {
+        t: (key: string, params?: Record<string, unknown>) => proxy.$t(key, params),
+        tc: (key: string, choice?: number, params?: Record<string, unknown>) => proxy.$tc(key, choice, params),
+      };
+    },
+  };
+});
 // DAppOverlay leans on auto-imported Vue globals (unplugin-auto-import) the test runner does not
 // set up; its fiat converter is the one module that needs them at load.
 vi.mock('@/shared/composables/useCurrencyConverter', async () => {
@@ -29,14 +47,15 @@ vi.mock('@/shared/composables/useCurrencyConverter', async () => {
 });
 // BottomSheet is imported by DAppOverlay's <script setup>, which name stubs cannot reach.
 // (A render function: module mocks get the runtime-only Vue build, without the template compiler.)
-vi.mock('./BottomSheet.vue', () => ({
-  default: {
+vi.mock('./BottomSheet.vue', async () => {
+  const { h } = await import('vue');
+  return { default: {
     name: 'BottomSheet',
-    render(this: { $slots: Record<string, unknown[] | undefined>; $scopedSlots: Record<string, ((p: object) => unknown[]) | undefined> }, h: (tag: string, children: unknown[]) => unknown) {
-      return h('div', [...(this.$slots['default'] ?? []), ...(this.$scopedSlots['footer']?.({}) ?? [])]);
+    render(this: { $slots: Vue.Slots }) {
+      return h('div', [...(this.$slots['default']?.() ?? []), ...(this.$slots['footer']?.({}) ?? [])]);
     },
-  },
-}));
+  } };
+});
 // DAppOverlay's request source (the panel-lifetime hub) for the behavioural Sign-button test.
 vi.mock('../composables/useDAppOverlay', async () => {
   const { ref } = await import('vue');
@@ -96,7 +115,7 @@ const STRUCTURAL = {
   programmableOutputs: [],
   outgoing: [],
   mint: [],
-  amountsConfidential: true,
+  amountsConfidential: true as const,
 };
 
 const interpolate = (text: string, params?: Record<string, unknown>) =>
@@ -104,45 +123,44 @@ const interpolate = (text: string, params?: Record<string, unknown>) =>
 
 const stubs = {
   'v-text-field': {
-    props: ['value', 'label', 'errorMessages', 'disabled'],
-    template: '<label><span class="label">{{ label }}</span><input class="pw" :value="value" :disabled="disabled" @input="$emit(\'input\', $event.target.value)" /><span class="err">{{ errorMessages }}</span></label>',
+    props: ['modelValue', 'label', 'errorMessages', 'disabled'],
+    template: '<label><span class="label">{{ label }}</span><input class="pw" :value="modelValue" :disabled="disabled" @input="$emit(\'update:modelValue\', $event.target.value)" /><span class="err">{{ errorMessages }}</span></label>',
   },
-  'v-btn': { props: ['disabled', 'loading'], template: '<button :disabled="disabled" @click="$emit(\'click\')"><slot /></button>' },
+  'v-btn': { props: ['disabled', 'loading'], emits: ['click'], template: '<button :disabled="disabled" @click="$emit(\'click\')"><slot /></button>' },
   'v-icon': true,
 };
 
-let wrapper: Wrapper<Vue> | null = null;
+let wrapper: VueWrapper | null = null;
 function mountWith(locale = 'us', approvalId = 'approval-1', pendingId = 'pending-1') {
   const dict = DICTS[locale];
   wrapper = mount(Cip113SignSummary, {
-    propsData: { summary: STRUCTURAL, approvalId, pendingId },
-    mocks: { $t: (key: string, params?: Record<string, unknown>) => interpolate(dict[key] ?? key, params) },
-    stubs,
+    props: { summary: STRUCTURAL, approvalId, pendingId },
+    global: { config: { globalProperties: mockGlobalProperties({ $t: (key: string, params?: Record<string, unknown>) => interpolate(dict[key] ?? key, params) }) }, stubs },
   });
   return wrapper;
 }
 
 const send = vi.mocked(Messaging.sendToBackgroundFromOptions);
-async function verifyWith(w: Wrapper<Vue>, reply: unknown, password = PW) {
+async function verifyWith(w: VueWrapper, reply: unknown, password = PW) {
   send.mockResolvedValueOnce({ data: reply } as never);
   await w.find('input.pw').setValue(password);
   await w.find('button.cip113-verify').trigger('click');
   await Vue.nextTick();
   await Vue.nextTick();
 }
-const lastEmitted = (w: Wrapper<Vue>, event: string) => (w.emitted(event) ?? []).at(-1)?.[0];
+const lastEmitted = (w: VueWrapper, event: string) => (w.emitted(event) ?? []).at(-1)?.[0];
 
 beforeEach(() => {
   send.mockReset();
   storageSet.mockReset();
 });
 afterEach(() => {
-  wrapper?.destroy();
+  wrapper?.unmount();
   wrapper = null;
 });
 
 describe('Cip113SignSummary: verification', () => {
-  it('the password field says it unlocks verification (inv. 6)', () => {
+  it('the password field says it unlocks verification', () => {
     const w = mountWith();
     expect(w.find('.label').text()).toBe(us['cip113Sign.passwordUnlocksVerification']);
     expect(us['cip113Sign.passwordUnlocksVerification']).toMatch(/unlocks verification/);
@@ -181,12 +199,12 @@ describe('Cip113SignSummary: verification', () => {
       // Full ids side by side: a lookalike cannot pass for the spent policy.
       expect(lines.at(0).text()).toContain(P);
       expect(lines.at(1).text()).toContain(J);
-      w.destroy();
+      w.unmount();
       wrapper = null;
     }
   });
 
-  it('a block shows its fixed reason and a Dismiss; it never yields a hold id (inv. 18)', async () => {
+  it('a block shows its fixed reason and a Dismiss; it never yields a hold id', async () => {
     const w = mountWith();
     await verifyWith(w, { blocked: 'change-unreadable' });
     expect(lastEmitted(w, 'phase')).toBe('blocked');
@@ -239,18 +257,18 @@ describe('Cip113SignSummary: verification', () => {
     expect(w.text()).not.toContain(interpolate(us['cip113Sign.verifiedDrop'], { policy: P, amount: '60' }));
   });
 
-  it('never persists the summary, and drops its listener when closed (inv. 19)', async () => {
+  it('never persists the summary, and drops its listener when closed', async () => {
     const w = mountWith();
     expect(listeners.size).toBe(1);
     await verifyWith(w, { holdId: HOLD, verifiedSummary: { lines: [{ policyId: P, plbHash: PLB, delta: '-60' }] } });
     expect(storageSet).not.toHaveBeenCalled();
-    w.destroy();
+    w.unmount();
     wrapper = null;
     expect(listeners.size).toBe(0);
   });
 });
 
-describe('wording (inv. 9)', () => {
+describe('wording', () => {
   const NEW_KEYS = [
     'cip113Sign.passwordUnlocksVerification', 'cip113Sign.verify', 'cip113Sign.verifying', 'cip113Sign.verifiedTitle',
     'cip113Sign.verifiedDrop', 'cip113Sign.verifiedRise', 'cip113Sign.verifiedUnchanged', 'cip113Sign.verifiedUnknown',
@@ -317,7 +335,7 @@ describe('wording (inv. 9)', () => {
       const w = mountWith(locale);
       await verifyWith(w, { holdId: HOLD, verifiedSummary: { lines: [{ policyId: P, plbHash: PLB, delta: '-60' }] } });
       expect(w.text()).toContain(interpolate(DICTS[locale]['cip113Sign.verifiedDrop'], { policy: P, amount: '60' }));
-      w.destroy();
+      w.unmount();
       wrapper = null;
     }
   });
@@ -346,14 +364,16 @@ describe('S3: DAppOverlay Sign button (behavioural)', () => {
     (WalletStore.state as unknown as Record<string, unknown>)['loggedWallet'] = { id: 7, type: 'Normal', chain: 'Cardano', network: 'Preview', encryptionMethod: 'password', baseAddress: address };
 
     const overlay = mount(DAppOverlay, {
-      mocks: { $t: (key: string) => key, $tc: (key: string) => key },
-      stubs: {
-        ...stubs,
-        'v-checkbox': { props: ['inputValue', 'label'], model: { prop: 'inputValue', event: 'change' }, template: '<input type="checkbox" class="ack" :checked="inputValue" @change="$emit(\'change\', $event.target.checked)" />' },
+      global: {
+        config: { globalProperties: mockGlobalProperties({ $t: (key: string) => key, $tc: (key: string) => key }) },
+        stubs: {
+          ...stubs,
+          'v-checkbox': { props: ['modelValue', 'label'], emits: ['update:modelValue'], template: '<input type="checkbox" class="ack" :checked="modelValue" @change="$emit(\'update:modelValue\', $event.target.checked)" />' },
+        },
       },
     });
     const signButton = () => overlay.findAll('button').filter((b) => b.text() === 'miniGero.sign').at(0);
-    const isDisabled = () => signButton().attributes('disabled') === 'disabled';
+    const isDisabled = () => signButton().attributes('disabled') !== undefined;
     let seqId = 0;
     const setRequest = async (outgoing: unknown[] = []) => {
       seqId += 1;
@@ -423,7 +443,7 @@ describe('S3: DAppOverlay Sign button (behavioural)', () => {
       await setRequest([{ unit: `${P}01`, quantity: '1', destination: 'foreign-owner', address: 'addr_test1x' }]);
       await verifyNow(held);
       expect(isDisabled()).toBe(true);
-      await overlay.find('input.ack').setChecked(true);
+      await overlay.find('input.ack').setValue(true);
       await settle();
       expect(isDisabled()).toBe(false);
       // A wipe announced by the background locks it again.
@@ -433,7 +453,7 @@ describe('S3: DAppOverlay Sign button (behavioural)', () => {
       await tryToSign();
       expect(approve).not.toHaveBeenCalled();
     } finally {
-      overlay.destroy();
+      overlay.unmount();
       request.value = null;
       (WalletStore.state as unknown as Record<string, unknown>)['loggedWallet'] = null;
     }

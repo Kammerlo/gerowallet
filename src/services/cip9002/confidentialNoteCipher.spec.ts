@@ -2,7 +2,7 @@
 //
 // Gero's v2 note cipher must be byte-identical to the dApp's (frontend noteCipher.ts) and to the
 // circuit. Pinned here against the dApp's own vectors (cip113NoteCipher.vectors.json, from
-// zk/scripts/vectors_v2.mjs) and the Poseidon reference output (poseidon_bls12381_t3.json).
+// the notes CIP's reference implementation) and the Poseidon reference output (poseidon_bls12381_t3.json).
 import { describe, it, expect } from 'vitest';
 import { hexToBytes } from '@noble/hashes/utils.js';
 import {

@@ -2,7 +2,7 @@
 //
 // The purposes the encryption-keys extension answers come from one composition point (encryptionKeyPurposes.ts for the
 // background, encryptionKeyPurposeInfo.ts for the dashboard), never from a table inside the generic request flow
-// (dApp plan cip-113-private-rwa-tokens docs/plans/2026-11-04-gero-numbered-extensions.md, test G):
+// (the Encryption Keys CIP, purposes):
 //  - a purpose the deps do not supply is Refused, before any prompt, so a missing registration fails closed;
 //  - a name that is an Object.prototype property is Refused too, not an internal error;
 //  - the composition maps `viewing`, and the background and the dashboard read it from there.

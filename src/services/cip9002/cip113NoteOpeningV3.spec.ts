@@ -1,6 +1,6 @@
 // src/chrome/cip113NoteOpeningV3.spec.ts
 //
-// Transfer v3 notes (dApp plan cip-113-private-rwa-tokens docs/plans/2026-10-26-gero-v3-notes.md): Ct0 is 8 bytes on
+// Transfer v3 notes (notes CIP §5.1 and §5.2): Ct0 is 8 bytes on
 // every output but a transfer's last, whose ciphertext is Ct0 ‖ Ct1 (40 bytes); the keystream tag is
 // "cnote-note-ct-v3". Gero must open every output of the dApp's proved vectors exactly as the dApp seals it, and
 // must still refuse anything that does not re-commit byte for byte. v2 notes (64 bytes) keep opening as before.

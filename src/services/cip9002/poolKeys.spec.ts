@@ -1,8 +1,8 @@
 // src/services/cip9002/poolKeys.spec.ts
 //
 // The shielded pool's keys, hashes, messages and Schnorr signature against the vectors the dApp's circuits are tested
-// with (pool_vectors.json, written by the dApp's zk/scripts/pool/gen_pool_vectors.mjs from pool.mjs; copied verbatim),
-// and the derivation from role-6 key material (WP-87/88).
+// with (pool_vectors.json, written by the pool reference implementation; copied verbatim),
+// and the derivation from role-6 key material.
 import { describe, it, expect } from 'vitest';
 import { hkdf } from '@noble/hashes/hkdf.js';
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -102,7 +102,7 @@ describe('pool keys: derivation from role-6 key material', () => {
   const material = Uint8Array.from({ length: 64 }, (_, i) => (i * 37 + 11) & 0xff);
   const okm = (info: string) => beToBigint(hkdf(sha256, material, undefined, new TextEncoder().encode(info), 64));
 
-  it('uses the plan\'s HKDF info labels, per networkId', () => {
+  it('uses the documented HKDF info labels, per networkId', () => {
     expect(poolSpendInfo(0)).toBe('cip????/pool/spend/jubjub/net0/v1');
     expect(poolSpendInfo(1)).toBe('cip????/pool/spend/jubjub/net1/v1');
     expect(poolNullifierInfo(0)).toBe('cip????/pool/nullifier/net0/v1');
@@ -151,7 +151,7 @@ describe('pool keys: derivation from role-6 key material', () => {
   });
 });
 
-describe('pool network gate (WP-89)', () => {
+describe('pool network gate', () => {
   it('ships Preprod only', () => {
     expect([...CIP113_POOL_NETWORKS]).toEqual([Network.PREPROD]);
   });

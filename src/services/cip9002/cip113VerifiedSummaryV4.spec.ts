@@ -1,8 +1,7 @@
 // src/services/cip9002/cip113VerifiedSummaryV4.spec.ts
 //
-// The signing summary on format-1 notes (the dApp's v4, with an issuer box; plan cip-113-private-rwa-tokens
-// docs/plans/2026-11-11-issuer-field.md, WP-48). The wallet's own spent and change notes in format 1 are verified
-// exactly as in format 0: counted when a key opens them (inv. 7), refusing or blocking when none does (inv. 11, 12).
+// The signing summary on format-1 notes (the reference implementation's v4, with an issuer box; notes CIP §5.5 and §7.2). The wallet's own spent and change notes in format 1 are verified
+// exactly as in format 0: counted when a key opens them, refusing or blocking when none does (the notes CIP §7.2 rules 5 and 6).
 // A note-shaped format-1 datum Gero cannot open still blocks. Every case runs on an 8-byte and a 40-byte note. The
 // builders are the ones of cip113VerifiedSummaryV3.spec.ts.
 import { describe, it, expect } from 'vitest';
@@ -123,12 +122,12 @@ describe('the signing summary on format-1 notes', () => {
         expect(linesOf(verify(transferV4(width, { inForm: 'body' })))).toEqual([{ policyId: P, plbHash: PLB, delta: '-60' }]);
       });
 
-      it('own format-1 change no key opens, in a policy with no spent note, blocks (inv. 12)', () => {
+      it('own format-1 change no key opens, in a policy with no spent note, blocks (the notes CIP §7.2 rule 11)', () => {
         expect(verify(transferV4(width, { changeSk: STRANGER, changePolicy: J }))).toEqual({ ok: false, blocked: 'change-unreadable' });
         expect(verify(transferV4(width, { changeLie: 41n, changePolicy: J }))).toEqual({ ok: false, blocked: 'change-unreadable' });
       });
 
-      it('an own spent format-1 note no key opens refuses (inv. 11)', () => {
+      it('an own spent format-1 note no key opens refuses (the notes CIP §7.2 rule 5)', () => {
         expect(verify(transferV4(width, { inSk: STRANGER }))).toEqual({ ok: false, blocked: 'own-input-unreadable' });
       });
 

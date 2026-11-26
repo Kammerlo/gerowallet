@@ -1,7 +1,7 @@
 // src/services/cip9002/productionPathShapes.spec.ts
 //
-// WP-119 (dApp plan cip-113-private-rwa-tokens docs/plans/2026-11-23-production-path.md): the note transactions of the
-// production path, which Gero must keep signing and opening:
+// The note transactions of the current
+// transfer-logic design, which Gero must keep signing and opening:
 //  1. every transaction that creates notes also withdraws 0 from the proof checker `transfer_proof_logic` (a script
 //     credential, the same for every token; redeemer: the list of ProofEntry{publics, pi_a, pi_b, pi_c}), and it may
 //     create up to 8 notes, so the sign gate must count neither withdrawals nor outputs;
@@ -110,7 +110,7 @@ function send(count: number, balancingOwners: Array<{ stake: string; sk: Uint8Ar
   return { tx, source, notes };
 }
 
-describe('1. the sign gate takes the checker\'s withdrawal and 5 to 8 new notes (WP-119)', () => {
+describe('1. the sign gate takes the checker\'s withdrawal and 5 to 8 new notes', () => {
   it('passes the gate with the checker withdrawal and eight (or five) note outputs', async () => {
     for (const count of [5, 8]) {
       const { tx, source } = send(count, [{ stake: CAROL_STAKE, sk: SK_CAROL, v: 40n }]);
@@ -132,7 +132,7 @@ describe('1. the sign gate takes the checker\'s withdrawal and 5 to 8 new notes 
   });
 });
 
-describe('2. several 40-byte balancing notes in one transaction open, each to its own owner (WP-119)', () => {
+describe('2. several 40-byte balancing notes in one transaction open, each to its own owner', () => {
   it('opens the balancing note of each group (outputs 3 and 7) with its own owner\'s key, and with no other', () => {
     const { tx, notes } = send(8, [{ stake: CAROL_STAKE, sk: SK_CAROL, v: 40n }, { stake: OWN_STAKE, sk: SK_ME, v: 25n }]);
     const hex = cborOf(tx);

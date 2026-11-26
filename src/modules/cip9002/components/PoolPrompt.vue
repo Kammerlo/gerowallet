@@ -32,8 +32,8 @@
         <div class="grey--text text-caption">{{ $t('pool.validUntil', { time: time(payload.summary.validUntil) }) }}</div>
       </div>
       <div class="d-flex justify-space-between">
-        <v-btn outlined rounded dark class="pool-decline" @click="decline">{{ $t('pool.decline') }}</v-btn>
-        <v-btn class="geroButton pool-sign" rounded depressed @click="emit('approve', { confirmed: true })">{{ $t('pool.sign') }}</v-btn>
+        <v-btn variant="outlined" rounded theme="dark" class="pool-decline" @click="decline">{{ $t('pool.decline') }}</v-btn>
+        <v-btn class="geroButton pool-sign" rounded variant="flat" @click="emit('approve', { confirmed: true })">{{ $t('pool.sign') }}</v-btn>
       </div>
     </template>
 
@@ -52,15 +52,15 @@
         v-model="password"
         :type="showPassword ? 'text' : 'password'"
         :label="$t('miniGero.spendingPassword')"
-        :append-icon="showPassword ? 'mdi-eye' : 'mdi-eye-off'"
+        :append-inner-icon="showPassword ? 'mdi-eye' : 'mdi-eye-off'"
         :error-messages="error"
-        outlined dense dark
-        @click:append="showPassword = !showPassword"
+        variant="outlined" density="compact" theme="dark"
+        @click:append-inner="showPassword = !showPassword"
         @keyup.enter="submit"
       />
       <div class="d-flex justify-space-between">
-        <v-btn outlined rounded dark class="pool-decline" @click="decline">{{ $t('pool.decline') }}</v-btn>
-        <v-btn class="geroButton pool-submit" rounded depressed :loading="busy" :disabled="!password" @click="submit">
+        <v-btn variant="outlined" rounded theme="dark" class="pool-decline" @click="decline">{{ $t('pool.decline') }}</v-btn>
+        <v-btn class="geroButton pool-submit" rounded variant="flat" :loading="busy" :disabled="!password" @click="submit">
           {{ payload.op === 'provingKey' && payload.consent ? $t('pool.allow') : $t('pool.unlock') }}
         </v-btn>
       </div>
@@ -71,7 +71,7 @@
 <script setup lang="ts">
 /**
  * Side-panel prompts of the shielded pool (experimental; services/cip9002/poolRequest.ts):
- *  - `provingKey`: `cip9001.getPoolProvingKey`'s consent (no grant yet) or password prompt;
+ *  - `provingKey`: `cip9002.getPoolProvingKey`'s consent (no grant yet) or password prompt;
  *  - `spendUnlock`: `cip9002.signPoolSpend`'s first step, the password that lets the background check the statement
  *    against the wallet's own keys;
  *  - `spendConfirm`: the verified summary the background computed; Sign releases the signature, Decline drops it.

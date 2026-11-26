@@ -6,7 +6,7 @@
 //
 // Software wallets (password, PassKey, Google), and the hardware wallets listed in
 // CIP113_SEND_HARDWARE_WALLET_TYPES (empty until each device has passed a preprod run).
-// Preprod and preview only (decision 11).
+// Preprod and preview only (mainnet has no reviewed transfer logic).
 
 import { Cardano } from '@cardano-sdk/core';
 import type { Keys } from '@/models/types';

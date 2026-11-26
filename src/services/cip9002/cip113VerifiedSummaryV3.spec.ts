@@ -1,8 +1,8 @@
 // src/chrome/cip113VerifiedSummaryV3.spec.ts
 //
-// The signing summary on transfer-v3 notes (dApp plan cip-113-private-rwa-tokens docs/plans/2026-10-26-gero-v3-notes.md).
+// The signing summary on transfer-v3 notes (the notes CIP §7.2 rules 5 to 11, v3 formats §5.1 and §5.2).
 // Before v3 support an own 8- or 40-byte output or input was "not a note" to Gero; now it is a note: counted when a key
-// opens it (inv. 7), blocking when none does (inv. 11, 12). Every case runs on an 8-byte (ordinary) and a 40-byte
+// opens it, blocking or refusing when none does (the notes CIP §7.2 rules 5 and 6). Every case runs on an 8-byte (ordinary) and a 40-byte
 // (balancing) note. The builders are the ones of cip113VerifiedSummary.spec.ts.
 import { describe, it, expect } from 'vitest';
 import { Cardano, Serialization } from '@cardano-sdk/core';
@@ -141,12 +141,12 @@ describe('the signing summary on v3 notes', () => {
         expect(linesOf(verify(transferV3(width)))).toEqual([{ policyId: P, plbHash: PLB, delta: '-60' }]);
       });
 
-      it('own v3 change no key opens, in a policy with NO spent note, blocks (inv. 12)', () => {
+      it('own v3 change no key opens, in a policy with NO spent note, blocks (the notes CIP §7.2 rule 11)', () => {
         expect(verify(transferV3(width, { changeSk: STRANGER, changePolicy: J }))).toEqual({ ok: false, blocked: 'change-unreadable' });
         expect(verify(transferV3(width, { changeLie: 41n, changePolicy: J }))).toEqual({ ok: false, blocked: 'change-unreadable' });
       });
 
-      it('an own spent v3 note no key opens refuses (inv. 11)', () => {
+      it('an own spent v3 note no key opens refuses (the notes CIP §7.2 rule 5)', () => {
         expect(verify(transferV3(width, { inSk: STRANGER }))).toEqual({ ok: false, blocked: 'own-input-unreadable' });
       });
 

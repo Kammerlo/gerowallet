@@ -1,6 +1,6 @@
 // src/services/cip9002/poolStatement.spec.ts
 //
-// signPoolSpend's checks (WP-88): Gero recomputes leaves, nullifiers and m from the statement's openings; a recipient's
+// signPoolSpend's checks: Gero recomputes leaves, nullifiers and m from the statement's openings; a recipient's
 // Join is read from Gero's own provider (hash-checked, valid, the pool's state with datum[0] = poolId, a redeemer naming
 // the output's owner and pkEncY); a join is for the wallet's own stake key with its own pkEnc; an exit to itself must
 // open with its own viewing key to exactly v. Every mismatch is a refusal, and nothing is signed.
@@ -298,7 +298,7 @@ describe('signPoolSpend: a Join is bound to the pool\'s init transaction', () =>
   });
 });
 
-// ── decoy redeemers in a Join (review finding 1) ────────────────────────────
+// ── decoy redeemers in a Join ────────────────────────────
 
 const mallory = poolKeysFromSecrets(0x7777n, 0x8888n);
 const MALLORY_STAKE = 'e5'.repeat(28);

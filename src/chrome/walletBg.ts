@@ -50,7 +50,7 @@ import {
   submitTx as submitTxFn,
   toStakeAddress,
 } from '@/chrome/serialization';
-import { cip113HeldTxGuard, cip113RelaxationRefusal, type Cip113SignContext } from '@/services/cip9002/cip113SignGate';
+import { cip113HeldTxGuard, cip113RelaxationRefusal, ownNoteUtxos, type Cip113SignContext } from '@/services/cip9002/cip113SignGate';
 import { lookupOwnSignedOutputs, ownSignedOutputsScope, withOwnSignedOutputs } from '@/services/cip9002/ownSignedOutputs';
 import { encryptionNetworkIdFor, ROLE_CONFIDENTIAL_VIEWING, viewingScalarFromKeyMaterial, withViewingScalarFor } from '@/services/cip9001/encryptionKeys';
 import { poolKeysFromSecrets, poolSecretsFromKeyMaterial } from '@/services/cip9002/poolKeys';
@@ -760,8 +760,8 @@ export class WalletBg {
     }
 
     // Confidential notes: a count and an out-ref digest per note unit (public data, no key), so the dashboard can
-    // offer Reveal and tell a revealed figure from a stale one. noteHoldings() never throws.
-    const confidential = confidentialSummary(noteHoldings(this.programmableUtxos));
+    // offer Reveal and tell a revealed figure from a stale one. Own notes only (stake key). noteHoldings() never throws.
+    const confidential = confidentialSummary(noteHoldings(ownNoteUtxos(this.programmableUtxos, { plbHashes: this.programmableBaseScriptHashes(), ownStakeKeyHash: ownStake })));
 
     // resolveAsset() handles CIP-68 labels 222/333, so metadata resolves for free.
     // Every token here stays locked (isProgrammable), but only a policy the CIP-113 registry
@@ -938,6 +938,9 @@ export class WalletBg {
    * the key set a caller passes to signTx.
    */
   cip113SignContext(): Cip113SignContext | null {
+    // Confidential notes run on account 0 only (their keys derive from it); elsewhere no context, so a CIP-113 input
+    // is refused at the signing entry.
+    if (this.accountIndex !== 0) return null;
     const plbHashes = this.programmableBaseScriptHashes();
     if (plbHashes.size === 0) return null;
     let ownStakeKeyHash: string | null = null;
@@ -946,6 +949,19 @@ export class WalletBg {
     } catch (e) {
       debugLog('CIP-113: could not derive stake credential', e);
     }
+    // Every payment key the hold-path signer can witness (holdPathKeys → resolvePathsForMissingAddresses): the synced
+    // range (its used addresses lie within credentialRange) plus the BIP44_SCAN_SIZE gap the signer scans past the last
+    // used one. A key outside this set would make a PLB input under it neither payment-key-owned nor own, yet signable.
+    let ownPaymentKeyHashes: Set<string>;
+    if (this.type === WalletType.Watch) {
+      ownPaymentKeyHashes = new Set(this.derivePaymentCredentials());
+    } else {
+      ownPaymentKeyHashes = new Set();
+      for (let i = 0; i < this.credentialRange + BIP44_SCAN_SIZE; i++) {
+        ownPaymentKeyHashes.add(getPaymentKeyExternal(this.publicKey, i).hash().hex());
+        ownPaymentKeyHashes.add(getPaymentKeyInternal(this.publicKey, i).hash().hex());
+      }
+    }
     return {
       walletId: this.id,
       network: this.network,
@@ -953,7 +969,7 @@ export class WalletBg {
       encryptionMethod: this.encryptionMethod,
       plbHashes,
       ownStakeKeyHash,
-      ownPaymentKeyHashes: new Set(this.derivePaymentCredentials()),
+      ownPaymentKeyHashes,
     };
   }
 
@@ -1902,7 +1918,7 @@ export class WalletBg {
    * dropped when this returns and is never cached on the instance.
    */
   async withConfidentialViewingRoot<T>(password: string, use: (rootKey: Bip32PrivateKey) => T): Promise<T> {
-    if (this.encryptionMethod === 'prf' || this.encryptionMethod === 'mpc') {
+    if (this.encryptionMethod === 'prf' || this.encryptionMethod === 'mpc' || this.accountIndex !== 0) {
       throw new Error('This wallet cannot derive a confidential viewing key');
     }
     const rootKey = await this.decryptRootPrivateKey(password);
@@ -1924,7 +1940,8 @@ export class WalletBg {
    * and return the per-unit aggregates only. The scalar is wiped by withViewingScalarFor; nothing is cached on the instance.
    */
   async revealConfidentialAmounts(password: string): Promise<Record<string, NoteUnitTally>> {
-    const holdings = noteHoldings(this.programmableUtxos);
+    if (this.accountIndex !== 0) throw new Error('Confidential amounts are available on account 0 only');
+    const holdings = noteHoldings(ownNoteUtxos(this.programmableUtxos, { plbHashes: this.programmableBaseScriptHashes(), ownStakeKeyHash: this.ownStakeCredential() }));
     const networkId = this.encryptionNetworkId();
     return this.withConfidentialViewingRoot(password, (rootKey) =>
       withViewingScalarFor(rootKey, 0, 0, networkId, (scalar) => tallyNotes(holdings, scalar)));
@@ -2959,8 +2976,12 @@ export class WalletBg {
     const synced = this.holdPathUtxos();
     const scope = ownSignedOutputsScope(this.cip113SignContext());
     const ownSigned = scope ? await lookupOwnSignedOutputs(scope, tx?.body?.inputs ?? []) : new Map<string, Cardano.TxOut>();
-    // Own-signed outputs that sit at an address beyond the synced ones still need a path.
-    const keys = this.holdPathKeys([...synced.map(([, o]) => String(o.address)), ...[...ownSigned.values()].map((o) => String(o.address))]);
+    // Own-signed outputs that sit at an address beyond the synced ones still need a path. Only those under a payment key
+    // of the synced range may extend the signer's scan, so it ends at most BIP44_SCAN_SIZE past credentialRange: inside
+    // cip113SignContext().ownPaymentKeyHashes, never at a key the context does not know. One farther out is not witnessed.
+    const syncedRange = new Set(this.derivePaymentCredentials());
+    const ownSignedAddresses = [...ownSigned.values()].map((o) => String(o.address)).filter((a) => syncedRange.has(paymentKeyHash(a) ?? ''));
+    const keys = this.holdPathKeys([...synced.map(([, o]) => String(o.address)), ...ownSignedAddresses]);
     const utxos = scope ? withOwnSignedOutputs(synced, tx, ownSigned, scope.ownPaymentKeyHashes, keys) : synced;
     return this.signTx(tx, password, utxos, keys, undefined, undefined, { cip113HoldPath: authorize });
   }

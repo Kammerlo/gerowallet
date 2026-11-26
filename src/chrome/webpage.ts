@@ -1,4 +1,4 @@
-import { METHOD, BITCOIN_METHOD } from '@/chrome/config';
+import { METHOD, BITCOIN_METHOD, TxSignError } from '@/chrome/config';
 import { Messaging } from '@/chrome/messaging';
 import { DataSignature, Paginate } from '@/models/types';
 import { Cardano as CardanoCore } from '@cardano-sdk/core';
@@ -53,11 +53,17 @@ export const signTx = async (tx: string, partialSign: boolean = false): Promise<
   return result['data'];
 };
 
-/** `api.cip9002.signTx`: signTx under the CIP-113 notes' signing rules (example CIP number 9002). */
+/**
+ * `api.cip9002.signTx`: signTx under the CIP-113 notes' signing rules (example CIP number 9002). A decline, an expired
+ * approval and a block after the password reach the page as `'user_rejected'` and reject with CIP-30 `TxSignError`
+ * code 2 (UserDeclined), as the notes CIP's "Errors of signTx" says; any other rejection passes through unchanged.
+ */
 export const cip9002SignTx = async (tx: string, partialSign: boolean = false): Promise<string> => {
   const result = await Messaging.sendToContent({
     method: METHOD.cip9002SignTx,
     data: { tx, partialSign, userGesture: navigator.userActivation?.isActive },
+  }).catch((error: unknown) => {
+    throw error === 'user_rejected' ? { ...TxSignError.UserDeclined } : error;
   });
   return result['data'];
 };
@@ -79,6 +85,14 @@ export interface PublicKeyInfo {
   accountIndex: number;
   generation: number;
   path: string;
+  /** What the wallet does for this purpose (the CIP's Capabilities; services/cip9001/encryptionKeysRequest.ts). */
+  capabilities: {
+    schemes: string[];
+    scoping: boolean;
+    confirming: boolean;
+    secondReader: boolean;
+    maxBatch: number;
+  };
 }
 
 export interface EcdhRequest {

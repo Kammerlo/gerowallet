@@ -5,8 +5,9 @@
 // unreadable count; a stale reveal hides again; a watch wallet keeps today's plain row. Vuetify tags are stubbed and the
 // market/price/Midnight sources are mocked: only the confidential wiring is under test.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { mount, type Wrapper } from '@vue/test-utils';
-import Vue from 'vue';
+import { mount, type VueWrapper } from '@vue/test-utils';
+import * as Vue from 'vue';
+import { mockGlobalProperties } from '@test/helpers/globalProperties';
 
 vi.mock('@/chrome/messaging', () => ({ Messaging: { sendToBackgroundFromOptions: vi.fn() } }));
 vi.mock('@/modules/market/composables/useMarketData', async () => {
@@ -22,9 +23,10 @@ vi.mock('@/stores/midnightStore', () => ({ midnightStore: {} }));
 vi.mock('@/chains/midnight/midnightTokenBalances', () => ({ midnightTokenBalances: () => [] }));
 vi.mock('@/chains/midnight/midnightTokenRegistry', () => ({ midnightTokenMeta: () => null }));
 vi.mock('@/assets/svg/midnight.svg', () => ({ default: '' }));
-vi.mock('@/modules/cip9002/components/ConfidentialRevealDialog.vue', () => ({
-  default: { name: 'ConfidentialRevealDialog', props: ['value'], render(h: (tag: string, data: object) => unknown) { return h('div', { class: (this as { value?: boolean }).value ? 'reveal-dialog open' : 'reveal-dialog' }); } },
-}));
+vi.mock('@/modules/cip9002/components/ConfidentialRevealDialog.vue', async () => {
+  const { h } = await import('vue');
+  return { default: { name: 'ConfidentialRevealDialog', props: ['modelValue'], render() { return h('div', { class: (this as { modelValue?: boolean }).modelValue ? 'reveal-dialog open' : 'reveal-dialog' }); } } };
+});
 
 // @ts-ignore — tsconfig has no `*.vue` module shim (see SupportAuthPrompt.spec.ts).
 import TokenList from './TokenList.vue';
@@ -45,19 +47,22 @@ function setStore(type = 'Normal', digest = 'd1') {
   walletStore.tokens = {};
   walletStore.config = { hideBalances: false };
   walletStore.programmableTokens = {
-    [UNIT]: { unit: UNIT, name: 'note', quantity: '3', metadata: { decimals: 2 }, isProgrammable: true, confidentialNotes: 3, confidentialRefsDigest: digest },
+    // cip113Registered: upstream lists an unverified programmable token only when the CIP-113 registry knows it.
+    [UNIT]: { unit: UNIT, name: 'note', quantity: '3', metadata: { decimals: 2 }, isProgrammable: true, cip113Registered: true, confidentialNotes: 3, confidentialRefsDigest: digest },
   };
 }
 
-let wrapper: Wrapper<Vue> | null = null;
+let wrapper: VueWrapper | null = null;
 function mountList() {
   wrapper = mount(TokenList, {
-    mocks: { $t: (key: string, params?: Record<string, unknown>) => interpolate(dict[key] ?? key, params) },
-    stubs: { 'v-avatar': true, 'v-icon': true, 'v-tooltip': true },
+    global: {
+      config: { globalProperties: mockGlobalProperties({ $t: (key: string, params?: Record<string, unknown>) => interpolate(dict[key] ?? key, params) }) },
+      stubs: { 'v-avatar': true, 'v-icon': true, 'v-tooltip': true },
+    },
   });
   return wrapper;
 }
-const amountText = (w: Wrapper<Vue>) => w.findAll('.token-amount').wrappers.map((x) => x.text()).join(' | ');
+const amountText = (w: VueWrapper) => w.findAll('.token-amount').map((x) => x.text()).join(' | ');
 
 beforeEach(() => {
   send.mockReset();
@@ -65,7 +70,7 @@ beforeEach(() => {
   clearReveal();
 });
 afterEach(() => {
-  wrapper?.destroy();
+  wrapper?.unmount();
   wrapper = null;
 });
 

@@ -1,7 +1,6 @@
 /**
- * The Confidential Note Token's note cipher, as the wallet needs it — v2 (dApp plan
- * cip-113-private-rwa-tokens `docs/plans/2026-10-19-verifiable-note-encryption.md`) and v3
- * (`docs/plans/2026-10-24-multi-input-multi-output-send.md`; Gero's side: `docs/plans/2026-10-26-gero-v3-notes.md`):
+ * The Confidential Note Token's note cipher, as the wallet needs it — v2 and v3 (multi-input
+ * multi-output sends; notes CIP §3 and §5):
  *
  *   viewing key   sk ∈ [1, n), PK = sk·G on Jubjub, published as PK.y (32 bytes, big-endian)
  *   a note        Epk = e·G (its y in the datum), S = e·PK, (k0, k1) = Poseidon(DS, S.y, Epk.y)[1..2],
@@ -16,13 +15,13 @@
  * (balancing) note, which also carries Ct1 = r + k1 mod p (Ct0 ‖ Ct1, 40 bytes). The opening is in
  * cip113NoteOpening.ts#openNote.
  *
- * Format 1 (the dApp's v4, `docs/plans/2026-11-11-issuer-field.md`) keeps the v3 ciphertext and adds an issuer box,
+ * Format 1 (the reference implementation's v4) keeps the v3 ciphertext and adds an issuer box,
  * S.y sealed under the same e to the token's issuer key PK_I: box = S.y + Poseidon([DS_I, y(e·PK_I), Epk.y])[1] mod p,
  * DS_I = "cnote-issuer-box". The issuer's key agreement y(sk_I·Epk) = y(e·PK_I) removes the pad (`openIssuerBox`).
  *
  * Only y coordinates cross any boundary: sk·(±Epk) has the same y, so the sign of x never matters.
- * Byte-identical to the dApp's `frontend/src/lib/noteCipher.ts` and `poseidon.ts`; the shared vectors
- * (`cip113NoteCipher.vectors.json`, written by the dApp's `zk/scripts/vectors_v2.mjs`) pin it, and the
+ * Byte-identical to the notes CIP's reference implementation; the shared vectors
+ * (`cip113NoteCipher.vectors.json`) pin it, and the
  * Poseidon parameters (`poseidon_bls12381_t3.json`, ZeroJ's `PoseidonParamsBLS12_381T3`) are the same
  * file the circuit's template was generated from.
  *

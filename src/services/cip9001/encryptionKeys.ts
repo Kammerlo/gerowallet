@@ -10,7 +10,7 @@
  * number, the tag and every key change. The wallet never returns a secret, and there is deliberately no export call.
  * Confidential CIP-113 notes: a dApp asks for `S.y = y(sk · Epk)` per note and opens the note itself; what a note
  * `ref` is and which notes are the wallet's own is the notes' purpose definition (services/cip9002/viewingPurpose.ts,
- * plugged in through the purpose table). Byte-identical to the dApp's `frontend/src/lib/encryptionKeys.ts`; the shared vectors
+ * plugged in through the purpose table). Byte-identical to the notes CIP's reference implementation; the shared vectors
  * (`encryptionKeys.vectors.json`) pin both.
  *
  * Key hygiene: everything here takes the root key, derives, uses and wipes in one
@@ -89,6 +89,11 @@ export interface PurposeDefinition extends PurposeInfo {
   confirm?(requests: readonly PurposeRequest[], answers: readonly string[]): string | null;
   /** After `scope` accepted the batch: the consent revision this batch needs (1 = any grant). Synchronous. */
   consentRevision?(requests: readonly PurposeRequest[]): number;
+  /** The registered scheme ids this purpose scopes (and confirms, with `confirm`); reported in `getPublicKey`'s
+   * capabilities (encryptionKeysRequest.ts#capabilitiesFor). */
+  schemes?: readonly string[];
+  /** Whether `scope` and `confirm` also answer for outputs sealed to the account as a second reader. */
+  secondReader?: boolean;
 }
 
 const NAME = /^[a-z0-9-]+$/;

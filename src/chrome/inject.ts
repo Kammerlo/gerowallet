@@ -126,16 +126,15 @@ const geroCardanoProvider = {
         getPublicKey: (key: KeySelector) => encryptionKeysGetPublicKey(key),
         ecdh: (request: EcdhRequest, key: KeySelector) => encryptionKeysEcdh(request, key),
         ecdhBatch: (requests: EcdhRequest[], key: KeySelector) => encryptionKeysEcdhBatch(requests, key),
-        // The shielded pool (experimental, Preprod only): the proving key, never the spending key
-        // (src/services/cip9002/poolRequest.ts).
-        getPoolProvingKey: (key?: { accountIndex?: number; generation?: number }) => cip9001GetPoolProvingKey(key),
       });
       // 9002: the CIP-113 confidential notes profile — signTx under the notes' signing
       // rules. The base signTx (and cip95.signTx) refuse note spends.
       attachExtension(9002, {
         signTx: (tx: string, partialSign: boolean) => cip9002SignTx(tx, partialSign),
-        // The shielded pool: Gero checks the statement itself and signs with the spending key.
+        // The shielded pool (experimental, Preprod only; src/services/cip9002/poolRequest.ts): Gero checks the
+        // statement itself and signs with the spending key; the page gets the proving key, never the spending key.
         signPoolSpend: (statement: unknown) => cip9002SignPoolSpend(statement),
+        getPoolProvingKey: (key?: { accountIndex?: number; generation?: number }) => cip9001GetPoolProvingKey(key),
       });
 
       return cip30

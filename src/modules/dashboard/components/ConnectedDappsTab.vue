@@ -34,19 +34,19 @@
         <span class="text-body-2">{{ $t('confidentialViewing.grantsTitle') }}</span>
       </v-card-title>
       <v-card-text class="px-0">
-        <v-list dense class="transparent">
+        <v-list density="compact" class="transparent">
           <v-list-item v-for="grant in viewingGrants" :key="`${grant.origin}|${grant.purpose}|${grant.accountIndex}|${grant.generation}`" class="px-0">
-            <v-list-item-content>
+            <div class="g-list-content">
               <v-list-item-title>{{ grant.origin }}</v-list-item-title>
               <v-list-item-subtitle>
                 {{ $t('confidentialViewing.scope', { purpose: grant.purpose, algorithm: grantAlgorithms(grant.purpose), generation: grant.generation }) }}
               </v-list-item-subtitle>
-            </v-list-item-content>
-            <v-list-item-action>
-              <v-btn small icon :aria-label="$t('confidentialViewing.revoke')" @click="revokeViewingGrant(grant)">
-                <v-icon small color="red">mdi-eye-off-outline</v-icon>
+            </div>
+            <div class="g-list-action">
+              <v-btn size="small" icon variant="text" :aria-label="$t('confidentialViewing.revoke')" @click="revokeViewingGrant(grant)">
+                <v-icon size="small" color="red">mdi-eye-off-outline</v-icon>
               </v-btn>
-            </v-list-item-action>
+            </div>
           </v-list-item>
         </v-list>
       </v-card-text>

@@ -1,6 +1,6 @@
 /**
- * The relaxed CIP-113 signTx flow, from the password to the dApp's answer (plan
- * 2026-10-16, invariants 1-5, 18, 19): verify → hold → release → wipe.
+ * The relaxed CIP-113 signTx flow, from the password to the dApp's answer (the notes CIP
+ * §7.2): verify → hold → release → wipe.
  *
  *  1. The side panel sends `CIP113_SIGN_HOLD {password, approvalId, pendingId}` and
  *     nothing else that matters: the tx is the approved request's own CBOR (the
@@ -21,7 +21,7 @@
  * are unit tested (cip113RelaxedSign.spec.ts). Holds live in this object only: a worker
  * restart has none, and no witness can be released after it.
  *
- * No secret is logged, stored or returned (inv. 19): the password goes to WalletBg only,
+ * No secret is logged, stored or returned: the password goes to WalletBg only,
  * the viewing keys are zeroed in `finally`, and panel errors are a fixed vocabulary.
  */
 import { VIEWING_PURPOSE } from '@/services/cip9001/encryptionKeys';
@@ -32,7 +32,7 @@ import type { Cip113SignAuthorizations, Cip113SignEvidence } from '@/services/ci
 /** A hold outlives neither its approval nor three minutes. */
 export const CIP113_HOLD_TTL_MS = 3 * 60 * 1000;
 
-/** Generation 0 plus at most three granted generations (inv. 10). */
+/** Generation 0 plus at most three granted generations (the notes CIP §7.2, key generations). */
 export const CIP113_MAX_VIEWING_GENERATIONS = 4;
 
 /** What the dApp gets when a hold is wiped: the same error a user decline produces. */
@@ -54,7 +54,7 @@ export interface SkView {
 
 export type VerifierResult<S = unknown> = { ok: true; summary: S } | { ok: false; blocked: string };
 
-/** WP-4 supplies the real one (cip113VerifiedSummary.ts). Must be synchronous and pure. */
+/** The real one is cip113VerifiedSummary.ts. Must be synchronous and pure. */
 export type Verifier<S = unknown> = (evidence: Cip113SignEvidence, skViews: readonly SkView[]) => VerifierResult<S>;
 
 /** What WalletBg hands the controller once the password has decrypted the root key. */

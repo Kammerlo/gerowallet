@@ -16,8 +16,7 @@
  * the key is derived from the root key and discarded each time.
  *
  * A grant records the revision of the consent wording the user saw (`consentRevision`, {@link CONSENT_REVISION}):
- * absent means 1, a grant given before the wording named what an issuer's grant reads (dApp plan
- * cip-113-private-rwa-tokens docs/plans/2026-11-12-gero-issuer-scope.md, D2). A purpose may need a higher revision for
+ * absent means 1, a grant given before the wording named what an issuer's grant reads (the Encryption Keys CIP, Permission: each grant records which wording it showed; the notes CIP §7.3 "Consequences"). A purpose may need a higher revision for
  * a batch (the `viewing` purpose needs 2 for another holder's note); the request flow then shows the consent screen
  * again, once, and the new consent replaces the record with the current revision. Old records need no migration.
  *
@@ -42,7 +41,7 @@ export interface ConfidentialViewingGrant extends ConfidentialViewingGrantScope 
   consentRevision?: number;
 }
 
-/** After this many outputs a grant lapses and the next call asks for consent again (draft §4). */
+/** After this many outputs a grant lapses and the next call asks for consent again (the Encryption Keys CIP, Permission). */
 export const GRANT_OUTPUT_LIMIT = 2 ** 20;
 
 /** The revision of the consent wording every consent screen shows now; {@link addGrant} records it. */

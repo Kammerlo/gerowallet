@@ -170,7 +170,7 @@ export const CIP113_GLOBAL_PREVIEW: readonly string[] = [
 // same params datum, the reference script at output 2. Only Send reads these, so only the
 // networks Send supports list one. Checked on chain through Koios on 2026-10-29.
 
-/** Mainnet: none, so Send is unsupported there (decision 11). */
+/** Mainnet: none, so Send is unsupported there. */
 export const CIP113_TRANSFER_MAINNET: readonly string[] = [];
 
 /** Preprod core transfer. Reference script `e24679be…6b59#2`. */
@@ -186,7 +186,7 @@ export const CIP113_TRANSFER_PREVIEW: readonly string[] = [
 /**
  * Networks where Gero's own Send may build a CIP-113 transfer. A separate allowlist for the
  * same reason as CIP113_ALLOWED_NETWORKS below: recording a transfer hash must not by itself
- * bring Send up on a network. Mainnet needs its own review and test send first (decision 11).
+ * bring Send up on a network. Mainnet needs its own review and test send first.
  */
 export const CIP113_SEND_ALLOWED_NETWORKS: readonly string[] = [Network.PREPROD, Network.PREVIEW];
 
@@ -238,7 +238,7 @@ export const CIP113_ALLOWED_NETWORKS: readonly string[] = [Network.MAINNET, Netw
  *
  * Same source and bootstrap as the PLB hashes above (cardano-foundation/cip113-programmable-tokens v0.0.1, the
  * platform's `protocol-bootstraps-<network>.json`; the registry's mint and spend validators share this one hash). The
- * dApp pins the same values (cip-113-private-rwa-tokens `Cip113Deployments.java`, `preprod-v0.0.1`, `preview-v0.0.1`).
+ * dApp pins the same values (`preprod-v0.0.1`, `preview-v0.0.1`).
  *  - Preprod: bootstrap tx `f4118e53…c896` (the registry is its output #1).
  *  - Preview: bootstrap tx `8e9668a6…00f9`.
  *  - Mainnet: ABSENT on purpose. The value is not recorded anywhere this file's provenance covers, so the pool label never
@@ -251,8 +251,7 @@ export const CIP113_REGISTRY_NODE_POLICY: Readonly<Record<string, string>> = Obj
 });
 
 /**
- * Networks where the shielded pool (experimental; dApp plan cip-113-private-rwa-tokens
- * docs/plans/2026-11-13-shielded-pool-experimental.md, WP-89) may run: every pool API (`cip9001.getPoolProvingKey`,
+ * Networks where the shielded pool (experimental) may run: every pool API (`cip9002.getPoolProvingKey`,
  * `cip9002.signPoolSpend`) refuses anywhere else, and the Enter check (poolEnter.ts) runs nowhere else. A separate,
  * narrower list than CIP113_ALLOWED_NETWORKS on purpose: enabling the pool on another network is its own reviewed
  * one-line change here. Mainnet is refused independently of this list (poolKeys.ts#isPoolNetwork).

@@ -1,8 +1,8 @@
 // src/services/cip9002/cip113PoolLabels.spec.ts
 //
-// The sign gate and the shielded pool (WP-89, dApp plan docs/plans/2026-11-13-shielded-pool-experimental.md, "Gero"):
-//  - there is NO "into / out of the shielded pool" wording (re-review: nothing ties a withdrawing script to the token's
-//    real pool, so any always-succeeds script could earn it): a pool Enter or Exit is summarised exactly as today, the
+// The sign gate and the shielded pool (experimental):
+//  - there is NO "into / out of the shielded pool" wording (the neutral wording stays unless poolLabel.ts ties the
+//    core to the token's own pool: otherwise any always-succeeds script could earn it): a pool Enter or Exit is summarised exactly as today, the
 //    script owner in the neutral wording, on every network; the Enter check (poolEnter.spec.ts) is a refusal rule only;
 //  - a pool Join or Pay (no PLB input) takes the generic path, unchanged;
 //  - an Enter or Exit still needs this wallet's stake key as a required signer (the existing rule).
@@ -97,7 +97,7 @@ const expectNeutral = (s: Summary) => {
   expect(JSON.stringify(s)).not.toMatch(/pool|shielded/i);
 };
 
-describe('no "shielded pool" wording (WP-89, after re-review)', () => {
+describe('no "shielded pool" wording', () => {
   it('summarises an Enter on Preprod neutrally: the withdrawing script is a script owner, nothing more', () => {
     const s = buildCip113SignSummary(enter(), resolved, ctx());
     expectNeutral(s);
@@ -129,7 +129,7 @@ describe('no "shielded pool" wording (WP-89, after re-review)', () => {
   });
 });
 
-describe('pool transactions and the sign gate (WP-89)', () => {
+describe('pool transactions and the sign gate', () => {
   it('a Join or Pay (no PLB input, only the pool state and ADA) takes the generic path', async () => {
     const statePay = finalize({
       inputs: [adaIn],

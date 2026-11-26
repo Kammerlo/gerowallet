@@ -16,6 +16,8 @@ export interface RevealWallet {
   type?: string;
   encryptionMethod?: string;
   network?: string;
+  /** The record's CIP-1852 account (absent = 0); Reveal runs on account 0 only. */
+  accountIndex?: number;
   revealConfidentialAmounts(password: string): Promise<Record<string, NoteUnitTally>>;
 }
 
@@ -55,7 +57,7 @@ export async function runRevealRequest(data: unknown, deps: RevealDeps): Promise
   if (typeof network !== 'string' || network === Network.MAINNET || !deps.programmableSupported(wallet.chain ?? '', network)) {
     return refused('unsupported-network');
   }
-  const active = { id: String(wallet.id), chain: wallet.chain, type: wallet.type, encryptionMethod: wallet.encryptionMethod, network };
+  const active = { id: String(wallet.id), chain: wallet.chain, type: wallet.type, encryptionMethod: wallet.encryptionMethod, network, accountIndex: wallet.accountIndex };
   if (!canDeriveConfidentialViewingKey(active)) return refused('wallet-type');
   if (deps.isLocked()) return refused('locked');
 

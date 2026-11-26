@@ -1,12 +1,12 @@
 // src/modules/cip9002/components/Cip113SignSummaryPool.spec.ts
 //
-// WP-89 in the panel, after re-review: there is no "shielded pool" wording at all. A script owner (a pool's vault
+// In the panel there is no "shielded pool" wording at all. A script owner (a pool's vault
 // included) is shown in today's neutral wording, and nothing on the summary, not even a stray `pool` field, makes the
 // panel name a pool (cip113PoolLabels.spec.ts pins the gate side). Vuetify is replaced by plain elements; translations
 // come from the real English locale.
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { mount, type Wrapper } from '@vue/test-utils';
-import Vue from 'vue';
+import { mount, type VueWrapper } from '@vue/test-utils';
+import { mockGlobalProperties } from '@test/helpers/globalProperties';
 import us from '@/plugins/i18n/us';
 
 vi.mock('@/chrome/messaging', () => ({ Messaging: { sendToBackgroundFromOptions: vi.fn() } }));
@@ -38,17 +38,16 @@ const base = (over: Partial<Summary> = {}): Summary => ({
 const scriptGroup = { plbHash: PLB, owner: { type: 'script' as const, hash: CORE }, ownerIsOwn: false, outputCount: 1, lovelace: '1500000', assets: [] };
 const scriptInput = { ref: `${'11'.repeat(32)}#1`, plbHash: PLB, owner: { type: 'script' as const, hash: CORE }, ownerIsOwn: false, lovelace: '1500000', assets: [] };
 
-let wrapper: Wrapper<Vue> | null = null;
+let wrapper: VueWrapper | null = null;
 const mountWith = (summary: Summary) => {
   wrapper = mount(Cip113SignSummary, {
-    propsData: { summary, approvalId: 'a', pendingId: 'p' },
-    mocks: { $t: (key: string, params?: Record<string, unknown>) => interpolate(dict[key] ?? key, params) },
-    stubs,
+    props: { summary, approvalId: 'a', pendingId: 'p' },
+    global: { config: { globalProperties: mockGlobalProperties({ $t: (key: string, params?: Record<string, unknown>) => interpolate(dict[key] ?? key, params) }) }, stubs },
   });
   return wrapper;
 };
 afterEach(() => {
-  wrapper?.destroy();
+  wrapper?.unmount();
   wrapper = null;
 });
 
@@ -60,7 +59,7 @@ describe('Cip113SignSummary: no shielded pool wording', () => {
       const text = mountWith(base({ programmableOutputs: [group as Summary['programmableOutputs'][number]] })).text();
       expect(text).toContain(neutralScript);
       expect(text).not.toMatch(/shielded pool/i);
-      wrapper!.destroy();
+      wrapper!.unmount();
       wrapper = null;
     }
   });
@@ -70,13 +69,13 @@ describe('Cip113SignSummary: no shielded pool wording', () => {
       const text = mountWith(base({ programmableInputs: [input as Summary['programmableInputs'][number]] })).text();
       expect(text).toContain(neutralScript);
       expect(text).not.toMatch(/shielded pool/i);
-      wrapper!.destroy();
+      wrapper!.unmount();
       wrapper = null;
     }
   });
 
   it('has no wording keys for a pool direction in the locale', () => {
-    // Production path WP-119 (approved test-change category G3, logged in docs/work/wp-119-gero.md): the one allowed
+    // The one allowed
     // key is the verified pool-of-token label, shown only after verification (Cip113SignSummaryPoolLabel.spec.ts).
     expect(Object.keys(dict).filter((k) => /^cip113Sign\.pool/.test(k))).toEqual(['cip113Sign.poolOfToken']);
   });

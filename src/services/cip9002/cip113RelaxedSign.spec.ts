@@ -1,6 +1,6 @@
 // src/chrome/cip113RelaxedSign.spec.ts
 //
-// The relaxed CIP-113 signTx flow after WP-3 (plan 2026-10-16, invariants 1-5, 18, 19):
+// The relaxed CIP-113 signTx flow (the notes CIP §7.2):
 // the panel sends {password, approvalId, pendingId}; the background decrypts, spends the
 // evidence-carrying approval, derives the viewing keys, verifies, signs and HOLDS the
 // witness set. The panel gets {holdId, verifiedSummary} or {blocked}, never witnesses.
@@ -359,7 +359,7 @@ describe('Cip113RelaxedSign.holdFor', () => {
     expect(h.replies).toEqual([[r.pendingId, { error: CIP113_DECLINE_ERROR }]]);
   });
 
-  describe('a failure after the password proved right ends the request as a decline (inv. 3/18)', () => {
+  describe('a failure after the password proved right ends the request as a decline', () => {
     const declined = (pendingId: string) => [[pendingId, { error: CIP113_DECLINE_ERROR }]];
 
     it('a viewing-key derivation that throws', async () => {

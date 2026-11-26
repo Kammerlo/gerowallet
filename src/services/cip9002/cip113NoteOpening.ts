@@ -1,7 +1,6 @@
 /**
  * Opens a confidential note (the Confidential Note Token's CIP-113 substandard) the way the
- * dApp seals it (v2, its plan `docs/plans/2026-10-19-verifiable-note-encryption.md`; v3,
- * `docs/plans/2026-10-24-multi-input-multi-output-send.md`), and verifies the opening against the note's commitment.
+ * dApp seals it (v2, and v3 for multi-input multi-output sends), and verifies the opening against the note's commitment.
  *
  * A note's inline datum is `Constr 0 [C, Epk.y, ciphertext]`, C 64 and Epk.y 32 bytes:
  *  - C: the Pedersen commitment `v·G + r·H` on Jubjub, affine `u ‖ v` big-endian;
@@ -13,7 +12,7 @@
  * The width says which (`classifyNote`); `noteShape` checks the datum without its ciphertext. Viewing-key scoping
  * needs a note that classifies, and `opensUnderAnswer` checks that it opens under the answer about to be released.
  *
- * Format 1 (the dApp's v4, `docs/plans/2026-11-11-issuer-field.md`) is `Constr 1 [C, Epk.y, ciphertext, issuer box]`:
+ * Format 1 (the reference implementation's v4) is `Constr 1 [C, Epk.y, ciphertext, issuer box]`:
  * the v3 ciphertext (8 or 40 bytes) and its holder's opening unchanged, plus the box (exactly 32 bytes, below p), which
  * seals the holder's S.y to the token's issuer key. `openNoteAsIssuer` opens a format-1 note from its box with the
  * issuer's key agreement y(sk_I·Epk); the opening is checked against C exactly as the holder's.
@@ -472,8 +471,8 @@ const M64 = (1n << 64n) - 1n;
 
 /**
  * v3: v = (Ct0 − (k0 mod 2^64)) mod 2^64; r = k1 mod n on an 8-byte note, r = Ct1 − k1 mod p on a 40-byte one (never
- * reduced mod n: a wrong key gives r ≥ n most of the time, which `checked` refuses). The same rule as the dApp's
- * `noteCipher.ts#openV3` and the circuit's reference `zk/scripts/transfer_v3_input.mjs#openV3`.
+ * reduced mod n: a wrong key gives r ≥ n most of the time, which `checked` refuses). The same rule as the notes
+ * CIP's reference implementation (`openV3`).
  */
 function openV3(note: ClassifiedNote, skView: Uint8Array): Exclude<NoteOpening, { kind: 'not-note' }> {
   const epkY = be(note.ephemeralPublicKey);
@@ -522,12 +521,12 @@ function v3OpeningParts(note: ClassifiedNote, sY: bigint): [bigint, bigint] {
 
 /**
  * Whether a classified note opens under `answerY` = y(sk·Epk), the answer the wallet is about to release for its Epk
- * (the `viewing` purpose's `confirm`; dApp plan cip-113-private-rwa-tokens docs/plans/2026-11-12-gero-issuer-scope.md
- * §3, D1). Both rules end in the holder's check: a (v, r) with v < 2^64, r < n and commit(v, r) = C byte for byte.
+ * (the `viewing` purpose's `confirm`; the CIP-113
+ * confidential notes CIP §7.3, and §5.4 for the opening). Both rules end in the holder's check: a (v, r) with v < 2^64, r < n and commit(v, r) = C byte for byte.
  *  - `'holder'`: S.y = the answer; v2 opens with the "cnote-note-ct-v1" keystream, v3 and v4 with "cnote-note-ct-v3";
  *    the issuer box is ignored. An issued note (Epk.y = 1, never a requested key) is false.
  *  - `'issuer'`: format 1 (v4) only; S.y = box − Poseidon("cnote-issuer-box", answer, Epk.y)[1], then the v3 opening.
- * The same work on every path (invariant review, finding 3): the commitment of (v mod 2^64, r mod n) is always computed
+ * The same work on every path (constant work, so what fails is not observable): the commitment of (v mod 2^64, r mod n) is always computed
  * and compared, whatever the range check says, and only then are the two results combined; the scalar multiplications
  * are the curve's `multiply` (through `commitmentBytes`), never `multiplyUnsafe`. So the reason a note does not open
  * (range or commitment) does not show in the timing. Never throws: any exception is false, because a throw would be told

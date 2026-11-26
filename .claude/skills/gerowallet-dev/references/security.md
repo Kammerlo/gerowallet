@@ -39,7 +39,7 @@ MPC (Sign-in-with-Google) wallets do **not** put key bytes on the wire - the rec
 
 ## Refusals are duplicated on purpose
 
-`refusalForProgrammableInputs()` (the CIP-113 preflight) is wired at **four** request entry points - CIP-30 `signTx`, the cross-device relay, the Trezor background handler, and WalletConnect `cardano_signTx` - and `WalletBg.signTx` re-checks a **fifth** time before decrypting the root key.
+`refusalForProgrammableInputs()` (the CIP-113 preflight) is wired at **four** request entry points - CIP-30 `signTx`, the cross-device relay, the Trezor background handler, and WalletConnect `cardano_signTx` - and `WalletBg.signTx` re-checks a **fifth** time before decrypting the root key. The one relaxation is `cip9002.signTx` (the CIP-113 confidential notes profile): it signs a note spend only under the notes CIP §7.2 rules (inputs resolved from chain, own = the account's stake key only, body allowlist, one approval per tx, own notes must open; before the password the panel shows the structural summary and the outgoing-token acknowledgement, the password unlocks verification in the background, which holds the witnesses until Sign is pressed on the verified summary; `cip113SignGate.ts`, `cip113RelaxedSign.ts`). Base `signTx`, `cip95.signTx`, CIP-45, WalletConnect and the hardware paths still refuse.
 
 The reason is written into the code: the entry-point check runs before the approval UI so it covers every downstream signer, but it is not a signature-time check, and the hardware paths never pass through `WalletBg.signTx`. **If you add a new signing entry point, it needs its own preflight.**
 

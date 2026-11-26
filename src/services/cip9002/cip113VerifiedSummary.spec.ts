@@ -1,13 +1,13 @@
 // src/chrome/cip113VerifiedSummary.spec.ts
 //
-// The real hold-path verifier (WP-4, plan invariants 7, 8, 9, 10, 11, 12, 18, 19): from
-// the evidence WP-3 retains (the request's own CBOR and the hash-checked bytes of every
-// producing transaction) and the viewing keys WP-3 derives, it opens the user's OWN notes
+// The real hold-path verifier (the notes CIP §7.2 rules 5 to 9): from
+// the evidence the controller retains (the request's own CBOR and the hash-checked bytes of every
+// producing transaction) and the viewing keys it derives, it opens the user's OWN notes
 // only, and reports per (policy, PLB) how much the user's holdings drop or rise. A change
 // note the user cannot open blocks; so does an own note being spent that cannot be opened.
 //
 // Notes are sealed here exactly as the dApp seals them (v2: Jubjub S = e·PK, Poseidon keystream,
-// Ct = (v, r) + k, C = v·G + r·H; `testing/cip113NoteFixtures.ts`), against the WP-2 opener.
+// Ct = (v, r) + k, C = v·G + r·H; `testing/cip113NoteFixtures.ts`), against the note opener.
 import { describe, it, expect, beforeAll } from 'vitest';
 import { Cardano, Serialization } from '@cardano-sdk/core';
 import { HexBlob } from '@cardano-sdk/util';
@@ -20,6 +20,7 @@ import { Cip113SignAuthorizations, type Cip113SignContext, type Cip113SignEviden
 import { Cip113HoldNotSigned, Cip113RelaxedSign, cip113ReleaseAnswer, type SkView } from './cip113RelaxedSign';
 import { APIError, CIP113_SIGN_REFUSAL_MESSAGE } from '@/chrome/config';
 import { Network } from '@/models/types';
+import { CIP113_BASE_PREPROD } from '@/utils/cip113Deployments';
 import {
   CIP113_BLOCK_REASONS,
   cip113BlockedMessageKey,
@@ -143,7 +144,7 @@ const verify = (s: Scenario, keys = views([0, SK0]), c: Cip113SignContext | null
 const linesOf = (r: ReturnType<typeof verify>) => (r.ok ? (r.summary as Cip113VerifiedSummary).lines : r);
 
 beforeAll(() => {
-  // Sanity: the sealing helper produces a note the WP-2 opener accepts (checked by the happy path).
+  // Sanity: the sealing helper produces a note the note opener accepts (checked by the happy path).
   expect(seal(1n, 1n, SK0).startsWith('d87983')).toBe(true);
 });
 
@@ -152,18 +153,18 @@ describe('verifyCip113Transfer', () => {
     expect(linesOf(verify(transfer()))).toEqual([{ policyId: P, plbHash: PLB, delta: '-60' }]);
   });
 
-  it('blocksChangeSealedToStranger: change at the user\'s own address that the user cannot open blocks (inv. 12)', () => {
+  it('blocksChangeSealedToStranger: change at the user\'s own address that the user cannot open blocks (the notes CIP §7.2 rule 6)', () => {
     expect(verify(transfer({ changeSk: STRANGER }))).toEqual({ ok: false, blocked: 'change-unreadable' });
     // A change note whose box says one value and whose commitment another: mismatched, blocks too.
     expect(verify(transfer({ changeLie: 41n }))).toEqual({ ok: false, blocked: 'change-unreadable' });
   });
 
-  it('an own note being spent that cannot be opened refuses (inv. 11)', () => {
+  it('an own note being spent that cannot be opened refuses (the notes CIP §7.2 rule 5)', () => {
     expect(verify(transfer({ inSk: STRANGER }))).toEqual({ ok: false, blocked: 'own-input-unreadable' });
   });
 
   // Gero keeps its generation plumbing (grants per generation, the verifier tries every supplied key): migrated, not retired.
-  it('triesGrantedGenerations: every supplied viewing key is tried, inputs and change alike (inv. 10)', () => {
+  it('triesGrantedGenerations: every supplied viewing key is tried, inputs and change alike', () => {
     const s = transfer({ inSk: SK2, changeSk: SK0 });
     expect(linesOf(verify(s, views([0, SK0], [2, SK2])))).toEqual([{ policyId: P, plbHash: PLB, delta: '-60' }]);
     expect(linesOf(verify(transfer({ inSk: SK0, changeSk: SK2 }), views([0, SK0], [2, SK2])))).toEqual([{ policyId: P, plbHash: PLB, delta: '-60' }]);
@@ -171,7 +172,7 @@ describe('verifyCip113Transfer', () => {
     expect(verify(s, views([0, SK0]))).toEqual({ ok: false, blocked: 'own-input-unreadable' });
   });
 
-  it('twoUnitNoteNotCounted: a note counts only with exactly one unit; otherwise that policy gets no figure (inv. 7, 8)', () => {
+  it('twoUnitNoteNotCounted: a note counts only with exactly one unit; otherwise that policy gets no figure', () => {
     const s = transfer();
     const producing = s.producing;
     const twoUnits = produce([out(plbAddress(OWN_STAKE), [[unit(P, 9), 2n]], seal(500n, 5n, SK0))], producing);
@@ -196,7 +197,7 @@ describe('verifyCip113Transfer', () => {
     expect(verify({ ...s, outputs: mixedChange })).toEqual({ ok: false, blocked: 'change-unreadable' });
   });
 
-  it('noLowerBound: one unopened own input of a policy means no figure for it, not a partial one (inv. 8)', () => {
+  it('noLowerBound: one unopened own input of a policy means no figure for it, not a partial one', () => {
     const s = transfer();
     const plain = produce([out(plbAddress(OWN_STAKE), [[unit(P, 7), 1n]])], s.producing);
     const otherDatum = produce([out(plbAddress(OWN_STAKE), [[unit(P, 6), 1n]], 'd87980')], s.producing);
@@ -229,11 +230,27 @@ describe('verifyCip113Transfer', () => {
     ]);
   });
 
-  it('a note owned by one of the wallet\'s payment keys in the stake slot is the wallet\'s own', () => {
+  it('a note owned by one of the wallet\'s payment keys in the stake slot is not the wallet\'s own: it blocks (payment-key-owner)', () => {
     const producing = new Map<string, ProducingTxBytes>();
     const noteIn = produce([out(plbAddress(OWN_PAYMENT), [[unit(P, 1), 1n]], seal(100n, 11n, SK0))], producing);
-    expect(linesOf(verify({ producing, inputs: [noteIn], outputs: [out(plbAddress(FOREIGN_STAKE), [[unit(P, 2), 1n]], seal(100n, 2n, STRANGER))] })))
-      .toEqual([{ policyId: P, plbHash: PLB, delta: '-100' }]);
+    expect(verify({ producing, inputs: [noteIn], outputs: [out(plbAddress(FOREIGN_STAKE), [[unit(P, 2), 1n]], seal(100n, 2n, STRANGER))] }))
+      .toEqual({ ok: false, blocked: 'payment-key-owner' });
+  });
+
+  it('verifyCip113Transfer blocks a PLB input under one of the wallet\'s payment keys on Preprod (payment-key-owner)', () => {
+    const producing = new Map<string, ProducingTxBytes>();
+    const preprodPlb = CIP113_BASE_PREPROD[0];
+    const noteIn = produce([out(plbAddress(OWN_PAYMENT, preprodPlb), [[unit(P, 1), 1n]], seal(100n, 11n, SK0))], producing);
+    const preprod = ctx({ network: Network.PREPROD, plbHashes: new Set([preprodPlb]) });
+    const outputs = [out(plbAddress(FOREIGN_STAKE, preprodPlb), [[unit(P, 2), 1n]], seal(100n, 2n, STRANGER))];
+    expect(verify({ producing, inputs: [noteIn], outputs }, views([0, SK0]), preprod))
+      .toEqual({ ok: false, blocked: 'payment-key-owner' });
+  });
+
+  it('blocks a payment-key note spent after an own note (payment-key-owner)', () => {
+    const s = transfer();
+    const paymentNoteIn = produce([out(plbAddress(OWN_PAYMENT), [[unit(P, 4), 1n]], seal(30n, 44n, SK0))], s.producing);
+    expect(verify({ ...s, inputs: [...s.inputs, paymentNoteIn] })).toEqual({ ok: false, blocked: 'payment-key-owner' });
   });
 
   it('never opens or reports a foreign note, spent or received', () => {
@@ -315,7 +332,7 @@ describe('verifyCip113Transfer', () => {
 
 // ── B1: a request framed or shaped so that change escapes verification ──────
 
-describe('B1: inv. 12 cannot be bypassed by framing or datum shape', () => {
+describe('own change cannot be hidden by framing or datum shape', () => {
   const cborHex = (s: Scenario) => evidenceOf(s).evidence;
   const withRequest = (s: Scenario, mutate: (hex: string) => string): Cip113SignEvidence => {
     const e = cborHex(s);
@@ -407,9 +424,9 @@ describe('B1: inv. 12 cannot be bypassed by framing or datum shape', () => {
   });
 });
 
-// ── With the WP-3 controller ───────────────────────────────────────────────
+// ── With the hold controller ───────────────────────────────────────────────
 
-describe('the real verifier behind the WP-3 hold', () => {
+describe('the real verifier behind the hold controller', () => {
   function controllerWith(s: Scenario) {
     const { evidence, tx } = evidenceOf(s);
     const auth = new Cip113SignAuthorizations();

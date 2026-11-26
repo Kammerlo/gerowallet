@@ -1,7 +1,6 @@
 /**
- * The shielded pool's keys and statements, as Gero holds them (experimental; dApp plan cip-113-private-rwa-tokens
- * docs/plans/2026-11-13-shielded-pool-experimental.md, "Keys (Gero)", "Pool notes", WP-87/88). The JS twin the circuits
- * are tested against is the dApp's `zk/scripts/pool/pool.mjs`; the shared vectors (`pool_vectors.json`) pin both.
+ * The shielded pool's keys and statements, as Gero holds them (experimental). The JS twin the circuits
+ * are tested against is the pool reference implementation (`pool.mjs`); the shared vectors (`pool_vectors.json`) pin both.
  *
  *   ask      = HKDF-SHA256(role-6 key material, no salt, "cip????/pool/spend/jubjub/net{n}/v1", 64 bytes) mod n, ≠ 0
  *   nk       = HKDF-SHA256(role-6 key material, no salt, "cip????/pool/nullifier/net{n}/v1", 64 bytes) mod p
@@ -157,7 +156,7 @@ export function withPoolKeys<T>(
   return use(keys);
 }
 
-/** What `cip9001.getPoolProvingKey` returns: decimal strings, never `ask`. */
+/** What `cip9002.getPoolProvingKey` returns: decimal strings, never `ask`. */
 export interface PoolProvingKey {
   akX: string;
   akY: string;
@@ -236,7 +235,7 @@ export function verifyPoolSignature(akX: bigint, akY: bigint, m: bigint, sig: { 
 }
 
 /**
- * The pool's network gate (WP-89): only CIP113_POOL_NETWORKS, and never mainnet whatever that list says (a second,
+ * The pool's network gate: only CIP113_POOL_NETWORKS, and never mainnet whatever that list says (a second,
  * hard-coded barrier, as the CIP-113 sign gate keeps one).
  */
 export function isPoolNetwork(network: string | null | undefined): boolean {

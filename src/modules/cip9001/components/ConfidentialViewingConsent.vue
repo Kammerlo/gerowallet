@@ -30,15 +30,15 @@
       v-model="password"
       :type="showPassword ? 'text' : 'password'"
       :label="$t('miniGero.spendingPassword')"
-      :append-icon="showPassword ? 'mdi-eye' : 'mdi-eye-off'"
+      :append-inner-icon="showPassword ? 'mdi-eye' : 'mdi-eye-off'"
       :error-messages="error"
-      outlined dense dark
-      @click:append="showPassword = !showPassword"
+      variant="outlined" density="compact" theme="dark"
+      @click:append-inner="showPassword = !showPassword"
       @keyup.enter="submit"
     />
     <div class="d-flex justify-space-between">
-      <v-btn outlined rounded dark @click="decline">{{ $t('confidentialViewing.decline') }}</v-btn>
-      <v-btn class="geroButton" rounded depressed :loading="busy" :disabled="!password" @click="submit">
+      <v-btn variant="outlined" rounded theme="dark" @click="decline">{{ $t('confidentialViewing.decline') }}</v-btn>
+      <v-btn class="geroButton" rounded variant="flat" :loading="busy" :disabled="!password" @click="submit">
         {{ payload.consent ? $t('confidentialViewing.allow') : $t('confidentialViewing.unlock') }}
       </v-btn>
     </div>

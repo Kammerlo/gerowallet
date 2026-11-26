@@ -1,4 +1,4 @@
-// Reviewed CIP-113 transfer-logic templates (decision 14).
+// Reviewed CIP-113 transfer-logic templates.
 //
 // Every CIP-113 token names a transfer-logic script in its registry node, and a transfer
 // withdraws 0 from it. Gero's Send signs a transfer only when that script, attached to the

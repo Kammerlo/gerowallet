@@ -2,7 +2,7 @@
 //
 // The viewing key is only useful if it is byte-identical to what the dApp
 // derives from the same mnemonic, so the vectors are the dApp's own (a Jubjub scalar
-// and PK.y per account, key index 0, on the file's network; cip-113-private-rwa-tokens `frontend/src/lib/cip1852.vectors.json`,
+// and PK.y per account, key index 0, on the file's network; the dApp's `cip1852.vectors.json`,
 // verified there against @cardano-sdk/crypto), copied verbatim. The root key comes from Gero's own
 // `resolvePrivateKey`, the function that produced every stored software-wallet root key.
 import { describe, it, expect, beforeAll } from 'vitest';

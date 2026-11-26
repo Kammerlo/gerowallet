@@ -1,6 +1,5 @@
 /**
- * The pool label (production path, dApp plan cip-113-private-rwa-tokens docs/plans/2026-11-23-production-path.md,
- * WP-119): when Gero may say that an Enter puts the user's note into "the pool of token X". Before this, Gero named no
+ * The pool label: when Gero may say that an Enter puts the user's note into "the pool of token X". Without it, Gero names no
  * pool at all (poolEnter.ts): a withdrawing script that owns a PLB output could be any always-succeeds script. The chain
  * now names the pool a token trusts: GlobalState field 17, `pool_core_hash`, which the token's transfer logic requires to
  * be empty or its own pool. So the label holds exactly when the chain itself would tie the core to token X:
@@ -121,7 +120,7 @@ export function poolEnterLabel(
     const token = policies[0];
 
     // a. The token's own registry node, from a reference input only. Every reference input must have resolved: "the
-    // only carrier" holds only over all of them, so one Gero could not see gives no label (review of WP-119).
+    // only carrier" holds only over all of them, so one Gero could not see gives no label (the label needs the whole picture).
     if (references.some((r) => !r || !r.output)) return null;
     const refs = references as readonly ResolvedHolding[];
     const node = soleCarrier(refs, registry, token);

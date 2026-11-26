@@ -168,7 +168,7 @@ describe('cip113NoteOpening', () => {
     expect(extractInlineDatum({ kind: 'nope' as never, hex: good }, 0)).toBeNull();
   });
 
-  it('classifiesOnlyStrictShape: classifyNote is strict about the datum shape (inv. 13)', () => {
+  it('classifiesOnlyStrictShape: classifyNote is strict about the datum shape', () => {
     const { c, e, ct } = partsOf(vectorsFile.vectors[0]);
     expect(classifyNote(noteDatum(c, e, ct))).not.toBeNull();
     expect(classifyNote(noteDatum(c, e, ct, 'chunked'))).not.toBeNull();
@@ -233,14 +233,14 @@ describe('cip113NoteOpening', () => {
     }
   });
 
-  it('byteCompareCommitment: a correct ciphertext under another C is a mismatch (inv. 16)', () => {
+  it('byteCompareCommitment: a correct ciphertext under another C is a mismatch', () => {
     const { c, e, ct } = partsOf(vectorsFile.vectors[0]);
     expect(openNoteDatum(noteDatum(c, e, ct), SK)).toMatchObject({ kind: 'opened' }); // control
     const otherC = commitmentBytes(31n, 1n);
     expect(openNoteDatum(noteDatum(otherC, e, ct), SK)).toEqual({ kind: 'unreadable', reason: 'commitment-mismatch' });
   });
 
-  it('internalPathRejectsSmallOrderE: a small-order, off-curve or non-canonical Epk.y is never opened (inv. 17)', () => {
+  it('internalPathRejectsSmallOrderE: a small-order, off-curve or non-canonical Epk.y is never opened', () => {
     const { c, e, ct } = partsOf(vectorsFile.vectors[0]);
     expect(openNoteDatum(noteDatum(c, e, ct), SK)).toMatchObject({ kind: 'opened' }); // control
     const noCurvePoint = (() => { for (let y = 2n; ; y++) if (pointFromY(y) === null && !SMALL_ORDER_POINTS.has(bytesToHex(bigintToBe32(y)))) return y; })();

@@ -1,6 +1,6 @@
 // src/services/cip9002/cip113NoteFormatsV4.spec.ts
 //
-// Format 1 (the dApp's "v4" note, plan cip-113-private-rwa-tokens docs/plans/2026-11-11-issuer-field.md, WP-48):
+// Format 1 (the reference implementation's "v4" note, with an issuer box; notes CIP §2 and §5.5):
 // `Constr 1 [C, Epk.y, ciphertext, issuer box]`, the box exactly 32 bytes. noteShape accepts it beside the three-field
 // shape of every format; classifyNote reads it as format 1 when the ciphertext has a v3 width (8 bytes, or 40 with
 // Ct1 below p) and the box is below p (the transfer logic refuses any other box). A three-field `Constr 1` stays

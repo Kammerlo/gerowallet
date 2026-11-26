@@ -151,7 +151,7 @@ describe('prepareCip113Transfer', () => {
     });
   });
 
-  it('refuses mainnet (decision 11)', async () => {
+  it('refuses mainnet', async () => {
     expect((await refusal(prepareCip113Transfer(REQUEST, env({ network: Network.MAINNET })))).code).toBe('NETWORK_UNSUPPORTED');
   });
 

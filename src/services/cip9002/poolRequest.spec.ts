@@ -1,6 +1,6 @@
 // src/services/cip9002/poolRequest.spec.ts
 //
-// The pool's page calls end to end (WP-87/88/89), with a real password wallet's root key and in-memory grants:
+// The pool's page calls end to end, with a real password wallet's root key and in-memory grants:
 //  - getPoolProvingKey: per-origin consent with the password (a `pool` grant), then the password every time; returns
 //    (ak, nk, ivk, owner, pkEnc) as derived from role 6 and never ask;
 //  - signPoolSpend: no grant, no signature; the statement and the recipients' Joins are checked before any prompt; the

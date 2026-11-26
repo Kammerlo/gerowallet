@@ -43,7 +43,7 @@ vi.mock('@/stores/priceStore', () => ({ default: { initialize: vi.fn(), disconne
 
 import { WalletBg } from './walletBg';
 import WalletStore from '@/stores/walletStore';
-import { getAddress, getPaymentKeyExternal, getStakeKey } from './serialization';
+import { getAddress, getPaymentKeyExternal, getPaymentKeyInternal, getStakeKey } from './serialization';
 import { analyzeTransactionForSignatures, resolvePrivateKey } from '@/shared/utils/resolver';
 import { encryptWithPassword } from '@/shared/utils/crypto';
 import { CIP113_SIGN_REFUSAL_MESSAGE } from './config';
@@ -51,12 +51,13 @@ import {
   Cip113SignAuthorizations,
   cip113ApprovalConsumer,
   cip113NeedsAcknowledgement,
+  cip113EntryOutcome,
   cip113RelaxationRefusal,
   decideCip113SignEntry,
   type Cip113SignContext,
 } from '../services/cip9002/cip113SignGate';
 import { lookupOwnSignedOutputs, ownSignedOutputsScope, recordOwnSignedTx } from '../services/cip9002/ownSignedOutputs';
-import { CIP113_ALLOWED_NETWORKS, CIP113_BASE_MAINNET } from '@/utils/cip113Deployments';
+import { CIP113_ALLOWED_NETWORKS, CIP113_BASE_MAINNET, CIP113_BASE_PREPROD } from '@/utils/cip113Deployments';
 import { Blockchain, ChainDerivations, Network, type Keys } from '@/models/types';
 import vectorsFile from '../services/cip9001/confidentialViewing.vectors.json';
 
@@ -259,7 +260,7 @@ describe('cip113RelaxationRefusal (the rule)', () => {
     const mainnet = ctx({ network: Network.MAINNET, plbHashes: new Set(CIP113_BASE_MAINNET) });
     // Everything else about the request holds, and it is still refused.
     expect(cip113RelaxationRefusal(finalize(transferBody()), mainnet)).toBe('network');
-    // The own-signed-outputs cache is off on mainnet too (inv. 24).
+    // The own-signed-outputs cache is off on mainnet too (the notes CIP §7.2 rule 1: the wallet's own signed bodies are kept on test networks only).
     expect(ownSignedOutputsScope(mainnet)).toBeNull();
     expect(ownSignedOutputsScope(ctx())).not.toBeNull();
   });
@@ -290,7 +291,7 @@ describe('decideCip113SignEntry (CIP-30 signTx entry)', () => {
       { plbHash: PLB, owner: { type: 'key', hash: FOREIGN_STAKE }, ownerIsOwn: false, outputCount: 1, lovelace: '1500000', assets: [{ unit: NEW_NOTE_RECIPIENT, quantity: '1' }] },
       { plbHash: PLB, owner: { type: 'key', hash: stakeCred }, ownerIsOwn: true, outputCount: 1, lovelace: '1500000', assets: [{ unit: NEW_NOTE_CHANGE, quantity: '1' }] },
     ]);
-    // Burn-and-remint to a foreign owner IS this wallet's value leaving (ruling on R3(5)):
+    // Burn-and-remint to a foreign owner IS this wallet's value leaving (the notes CIP §7.2 rule 9):
     // the recipient's note is flagged and must be acknowledged; the change note is not.
     expect(s.outgoing).toEqual([{ unit: NEW_NOTE_RECIPIENT, quantity: '1', destination: 'foreign-owner', address: plbAddress(FOREIGN_STAKE) }]);
     expect(cip113NeedsAcknowledgement(s)).toBe(true);
@@ -350,7 +351,7 @@ describe('decideCip113SignEntry (CIP-30 signTx entry)', () => {
     expect(d.kind === 'relaxed' && d.summary.wallet).toEqual({ lovelace: '-4000000', assets: [{ unit: OLD_NOTE, quantity: '-1' }] });
   });
 
-  it('treats a note owned by one of this wallet\'s PAYMENT keys as its own, and flags it leaving', async () => {
+  it('refuses a note owned by one of this wallet\'s PAYMENT keys (payment-key-owner): only the stake key makes a note own', async () => {
     const paymentHash = getPaymentKeyExternal(xpub, 0).hash().hex();
     const producingPaymentOwned = finalize({
       inputs: [{ txId: Cardano.TransactionId('33'.repeat(32)), index: 0 }],
@@ -362,11 +363,63 @@ describe('decideCip113SignEntry (CIP-30 signTx entry)', () => {
       mint: undefined,
     });
     const d = await decideCip113SignEntry(cborOf(finalize(moved)), ctx(), { ...noIndex, fetchTransactionsCbor: chain(producingPaymentOwned, producingWallet) });
-    expect(d.kind).toBe('relaxed');
-    if (d.kind !== 'relaxed') return;
-    expect(d.summary.programmableInputs.map((i) => i.ownerIsOwn)).toEqual([true]);
-    expect(d.summary.outgoing.map((o) => o.destination)).toEqual(['foreign-owner']);
-    expect(cip113NeedsAcknowledgement(d.summary)).toBe(true);
+    expect(d).toEqual({ kind: 'refuse', reason: 'payment-key-owner' });
+  });
+
+  /**
+   * The CIP-30 entry's outcome for a transfer that spends a note held at `plb` under this wallet's external payment key
+   * 0: `allowRelaxed` false is the base `api.signTx`, true is `api.cip9002.signTx` (background.ts cip113EntryOutcome).
+   */
+  async function paymentKeyOwnedOutcome(network: string, plb: string, allowRelaxed: boolean) {
+    const paymentHash = getPaymentKeyExternal(xpub, 0).hash().hex();
+    const producingPaymentOwned = finalize({
+      inputs: [{ txId: Cardano.TransactionId('34'.repeat(32)), index: 0 }],
+      outputs: [out(plbAddress(paymentHash, plb), 1_500_000n, [[OLD_NOTE, 1n]])],
+    });
+    const moved = transferBody({
+      inputs: [{ txId: producingPaymentOwned.id, index: 0 }, walletIn],
+      outputs: [out(plbAddress(FOREIGN_STAKE, plb), 1_500_000n, [[OLD_NOTE, 1n]]), out(ownAddress, 6_500_000n)],
+      mint: undefined,
+    });
+    const decision = await decideCip113SignEntry(cborOf(finalize(moved)), ctx({ network, plbHashes: new Set([plb]) }), {
+      ...noIndex,
+      fetchTransactionsCbor: chain(producingPaymentOwned, producingWallet),
+    });
+    return cip113EntryOutcome(decision, allowRelaxed);
+  }
+
+  it('base signTx refuses a PLB input under one of this wallet\'s payment keys on Preview (payment-key-owner)', async () => {
+    expect(await paymentKeyOwnedOutcome(Network.PREVIEW, PLB, false)).toEqual({ kind: 'refuse', reason: 'payment-key-owner' });
+  });
+
+  it('base signTx refuses a PLB input under one of this wallet\'s payment keys on Preprod (payment-key-owner)', async () => {
+    expect(await paymentKeyOwnedOutcome(Network.PREPROD, CIP113_BASE_PREPROD[0], false)).toEqual({ kind: 'refuse', reason: 'payment-key-owner' });
+  });
+
+  it('cip9002.signTx refuses a PLB input under one of this wallet\'s payment keys on Preprod (payment-key-owner)', async () => {
+    expect(await paymentKeyOwnedOutcome(Network.PREPROD, CIP113_BASE_PREPROD[0], true)).toEqual({ kind: 'refuse', reason: 'payment-key-owner' });
+  });
+
+  it('refuses a mixed transfer: one note under the stake key and one under a payment key (payment-key-owner)', async () => {
+    const paymentHash = getPaymentKeyExternal(xpub, 0).hash().hex();
+    const producingPaymentOwned = finalize({
+      inputs: [{ txId: Cardano.TransactionId('35'.repeat(32)), index: 0 }],
+      outputs: [out(plbAddress(paymentHash), 1_500_000n, [[NEW_NOTE_CHANGE, 1n]])],
+    });
+    const mixed = transferBody({
+      inputs: [noteIn, { txId: producingPaymentOwned.id, index: 0 }, walletIn],
+      outputs: [
+        out(plbAddress(FOREIGN_STAKE), 1_500_000n, [[OLD_NOTE, 1n]]),
+        out(plbAddress(FOREIGN_STAKE), 1_500_000n, [[NEW_NOTE_CHANGE, 1n]]),
+        out(ownAddress, 6_500_000n),
+      ],
+      mint: undefined,
+    });
+    const decision = await decideCip113SignEntry(cborOf(finalize(mixed)), ctx(), {
+      ...noIndex,
+      fetchTransactionsCbor: chain(producingNote, producingPaymentOwned, producingWallet),
+    });
+    expect(cip113EntryOutcome(decision, true)).toEqual({ kind: 'refuse', reason: 'payment-key-owner' });
   });
 
   it('routes an UNINDEXED programmable input to the CIP-113 path (refused when the rule fails)', async () => {
@@ -672,6 +725,44 @@ describe('WalletBg.signTx with an indexed programmable input', () => {
     expect(c.plbHashes.has(PLB)).toBe(true);
     expect(c.ownPaymentKeyHashes.has(getPaymentKeyExternal(xpub, 0).hash().hex())).toBe(true);
     expect(c.walletType).toBe('Normal');
+  });
+
+  it('cip113SignContext covers every payment key the hold-path signer derives: indices 0..credentialRange+19 on both chains', async () => {
+    const bg = await bootWallet();
+    const own = bg.cip113SignContext()!.ownPaymentKeyHashes;
+    const range = 20; // WalletBg's default credentialRange
+    for (const i of [20, range + 19]) {
+      expect(own.has(getPaymentKeyExternal(xpub, i).hash().hex()), `external #${i}`).toBe(true);
+      expect(own.has(getPaymentKeyInternal(xpub, i).hash().hex()), `internal #${i}`).toBe(true);
+    }
+    expect(own.has(getPaymentKeyExternal(xpub, range + 20).hash().hex())).toBe(false);
+    expect(own.has(getPaymentKeyInternal(xpub, range + 20).hash().hex())).toBe(false);
+    // The signer's own key set, scanning past the last address the synced range can hold (index credentialRange-1).
+    const last = getAddress(xpub, Blockchain.CARDANO, Network.PREVIEW, range - 1).toBech32();
+    const signerKeys = bg.holdPathKeys([last]);
+    const derived = [...signerKeys.payment, ...signerKeys.change].map((k) => String(k.cred));
+    expect(derived.length).toBe(2 * (range + 20));
+    expect(derived.filter((cred) => !own.has(cred))).toEqual([]);
+  });
+
+  it('cip9002.signTx refuses a PLB input under external payment key #20 named in required_signers (payment-key-owner)', async () => {
+    const bg = await bootWallet();
+    const key20 = getPaymentKeyExternal(xpub, 20).hash().hex();
+    const producing20 = finalize({
+      inputs: [{ txId: Cardano.TransactionId('36'.repeat(32)), index: 0 }],
+      outputs: [out(plbAddress(key20), 1_500_000n, [[OLD_NOTE, 1n]])],
+    });
+    const moved = transferBody({
+      inputs: [{ txId: producing20.id, index: 0 }, walletIn],
+      outputs: [out(plbAddress(FOREIGN_STAKE), 1_500_000n, [[OLD_NOTE, 1n]]), out(ownAddress, 6_500_000n)],
+      mint: undefined,
+      requiredExtraSignatures: [stakeCred as Ed25519KeyHashHex, key20 as Ed25519KeyHashHex],
+    });
+    const decision = await decideCip113SignEntry(cborOf(finalize(moved)), bg.cip113SignContext()!, {
+      indexedHits: () => [],
+      fetchTransactionsCbor: chain(producing20, producingWallet),
+    });
+    expect(cip113EntryOutcome(decision, true)).toEqual({ kind: 'refuse', reason: 'payment-key-owner' });
   });
 });
 

@@ -1,6 +1,5 @@
 /**
- * `cip9002.signPoolSpend(statement)`: what Gero checks before it signs a shielded-pool statement with `ask` (experimental;
- * dApp plan cip-113-private-rwa-tokens docs/plans/2026-11-13-shielded-pool-experimental.md, "Gero", WP-88). Gero never
+ * `cip9002.signPoolSpend(statement)`: what Gero checks before it signs a shielded-pool statement with `ask` (experimental). Gero never
  * signs a message the page hands it: it computes `m` itself from the statement's openings (pool.mjs registerMessage /
  * spendMessage / exitMessage), and it refuses on any mismatch.
  *
@@ -19,7 +18,7 @@
  *    input is recomputed as for pay; an exit to this wallet's own stake key must open with one of its viewing keys
  *    (pkY its own) to exactly v; any other recipient is shown as is.
  *
- * Positions are not checked (plan: a wrong one only makes the proof fail). Phase A (`prepareStatement`) needs no key and
+ * Positions are not checked (a wrong one only makes the proof fail). Phase A (`prepareStatement`) needs no key and
  * may await the chain; phase B (`verifyAndSignStatement`) is synchronous and runs inside the root-key closure, so `ask`
  * never outlives it.
  *

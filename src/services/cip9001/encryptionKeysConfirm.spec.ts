@@ -1,7 +1,6 @@
 // src/services/cip9001/encryptionKeysConfirm.spec.ts
 //
-// The purpose hooks `confirm` and `consentRevision` in the request flow (dApp plan cip-113-private-rwa-tokens
-// docs/plans/2026-11-12-gero-issuer-scope.md §2, acceptance 8), driven with a stub purpose and a real root key:
+// The purpose hooks `confirm` and `consentRevision` in the request flow (Encryption Keys CIP, purposes), driven with a stub purpose and a real root key:
 //  - `confirm` runs once, after the key agreement and the second consent re-check, with the very `requests` object
 //    `scope` received and the answers in request order, and before anything is counted or released;
 //  - any `info !== null` (the empty string included) refuses with InvalidRequest and that info; a throw is

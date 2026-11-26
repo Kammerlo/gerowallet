@@ -1224,7 +1224,7 @@
       <!-- Cardano: encryption-keys extension, CIP-30 extension 9001 (consent, or unlock) -->
       <ConfidentialViewingConsent
         v-else-if="currentRequest.method === 'confidentialViewing'"
-        :payload="currentRequest.payload"
+        :payload="(currentRequest.payload as unknown as ConfidentialViewingPromptPayload)"
         @approve="approve"
         @reject="reject()"
       />
@@ -1232,7 +1232,7 @@
       <!-- Cardano: the shielded pool (experimental): proving-key consent, spend unlock, verified summary -->
       <PoolPrompt
         v-else-if="currentRequest.method === 'pool'"
-        :payload="currentRequest.payload"
+        :payload="(currentRequest.payload as unknown as PoolPromptPayload)"
         @approve="approve"
         @reject="reject()"
       />
@@ -1351,7 +1351,7 @@
             <v-btn
               v-if="!isPrfWallet"
               class="geroButton" rounded variant="flat" :loading="signing"
-              :disabled="(!spendingPassword && !isMpcWallet && !cip113Summary) || signTxBlocked" @click="signNormal"
+              :disabled="((!spendingPassword && !isMpcWallet && !cip113Summary) || signTxBlocked)" @click="signNormal"
             >{{ $t('miniGero.sign') }}</v-btn>
             <v-btn
               v-else
@@ -1441,6 +1441,8 @@ import { useChainContext } from '../composables/useChainContext';
 import BottomSheet from './BottomSheet.vue';
 import ConfidentialViewingConsent from '@/modules/cip9001/components/ConfidentialViewingConsent.vue';
 import PoolPrompt from '@/modules/cip9002/components/PoolPrompt.vue';
+import type { ConfidentialViewingPromptPayload } from '@/services/cip9001/encryptionKeysRequest';
+import type { PoolPromptPayload } from '@/services/cip9002/poolRequest';
 import Cip113SignSummary from '@/modules/cip9002/components/Cip113SignSummary.vue';
 import { cip113NeedsAcknowledgement, type Cip113OutgoingDestination, type Cip113SignSummary as Cip113SignSummaryData } from '@/services/cip9002/cip113SignGate';
 import { cip113SignResponse, type Cip113PanelPhase } from '@/services/cip9002/cip113VerifiedSummary';
@@ -1533,6 +1535,8 @@ interface ApprovalPayload {
   address?: string;
   payload?: string;
   cip45Authorization?: Cip45Authorization;
+  /** CIP-113 relaxed signTx: the approval id the background granted (background.ts handleCip30SignTx). */
+  cip113ApprovalId?: string;
   /** WalletConnect requests: the Verify API verdict on the claimed `website`. */
   wcVerify?: unknown;
   data?: {
@@ -2666,8 +2670,8 @@ function signCip113Held() {
 // ── Normal wallet: password signing ──
 // MPC (Google) wallets reach here too — they carry no spending password (the
 // background resolves the session-cached key), so only require one for non-MPC.
+// A relaxed CIP-113 request answers with its hold id only; signCip113Held checks signTxBlocked first itself.
 async function signNormal() {
-  // A relaxed CIP-113 request answers with its hold id only; signCip113Held checks signTxBlocked first itself.
   if (cip113Summary.value) return signCip113Held();
   // The Sign button is disabled while the gate holds, but Enter in the password field and every
   // other entry into this function are not the button: check it here, before anything is awaited.

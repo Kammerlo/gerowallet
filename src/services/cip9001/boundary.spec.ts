@@ -4,7 +4,7 @@
 // another wallet can take this folder without the CIP-113 notes. So no module in it imports the notes' folder
 // (services/cip9002, by alias or relative path), a cip113* module, the notes' cipher or the composition module that
 // joins them; the notes plug in through the purpose table instead
-// (dApp plan cip-113-private-rwa-tokens docs/plans/2026-11-04-gero-numbered-extensions.md, test E).
+// (the Encryption Keys CIP keeps its purposes pluggable; the notes profile is a separate extension).
 import { describe, it, expect } from 'vitest';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';

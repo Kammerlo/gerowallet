@@ -4,8 +4,9 @@
 // { password } and nothing else; a wrong password or a refusal stays in the dialog with its message; an ok reply goes
 // into this page's reveal state and closes the dialog. Vuetify tags are stubbed, as in Cip113SignSummary.spec.ts.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { mount, type Wrapper } from '@vue/test-utils';
-import Vue from 'vue';
+import { mount, type VueWrapper } from '@vue/test-utils';
+import * as Vue from 'vue';
+import { mockGlobalProperties } from '@test/helpers/globalProperties';
 
 vi.mock('@/chrome/messaging', () => ({ Messaging: { sendToBackgroundFromOptions: vi.fn() } }));
 
@@ -23,28 +24,27 @@ const interpolate = (text: string, params?: Record<string, unknown>) =>
   text.replace(/\{(\w+)\}/g, (_, name: string) => String(params?.[name] ?? `{${name}}`));
 
 const stubs = {
-  'v-dialog': { props: ['value'], template: '<div v-if="value" class="dialog"><slot /></div>' },
+  'v-dialog': { props: ['modelValue'], template: '<div v-if="modelValue" class="dialog"><slot /></div>' },
   'v-text-field': {
-    props: ['value', 'errorMessages'],
-    template: '<label><input class="pw" :value="value" @input="$emit(\'input\', $event.target.value)" /><span class="err">{{ errorMessages }}</span></label>',
+    props: ['modelValue', 'errorMessages'],
+    template: '<label><input class="pw" :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" /><span class="err">{{ errorMessages }}</span></label>',
   },
-  'v-btn': { props: ['disabled', 'loading'], template: '<button :disabled="disabled" @click="$emit(\'click\')"><slot /></button>' },
+  'v-btn': { props: ['disabled', 'loading'], emits: ['click'], template: '<button :disabled="disabled" @click="$emit(\'click\')"><slot /></button>' },
   'v-icon': true,
 };
 
 const send = vi.mocked(Messaging.sendToBackgroundFromOptions);
-let wrapper: Wrapper<Vue> | null = null;
+let wrapper: VueWrapper | null = null;
 
 function mountOpen() {
   wrapper = mount(ConfidentialRevealDialog, {
-    propsData: { value: true },
-    mocks: { $t: (key: string, params?: Record<string, unknown>) => interpolate(dict[key] ?? key, params) },
-    stubs,
+    props: { modelValue: true },
+    global: { config: { globalProperties: mockGlobalProperties({ $t: (key: string, params?: Record<string, unknown>) => interpolate(dict[key] ?? key, params) }) }, stubs },
   });
   return wrapper;
 }
 
-async function submitWith(w: Wrapper<Vue>, reply: unknown, password = 'pw') {
+async function submitWith(w: VueWrapper, reply: unknown, password = 'pw') {
   send.mockResolvedValueOnce({ data: reply } as never);
   await w.find('input.pw').setValue(password);
   await w.findAll('button').at(1).trigger('click');
@@ -60,7 +60,7 @@ beforeEach(() => {
   clearReveal();
 });
 afterEach(() => {
-  wrapper?.destroy();
+  wrapper?.unmount();
   wrapper = null;
 });
 
@@ -77,14 +77,14 @@ describe('ConfidentialRevealDialog', () => {
     expect(send).toHaveBeenCalledTimes(1);
     expect(send.mock.calls[0][0]).toEqual({ method: MessageTypes.CIP113_REVEAL_AMOUNTS, data: { password: 'pw' } });
     expect(revealedFor(UNIT)?.total).toBe('350');
-    expect((w.emitted('input') ?? []).at(-1)?.[0]).toBe(false);
+    expect((w.emitted('update:modelValue') ?? []).at(-1)?.[0]).toBe(false);
   });
 
   it('keeps the dialog open with the wrong-password message', async () => {
     const w = mountOpen();
     await submitWith(w, { kind: 'wrong-password' });
     expect(w.find('.err').text()).toBe(dict['confidentialViewing.wrongPassword']);
-    expect(w.emitted('input')).toBeUndefined();
+    expect(w.emitted('update:modelValue')).toBeUndefined();
     expect(revealedFor(UNIT)).toBeNull();
   });
 
@@ -98,7 +98,7 @@ describe('ConfidentialRevealDialog', () => {
     const w = mountOpen();
     await submitWith(w, { kind: 'ok', walletId: 8, amounts: { [UNIT]: { total: '1', opened: 1, unreadable: 0, refsDigest: 'd1' } } });
     expect(revealedFor(UNIT)).toBeNull();
-    expect(w.emitted('input')).toBeUndefined();
+    expect(w.emitted('update:modelValue')).toBeUndefined();
   });
 
   it('says the wallet locked when a lock dropped the reply', async () => {

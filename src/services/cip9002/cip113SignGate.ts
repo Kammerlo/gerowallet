@@ -17,7 +17,7 @@
  * by a transaction this wallet signed itself and that is not on chain yet (a dApp's chained
  * transactions) resolve from that signed body first (ownSignedOutputs.ts).
  *
- * The rule (task-6b rulings R2-R4). All of these must hold:
+ * The rule (the notes CIP §7.2). All of these must hold:
  *  1. `required_signers` names this account's stake key hash (derived by the wallet).
  *  2. The body does nothing else with a key credential: no certificates, no votes, no
  *     proposals, no treasury donation, and withdrawals only from script credentials (the
@@ -60,7 +60,8 @@ export type Cip113RefusalReason =
   | 'proposal'
   | 'donation'
   | 'withdrawal'
-  | 'unresolved-input';
+  | 'unresolved-input'
+  | 'payment-key-owner';
 
 const WALLET_TYPE_NORMAL = 'Normal';
 
@@ -147,7 +148,7 @@ export interface ProducingTxBytes {
 }
 
 /**
- * What a relaxed approval retains (plan R2): the request's own CBOR and, per producing
+ * What a relaxed approval retains: the request's own CBOR and, per producing
  * transaction id, the hash-checked bytes its spent outputs were resolved from. Background
  * memory only, inside `Cip113SignAuthorizations`.
  */
@@ -367,13 +368,28 @@ function ownerOf(credentials: AddressCredentials | null): Cip113Owner | null {
 }
 
 /**
- * Whether a PLB owner credential is this wallet. Same rule as the partition
- * (`WalletBg.programmableOwnerCredentials`): the stake key for ordinary wallets, or one of
- * the payment keys for deployments that put the payment key in the stake slot.
+ * Whether a PLB owner credential is this wallet: this account's stake key, and only that. One of its payment keys in
+ * the stake slot does not make a note own (notes CIP §7.3); the entry refuses such an input (`payment-key-owner`). The
+ * display partition (`WalletBg.programmableOwnerCredentials`) stays broad: it shows, it never makes anything own.
  */
-function ownerIsOwn(owner: Cip113Owner | null, ctx: Cip113SignContext): boolean {
+function ownerIsOwn(owner: Cip113Owner | null, ctx: Pick<Cip113SignContext, 'ownStakeKeyHash'>): boolean {
   if (!owner || owner.type !== 'key') return false;
-  return (!!ctx.ownStakeKeyHash && owner.hash === ctx.ownStakeKeyHash) || ctx.ownPaymentKeyHashes.has(owner.hash);
+  return !!ctx.ownStakeKeyHash && owner.hash === ctx.ownStakeKeyHash;
+}
+
+/** Whether an address is a recognised PLB whose stake slot holds one of this wallet's payment keys: never own. */
+export function paymentKeyOwnedPlb(address: string, ctx: Pick<Cip113SignContext, 'plbHashes' | 'ownPaymentKeyHashes'>): boolean {
+  const creds = addressCredentials(address);
+  const owner = plbHashOf(creds, ctx.plbHashes) !== null ? ownerOf(creds) : null;
+  return owner?.type === 'key' && ctx.ownPaymentKeyHashes.has(owner.hash);
+}
+
+/** The UTxOs that hold this wallet's own notes (`ownerIsOwn`), out of the broad display partition: what Reveal reads. */
+export function ownNoteUtxos(utxos: readonly Cardano.Utxo[], ctx: Pick<Cip113SignContext, 'plbHashes' | 'ownStakeKeyHash'>): Cardano.Utxo[] {
+  return utxos.filter(([, out]) => {
+    const creds = addressCredentials(String(out.address));
+    return plbHashOf(creds, ctx.plbHashes) !== null && ownerIsOwn(ownerOf(creds), ctx);
+  });
 }
 
 function isOwnPaymentAddress(credentials: AddressCredentials | null, ctx: Cip113SignContext): boolean {
@@ -586,6 +602,11 @@ export async function decideCip113SignEntry(
     return { kind: 'refuse', reason: 'unresolved-input' };
   }
 
+  // A PLB input under one of this wallet's payment keys is not the user's note, yet Gero would witness that key if
+  // required_signers named it, and the PLB accepts any signatory. Refused on every network and on both entries.
+  const paymentKeyOwned = tx.body.inputs.some((input) => paymentKeyOwnedPlb(String(resolved.get(inputRef(input))?.address ?? ''), ctx));
+  if (paymentKeyOwned) return { kind: 'refuse', reason: 'payment-key-owner' };
+
   const spendsPlb = tx.body.inputs.some((input) =>
     plbHashOf(addressCredentials(String(resolved.get(inputRef(input))?.address ?? '')), ctx.plbHashes) !== null);
   if (!spendsPlb && deps.indexedHits(tx).length === 0) return { kind: 'generic' };
@@ -636,7 +657,7 @@ function wantsReferenceEvidence(tx: Cardano.Tx, ctx: Cip113SignContext): boolean
 // ── Approval binding ───────────────────────────────────────────────────────
 
 /**
- * CIP-113 held-transaction guard (WP-3), read by `WalletBg.signTx`. background.ts installs
+ * CIP-113 held-transaction guard, read by `WalletBg.signTx`. background.ts installs
  * it with `setCip113HeldTxGuard`, backed by `Cip113SignAuthorizations.hasLiveEvidenceApproval`
  * and the relaxed-sign controller's live holds (cip113RelaxedSign.ts). On the generic
  * signing path a transaction it names is refused before the root key is decrypted: its
@@ -800,7 +821,7 @@ export function cip113ApprovalConsumer(
   const approvalId = data.cip113ApprovalId;
   if (typeof origin !== 'string' || typeof approvalId !== 'string') return undefined;
   if (!authorizations.has(txId, walletId, origin, approvalId)) return undefined;
-  // A hold-path approval is never the generic SIGN_TX's to spend (plan R1).
+  // A hold-path approval is never the generic SIGN_TX's to spend.
   if (authorizations.carriesEvidence(txId, walletId, origin, approvalId)) return undefined;
   return () => authorizations.consume(txId, walletId, origin, approvalId);
 }

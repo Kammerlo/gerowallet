@@ -4,15 +4,14 @@
  * request flow (services/cip9001/encryptionKeysRequest.ts) asks this through the purpose table, so the generic code
  * knows nothing of notes.
  *
- * Scoping (user decision D4; plan inv. 20-22, 24; amended by the dApp plan cip-113-private-rwa-tokens
- * docs/plans/2026-11-12-gero-issuer-scope.md, D1 and D2). Each request carries `ref: "<txId>#<index>"` (lowercase).
+ * Scoping (the CIP-113 confidential notes CIP §7.3). Each request carries `ref: "<txId>#<index>"` (lowercase).
  * The wallet releases y(sk·Epk) for a ref only when the note there opens under that very answer.
  *
  * `scope`, before the grant lookup, the prompt or any password: every ref is resolved (this wallet's own-signed cache
  * by ref first, then the producing transactions' CBOR, hash-checked by cip113SignGate's resolver), its inline datum is
  * read from the ORIGINAL bytes, and each INDEX of the call's array becomes one of:
- *  - own: an output at a recognised PLB owned by this wallet (the sign gate's `ownerIsOwn` rule: its stake key, or one
- *    of its payment keys in the stake slot), whose datum classifies (cip113NoteOpening#classifyNote: v2, v3 or v4)
+ *  - own: an output at a recognised PLB owned by this wallet (the sign gate's `ownerIsOwn` rule: its stake key in the
+ *    stake slot, never one of its payment keys), whose datum classifies (cip113NoteOpening#classifyNote: v2, v3 or v4)
  *    with exactly the requested Epk;
  *  - candidate: another holder's format-1 note (v4) at a base address whose payment credential is a recognised PLB,
  *    with any stake credential, and exactly the requested Epk: its issuer box may be sealed to this wallet's key;
@@ -142,14 +141,14 @@ async function resolveNoteRefs(refs: readonly NoteRef[], deps: ViewingScopeDeps)
   return resolved;
 }
 
-/** The sign gate's ownerIsOwn rule (cip113SignGate.ts): this wallet's stake key, or one of its payment keys, in the stake slot. */
+/** The sign gate's ownerIsOwn rule (cip113SignGate.ts): this wallet's stake key in the stake slot, and only that. */
 function ownNoteAddress(address: string, ownership: NoteOwnership): boolean {
   const creds = addressCredentials(address);
   const payment = creds?.payment;
   if (payment?.type !== Cardano.CredentialType.ScriptHash || !ownership.plbHashes.has(payment.hash)) return false;
   const stake = creds?.stake;
   if (!stake || stake.type !== Cardano.CredentialType.KeyHash) return false;
-  return (!!ownership.ownStakeKeyHash && stake.hash === ownership.ownStakeKeyHash) || ownership.ownPaymentKeyHashes.has(stake.hash);
+  return !!ownership.ownStakeKeyHash && stake.hash === ownership.ownStakeKeyHash;
 }
 
 /** A base address paying to a recognised PLB, with any stake credential (key or script): where another holder's
@@ -253,6 +252,9 @@ export function viewingPurpose(deps: ViewingScopeDeps): PurposeDefinition {
   const scoped = new WeakMap<readonly PurposeRequest[], readonly IndexState[]>();
   return {
     ...viewingPurposeInfo,
+    // The notes CIP's scheme registration (§4.1): its id, and the issuer as a second reader (format 1).
+    schemes: ['cip113-confidential-notes'],
+    secondReader: true,
     validRef: (ref) => OUT_REF.test(ref),
     scope: async (requests) => {
       scoped.delete(requests);

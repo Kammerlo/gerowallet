@@ -1,7 +1,7 @@
 // src/chrome/confidentialViewingV3.spec.ts
 //
-// Width-agnostic scoping (dApp plan cip-113-private-rwa-tokens docs/plans/2026-10-26-gero-v3-notes.md): ecdhBatch
-// answers an own note only when the ciphertext opens under the answer (D1); a datum that does not classify is refused
+// Width-agnostic scoping (transfer v3 notes, notes CIP §7.3): ecdhBatch
+// answers an own note only when the ciphertext opens under the answer; a datum that does not classify is refused
 // before any prompt. So a v3 note (8 or 40 bytes) sealed to the wallet is answered; a datum that is not note-shaped is
 // still refused before any prompt. The harness is the one of confidentialViewingRefs.spec.ts.
 import { describe, it, expect, beforeAll, vi } from 'vitest';

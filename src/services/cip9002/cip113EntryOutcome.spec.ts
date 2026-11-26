@@ -1,7 +1,7 @@
 // src/services/cip9002/cip113EntryOutcome.spec.ts
 //
-// What a CIP-30 sign entry does with the CIP-113 entry decision (dApp plan cip-113-private-rwa-tokens
-// docs/plans/2026-11-04-gero-numbered-extensions.md, test A): `api.cip9002.signTx` (example CIP number 9002) may take
+// What a CIP-30 sign entry does with the CIP-113 entry decision (the CIP-113 confidential notes CIP §7.2):
+// `api.cip9002.signTx` (example CIP number 9002) may take
 // the relaxed path; the base `api.signTx` never does, and refuses what that path would have allowed, as a CIP-113
 // spend. Refusals keep their reason, so an unverifiable input still answers with the "could not verify" message.
 import { describe, it, expect } from 'vitest';
